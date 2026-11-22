@@ -65,6 +65,18 @@ class TiePredispatch(unittest.TestCase):
                                 key="agent_type"), harness="codex")
         self.assertEqual(r.returncode, 2)
 
+    # 2a. a brief kept in a file is read: a tie written there counts, its absence triggers
+    def test_brief_file(self):
+        d = self.root / "work" / "caps" / "scratch"
+        d.mkdir(parents=True)
+        (d / "brief-sweep.md").write_text(TIED)
+        r = self.run_hook(spawn("Read and follow work/caps/scratch/brief-sweep.md"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        (d / "brief-sweep.md").write_text(UNTIED)
+        r = self.run_hook(spawn("Read and follow work/caps/scratch/brief-sweep.md and report."))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("[tie-predispatch]", r.stderr)
+
     # 2b. Codex hides the brief (encrypted): a worker spawn gets one reminder per session
     def test_hidden_brief(self):
         hidden = spawn("gAAAAABqx8TuQ9RuotQPtS1DxvGQ7-LbtXlFrGl1TlJ5LXNZ02S_ra3WgtQ-XweF5Sjd9k==", agent="exp-worker", tool="collaborationspawn_agent",

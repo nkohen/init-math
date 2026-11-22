@@ -46,6 +46,24 @@ class StaleScanPredispatch(unittest.TestCase):
         self.assertIn("stale-status-scan", r.stderr)
         self.assertEqual(self.p.run(HOOK, BRIEF).returncode, 0)
 
+    def test_brief_file_and_target_line(self):
+        # only the Reviewed: line's path is under review; cited evidence changing is no reason
+        ev = self.p.write("notes/evidence.md", "a table\n")
+        brief = spawn("claim-auditor", "Reviewed: notes/draft.md\nEvidence: notes/evidence.md")
+        self.p.run(HOOK, brief)
+        ev.write_text("a longer table\n")
+        t = ev.stat().st_mtime + 5
+        os.utime(ev, (t, t))
+        self.assertEqual(self.p.run(HOOK, brief).returncode, 0)
+        # a brief kept in a file is read: its target counts as if it were in the prompt
+        self.p.write("scratch/brief-audit.md", "Audit notes/draft.md.\n")
+        via_file = spawn("proof-referee", "Read and follow scratch/brief-audit.md")
+        self.p.run(HOOK, via_file)
+        self.edit()
+        r = self.p.run(HOOK, via_file)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("notes/draft.md", r.stderr)
+
     def test_bypass(self):
         self.p.run(HOOK, BRIEF)
         self.edit()

@@ -28,3 +28,25 @@ misses because the project uses a different word, add a row.
 {{/if}}
 | lessons learned, retrospective notes | workflow journal | `notes/workflow-journal.md` |
 | only the owner can, needs permission | owner levers | `{{#if harness.coordinator_file}}{{harness.coordinator_file}}{{else}}AGENTS.md{{/if}}`, "Ground rules" |
+
+## Problem names
+
+Every name the project's problem goes by in the literature, and the near-names that are
+different problems. Search the literature{{#if modules.known_results}} and `wiki/known-results/`{{/if}} under every name; a
+source found under a near-name is about this problem only once its defining conditions (the
+class of objects, the hypotheses) match. Relation: same problem, special case (of ours), more
+general (ours is a special case), or different problem.
+{{#if !seeds.problem_names}}
+
+{{#if modules.literature}}
+Empty so far: the first ingest fills it from its source.
+{{else}}
+Empty so far: fill it from the first source you read.
+{{/if}}
+{{/if}}
+
+| Name | Relation | Defining conditions, or how it differs |
+|---|---|---|
+{{#each seeds.problem_names}}
+| {{name}} | {{relation}} | {{note}} |
+{{/each}}

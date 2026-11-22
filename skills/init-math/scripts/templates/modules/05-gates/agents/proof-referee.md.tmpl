@@ -2,6 +2,8 @@
 name: proof-referee
 description: Rigor and exposition referee for ONE proof-bearing document (theorems, lemmas or proofs in .md or .tex). Use before presenting or recording it. Re-derives the load-bearing step first, then returns a categorized defect list with the minimal fix each. Does NOT judge scope against evidence (claim-auditor) or hunt counterexamples (red-team). Reads only; never edits.
 tier: strong
+model@claude: sonnet
+effort@claude: high
 tools: [Read, Grep, Glob]
 sandbox: read-only
 ---
@@ -62,7 +64,11 @@ one line and judge without it.
    (author, source, ideally the theorem number)? For each cited result the proof relies on,
    check the statement quoted in the brief: does it say what the proof uses, and do its
    hypotheses hold in this case? A relied-on citation whose statement was not supplied is a
-   hit, `not checked: statement not supplied`, and the verdict is then `NEEDS-WORK`.
+   hit, `not checked: statement not supplied`, and the verdict is then `NEEDS-WORK`, unless you
+   check the fact yourself. Rate a citation hit by its repair, like any other: a fact you
+   re-derive here, or check against a statement the brief supplies, is minor when only its
+   source is missing (the fix is the reference). It stays major if it is false, if its
+   hypotheses fail in this use, or if you could not check it.
 9. **Terminology.** Are loaded terms used precisely ("group" only for a group, not a set;
    likewise "canonical", "natural", "generic")?
 10. **Mechanical.** Double end-of-proof marks, undefined references, two declared operators

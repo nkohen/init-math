@@ -9,7 +9,8 @@ Fires on a spawn (agent dispatch) when ALL hold:
   * the brief has no `Question tie` heading and no one-line `tie: Qxxx / A<n>` pointer;
   * this brief has not been nudged before (re-issuing the same dispatch proceeds).
 Reviewers and search agents never trigger: a review or a search spends no research compute.
-A brief that only writes up results (no computation) is exempt.
+A brief that only writes up results (no computation) is exempt. A brief file the prompt points
+to (_payload.brief_text) is read as part of the brief, so a tie written there counts.
 
 When the harness hides the brief from hooks (Codex encrypts it), the tie cannot be read,
 so a worker dispatch gets a once-per-session reminder instead of a check.
@@ -74,7 +75,8 @@ def main(ev):
         if agent in WORKERS:
             _payload.nudge_once(ev, HOOK, "hidden|" + (ev.session_id or "no-session"), HIDDEN_MESSAGE)
         return
-    if not is_task(agent, prompt) or HAS_TIE.search(prompt):
+    full = _payload.brief_text(prompt, ev.root)
+    if not is_task(agent, full) or HAS_TIE.search(full):
         return
     _payload.nudge_once(ev, HOOK, agent + "|" + prompt[:400], MESSAGE.format(agent=agent or "general"))
 

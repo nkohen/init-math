@@ -2,8 +2,11 @@
 
 {{#if view.coordinator}}
 - **No continue signal: finish the task you were given**, including the cheap independent threads inside it, then stop and report. Ask before starting a new research direction.
-- **With a continue signal** (the owner's latest message says keep going, or a standing mandate they have not withdrawn): do each concrete next step and report inline. Never end on "is this a good checkpoint?". The continue-nudge hook notices only a bare "continue"/"keep going" message; honoring a standing mandate is your own responsibility.
+- **With a continue signal** (the owner's latest message says keep going, or a standing mandate they have not withdrawn): do each concrete next step and report inline. Never end on "is this a good checkpoint?".
+- **"Complete X", "finish X", "stop only at a theorem or an obstruction" are standing mandates:** they hold until X is done to the extent asked or you reach an obstruction you can name, not until the first pass or reviewed lemma.{{#if harness.is_codex}} Set such a directive as the thread goal (`create_goal`, where your session has it).{{/if}}
 - **Before calling work "deep" or "multi-session", list it as numbered bricks** (the cheapest informative steps first: a base case, the smallest parameter), attempt the cheapest, and stop only with a stated reason none is cheap.
-- **Blocked on a hard step? Reduce first:** state it as an explicit hypothesis and finish everything around it.
-- Multi-step work keeps a RESUME HERE on disk. Details: [docs/discipline/stopping.md](docs/discipline/stopping.md).
+- **Blocked on a hard step? Reduce it** to an explicit hypothesis H and finish everything around it; report that as "target not closed; it now rests on H", never as progress.
+- **A report opens with the target:** its first sentence says whether the target closed to the extent intended and, if not, what it now rests on. Then results, each marked new, known or inherited, and what is open. Reviewer verdicts come last, as verdicts on named documents, never as the result.
+- **Before a step that will wait on an approval prompt**, say so in a line of commentary, so a stalled turn shows what it waits for.
+- Multi-step work keeps a RESUME HERE in its work folder, updated at the end of every working turn: another chat may read it. Details: [docs/discipline/stopping.md](docs/discipline/stopping.md).
 {{/if}}

@@ -30,6 +30,9 @@ class Agent:
     body: str
     tools: list[str] = field(default_factory=list)  # Claude tool names; [] = all
     sandbox: str = "read-only"  # read-only | workspace-write
+    # Per harness, a model and effort that replace the tier's: {"claude": {"model": "sonnet"}}.
+    pinned: dict[str, dict[str, str]] = field(default_factory=dict)
+    harnesses: list[str] = field(default_factory=list)  # emitted only on these; [] = all
 
 
 @dataclass
@@ -67,6 +70,8 @@ class Adapter:
     # Key in the hook config file that sets the auto-compaction point (AUTO_COMPACT_TOKENS),
     # or None when the harness sets it elsewhere (Codex: .codex/config.toml).
     SETTINGS_AUTO_COMPACT: str | None = None
+    # Environment variables the hook config file sets for every session in the project.
+    SETTINGS_ENV: dict[str, str] = {}
     skills_dir = ""
     context_files: tuple[str, ...] = ()
     # The coordinator's own rules file, given to the main session only (render.py), or "" when
@@ -135,6 +140,8 @@ class Adapter:
         cfg: dict = {"model": self.model_for("strong")} if self.SETTINGS_MODEL else {}
         if self.SETTINGS_AUTO_COMPACT:
             cfg[self.SETTINGS_AUTO_COMPACT] = AUTO_COMPACT_TOKENS
+        if self.SETTINGS_ENV:
+            cfg["env"] = dict(sorted(self.SETTINGS_ENV.items()))
         if allow:
             cfg["permissions"] = {"allow": list(allow)}
         cfg["hooks"] = hooks
@@ -143,6 +150,9 @@ class Adapter:
     # -- misc -----------------------------------------------------------
     def model_for(self, tier: str) -> str:
         return self.tiers.get(tier, self.tiers["strong"])
+
+    def agent_model(self, agent: Agent) -> str:
+        return agent.pinned.get(self.name, {}).get("model") or self.model_for(agent.tier)
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:

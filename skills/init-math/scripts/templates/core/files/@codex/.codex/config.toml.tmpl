@@ -15,7 +15,8 @@ model_auto_compact_token_limit = {{harness.auto_compact_tokens}}
 # Codex's standard sandbox ("workspace-write") lets agents edit files in this project but
 # keeps .git read-only, so `git commit` fails. This profile is the same sandbox with .git
 # writable, so agents can commit. .codex and .agents (agent and skill definitions) stay
-# read-only. To require your approval for every commit again, delete everything below.
+# read-only. To require your approval for every commit again, delete everything below{{#if codex.network}}
+# and keep the network with two lines: `[sandbox_workspace_write]`, `network_access = true`{{/if}}.
 # A `-s`/`--sandbox` flag on the command line replaces this profile.
 # (Codex CLI 0.161; docs: learn.chatgpt.com/docs/permissions.md)
 
@@ -29,9 +30,20 @@ extends = ":workspace"
 ".git" = "write"
 ".codex" = "read"
 ".agents" = "read"
+
+# Network: on lets agents fetch papers (arXiv, publishers, authors' pages); commands can
+# then reach any site, while files stay write-limited as above. Set `false` to turn it off.
+[permissions.project-git.network]
+enabled = {{#if codex.network}}true{{else}}false{{/if}}
 {{else}}
 #
 # Agents run in Codex's standard sandbox, which keeps .git read-only: every `git commit`
 # needs your approval, and unattended `codex exec` runs cannot commit. To let agents commit,
 # see docs/OWNER.md ("Letting agents commit").
+
+# Network: on lets agents fetch papers (arXiv, publishers, authors' pages); commands can
+# then reach any site, while files stay write-limited to this folder. Set `false` to turn
+# it off.
+[sandbox_workspace_write]
+network_access = {{#if codex.network}}true{{else}}false{{/if}}
 {{/if}}

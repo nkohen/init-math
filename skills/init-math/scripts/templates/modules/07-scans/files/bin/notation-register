@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""notation-register: the symbols a manuscript defines and uses, with where each is defined.
+
+selftest: yes
+
+Reads TeX or Markdown files and prints a register (a Markdown table): for each symbol, its
+first definition (file:line and the defining phrase), how often it is used (per file when
+there are several), and flags. THE REGISTER IS A WORKING FILE: it is for the author doing a
+whole-document notation pass, and it never goes into the paper (a paper carries no notation
+table; `bin/hedge-scan --paper` flags one). Write it outside the manuscript tree or under
+notes/ (--out FILE), never next to the .tex files a journal would receive.
+
+usage: bin/notation-register [--out FILE] [--strict] <file> [file ...]  |  ... < paper.tex
+       bin/notation-register --selftest
+
+A definition is any of: "let X be ...", "define X ...", "X is defined ...", "X := ..." (also
+\\coloneqq, \\triangleq, and "... =: X"), "we write X for ...", "denote ... by X", "X denotes
+...", "X stands for ...", and \\newcommand / \\renewcommand / \\providecommand /
+\\DeclareMathOperator / \\def. X is the math (`$...$`, `\\(...\\)`, a display) next to the
+phrase; "let $x, y \\in S$ be" defines x and y. A use is an occurrence of the symbol in math
+(a macro: anywhere), not counting the defining math itself.
+
+Flags:
+  defined twice      the symbol is defined at more than one place (the other places are listed);
+                     a local variable reintroduced in each proof shows up here; keep a symbol
+                     defined once, or make the second one visibly local
+  appendix differs   defined in the main text and again in an appendix (a file named
+                     appendix*/supplement*, or text after \\appendix or an "Appendix" heading)
+                     with different defining text
+  never used         defined and not used again
+
+Several files are one document: pass them in reading order, the main text first. Advisory:
+exit 0; --strict exits 1 when any symbol is flagged. Reads no project.toml.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ENVS = ("equation|align|alignat|gather|multline|eqnarray|displaymath|math|flalign")
+REGION_RES = [
+    re.compile(r"\\begin\{(" + ENVS + r")(\*?)\}(.*?)\\end\{\1\2\}", re.S),
+    re.compile(r"\$\$(.*?)\$\$", re.S),
+    re.compile(r"(?<![\\$])\$(?!\$)(.*?)(?<![\\$])\$", re.S),
+    re.compile(r"\\\((.*?)\\\)", re.S),
+    re.compile(r"\\\[(.*?)\\\]", re.S),
+]
+SKIP_ENVS = re.compile(r"\\begin\{(verbatim|lstlisting|minted|comment|thebibliography)\}.*?\\end\{\1\}", re.S)
+FENCED = re.compile(r"^(```|~~~).*?^\1[^\n]*$", re.S | re.M)
+LABEL = re.compile(r"\\(?:label|tag|nonumber|notag)(?:\{[^}]*\})?")
+# macros that are standard or layout, not notation of the paper
+STD_MACRO = re.compile(r"\\(?:label\w*|the\w+|qedsymbol|proofname|refname|abstractname|figurename|tablename|"
+                       r"contentsname|baselinestretch|arraystretch|bibname|appendixname|today|maketitle)$")
+
+
+def blank(m: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", m.group(0))
+
+
+def strip_comments(text: str, is_tex: bool) -> str:
+    if is_tex:
+        text = re.sub(r"(?<!\\)%[^\n]*", blank, text)
+        return SKIP_ENVS.sub(blank, text)
+    text = re.sub(r"<!--.*?-->", blank, text, flags=re.S)
+    text = FENCED.sub(blank, text)
+    return re.sub(r"`[^`\n]*`", blank, text)
+
+
+class Region:
+    def __init__(self, idx: int, start: int, end: int, inner: str, inner_start: int):
+        self.idx, self.start, self.end, self.inner, self.inner_start = idx, start, end, inner, inner_start
+
+
+def find_regions(text: str) -> list[Region]:
+    """Math regions, outermost first by position; an overlapping later match is dropped."""
+    found: list[tuple[int, int, str, int]] = []
+    for rx in REGION_RES:
+        gi = 3 if rx is REGION_RES[0] else 1
+        for m in rx.finditer(text):
+            found.append((m.start(), m.end(), m.group(gi), m.start(gi)))
+    found.sort()
+    out: list[Region] = []
+    last_end = -1
+    for s, e, inner, istart in found:
+        if s >= last_end:
+            out.append(Region(len(out), s, e, inner, istart))
+            last_end = e
+    return out
+
+
+def sentinel_text(text: str, regions: list[Region]) -> str:
+    out, pos = [], 0
+    for r in regions:
+        out.append(text[pos:r.start])
+        out.append(f"\x00{r.idx}\x00")
+        pos = r.end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def sentinel_offset_map(text: str, regions: list[Region]) -> list[int]:
+    """For each sentinel-text offset, the original offset (for line numbers)."""
+    m: list[int] = []
+    pos = 0
+    for r in regions:
+        m.extend(range(pos, r.start))
+        tok = f"\x00{r.idx}\x00"
+        m.extend([r.start] * len(tok))
+        pos = r.end
+    m.extend(range(pos, len(text)))
+    m.append(len(text))
+    return m
+
+
+# --- symbols -----------------------------------------------------------------------------
+
+REL = re.compile(r"\\(?:in|notin|subset|subseteq|supset|supseteq|leq?|geq?|neq?|ge|le|ne|to|mapsto|sim|approx|"
+                 r"equiv|cong|colon)\b|[=<>]|:=|\\coloneqq")
+
+
+def top_level_split(s: str, sep: str) -> list[str]:
+    parts, depth, cur = [], 0, []
+    for ch in s:
+        if ch in "{([":
+            depth += 1
+        elif ch in "})]":
+            depth -= 1
+        if ch == sep and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return parts
+
+
+def norm(sym: str) -> str:
+    sym = re.sub(r"\\[,;:! ]|\\q?quad", " ", sym)
+    sym = LABEL.sub("", sym)
+    return re.sub(r"\s+", " ", sym).strip().rstrip(".,;").strip()
+
+
+def symbols_of(inner: str) -> list[str]:
+    """The symbols a defining region introduces: its part before a relation, split at commas."""
+    inner = norm(inner)
+    m = REL.search(inner)
+    head = inner[: m.start()] if m else inner
+    out = []
+    for part in top_level_split(head, ","):
+        part = norm(part)
+        if part and len(part) <= 40 and re.search(r"[A-Za-z\\]", part) and not re.fullmatch(r"\d+", part):
+            out.append(part)
+    return out
+
+
+R = r"\x00(\d+)\x00"
+RUN = rf"(?P<regs>{R}(?:\s*(?:,|and|&)\s*{R})*)"
+TRIGGERS = [
+    ("let ... be", re.compile(rf"\b(?:let|suppose|fix)\s+{RUN}\s+(?:be|denote|stand|represent)\b", re.I)),
+    ("define", re.compile(rf"\b(?:define|defining)\s+{RUN}", re.I)),
+    ("is defined", re.compile(rf"{RUN}\s+(?:is|are)\s+(?:defined|given|set)\b", re.I)),
+    ("write ... for", re.compile(rf"\b(?:write|writing|use|using)\s+{RUN}\s+(?:for|to\s+(?:denote|mean|stand))", re.I)),
+    ("denote ... by", re.compile(rf"\bdenote\s+(?P<what>[^\x00.;]{{1,70}}?\s+)?by\s+{RUN}", re.I)),
+    ("denotes", re.compile(rf"{RUN}\s+(?:denotes?|stands?\s+for|means)\b", re.I)),
+    ("notation", re.compile(rf"\bnotation\s+{RUN}", re.I)),
+]
+DEF_OPS = re.compile(r"(:=|\\coloneqq|\\coloneq|\\triangleq|\\stackrel\{\\?(?:text|mathrm)?\{?def\}?\}\{=\}|"
+                     r"\\overset\{\\?(?:text|mathrm)?\{?def\}?\}\{=\}|=:|\\eqqcolon)")
+MACRO_DEFS = [
+    re.compile(r"\\(?:re|provide)?newcommand\*?\s*\{?\s*(\\[A-Za-z]+)\s*\}?"),
+    re.compile(r"\\DeclareMathOperator\*?\s*\{\s*(\\[A-Za-z]+)\s*\}"),
+    re.compile(r"\\DeclarePairedDelimiter\s*\{\s*(\\[A-Za-z]+)\s*\}"),
+    re.compile(r"\\def\s*(\\[A-Za-z]+)"),
+]
+
+
+class Definition:
+    def __init__(self, sym, file, line, kind, text, part, region=None):
+        self.sym, self.file, self.line, self.kind, self.text = sym, file, line, kind, text
+        self.part, self.region = part, region
+
+    def loc(self) -> str:
+        return f"{self.file}:{self.line}"
+
+
+def appendix_marks(text: str, is_tex: bool) -> list[int]:
+    """Offsets where the appendix part begins (the first only matters)."""
+    if is_tex:
+        pat = re.compile(r"\\appendix\b|\\(?:sub)*section\*?\{\s*Appendi(?:x|ces)\b|\\begin\{appendices\}", re.I)
+    else:
+        pat = re.compile(r"^#{1,6}\s*(?:Appendi(?:x|ces)\b|Supplement)", re.I | re.M)
+    return [m.start() for m in pat.finditer(text)]
+
+
+def line_of(text: str, off: int) -> int:
+    return text.count("\n", 0, off) + 1
+
+
+def snippet(text: str, off: int, before: int = 40, after: int = 45) -> str:
+    """The text around `off` on its line, trimmed to a window."""
+    start = text.rfind("\n", 0, off) + 1
+    end = text.find("\n", off)
+    end = len(text) if end < 0 else end
+    lo, hi = max(start, off - before), min(end, off + after)
+    return ("..." if lo > start else "") + " ".join(text[lo:hi].split()) + ("..." if hi < end else "")
+
+
+def definiens(s: str) -> str:
+    """The defining text, normalised for comparison: lower case, no articles, no end punctuation."""
+    s = norm(s).lower()
+    s = re.sub(r"^(?:to be|to mean|as|by|be|is|are|=|:=)\s+", "", s)
+    s = re.sub(r"\b(?:the|a|an)\b\s*", "", s)
+    return " ".join(s.split()).strip(" .,;:")[:60]
+
+
+def parse_file(name: str, raw: str, is_tex: bool, appendix_file: bool):
+    """-> (definitions, region list, text) for one file."""
+    text = strip_comments(raw, is_tex)
+    regions = find_regions(text)
+    stext = sentinel_text(text, regions)
+    omap = sentinel_offset_map(text, regions)
+    marks = appendix_marks(text, is_tex)
+    first_app = marks[0] if marks else None
+
+    def part(off: int) -> str:
+        return "appendix" if appendix_file or (first_app is not None and off >= first_app) else "main"
+
+    defs: list[Definition] = []
+    seen: set[tuple[str, int]] = set()  # (symbol, region): one definition per region and symbol
+
+    def add(d: Definition, body: str) -> None:
+        d.body = body
+        key = (d.sym, d.region if d.region is not None else -1)
+        if d.region is not None and key in seen:
+            return
+        seen.add(key)
+        defs.append(d)
+
+    # := and friends inside a region
+    for reg in regions:
+        dm = DEF_OPS.search(reg.inner)
+        if not dm:
+            continue
+        op = dm.group(1)
+        rev = op in ("=:", "\\eqqcolon")
+        lhs, rhs = reg.inner[: dm.start()], reg.inner[dm.end():]
+        body = definiens(lhs if rev else rhs)
+        target = top_level_split(lhs, "=")[-1] + "=" if rev else top_level_split(lhs, "=")[0]
+        if rev:
+            target = rhs
+        for s_ in symbols_of(target):
+            at = reg.inner_start + dm.start()
+            add(Definition(s_, name, line_of(text, at), op if len(op) < 12 else ":=",
+                           snippet(text, at), part(reg.start), reg.idx), body)
+    # phrase triggers
+    for kind, rx in TRIGGERS:
+        for m in rx.finditer(stext):
+            off = omap[m.start()]
+            after = re.sub(r"\x00\d+\x00", "#", stext[m.end(): m.end() + 100]).split(".")[0].split("\n\n")[0]
+            body = definiens(m.groupdict().get("what") or after)
+            ids: list[int] = []
+            for rid in re.findall(R, m.group("regs")):
+                ids.append(int(rid))
+                if DEF_OPS.search(regions[int(rid)].inner) or "=" in regions[int(rid)].inner:
+                    break  # a region that defines itself ends the run ("define $b := 1$ and $b$ is ...")
+            for rid in ids:
+                reg = regions[rid]
+                for s_ in symbols_of(reg.inner):
+                    add(Definition(s_, name, line_of(text, reg.start), kind, snippet(text, reg.start),
+                                   part(off), reg.idx), body)
+    # macros
+    if is_tex:
+        for rx in MACRO_DEFS:
+            for m in rx.finditer(text):
+                if STD_MACRO.match(m.group(1)):
+                    continue
+                d = Definition(m.group(1), name, line_of(text, m.start()), "\\newcommand",
+                               snippet(text, m.start()), part(m.start()), None)
+                d.body = definiens(text[m.end(): m.end() + 80].split("\n")[0])
+                d.span = (m.start(), m.start() + len(text[m.start():].split("\n")[0]))
+                defs.append(d)
+        # prose that introduces a command the preamble already defines is the same definition
+        macros = {d.sym for d in defs if d.kind == "\\newcommand"}
+        for d in defs:
+            if d.kind != "\\newcommand" and d.sym in macros and d.region is not None:
+                for k in defs:
+                    if k.kind == "\\newcommand" and k.sym == d.sym:
+                        k.intro_regions = getattr(k, "intro_regions", set()) | {d.region}
+        defs[:] = [d for d in defs if d.kind == "\\newcommand" or d.sym not in macros]
+    defs.sort(key=lambda d: d.line)
+    return defs, regions, text
+
+
+# --- counting uses -----------------------------------------------------------------------
+
+TOKEN = re.compile(r"\\[A-Za-z]+|\\.|[A-Za-z]|\d+|\S")
+
+
+def tokens(s: str) -> list[str]:
+    toks = TOKEN.findall(s)
+    out: list[str] = []
+    i = 0
+    while i < len(toks):
+        # _{x} and ^{x} read as _x and ^x
+        if toks[i] in ("_", "^") and i + 3 < len(toks) and toks[i + 1] == "{" and toks[i + 3] == "}":
+            out.extend([toks[i], toks[i + 2]])
+            i += 4
+            continue
+        out.append(toks[i])
+        i += 1
+    return out
+
+
+def count_uses(sym: str, regions: list[Region], text: str, skip_regions: set[int],
+               skip_spans: list[tuple[int, int]] = ()) -> int:
+    if sym.startswith("\\") and re.fullmatch(r"\\[A-Za-z]+", sym):
+        pat = re.compile(re.escape(sym) + r"(?![A-Za-z])")
+        spans = list(skip_spans) + [(r.start, r.end) for r in regions if r.idx in skip_regions]
+        return sum(1 for m in pat.finditer(text) if not any(a <= m.start() < b for a, b in spans))
+    st = tokens(sym)
+    if not st:
+        return 0
+    n = 0
+    for r in regions:
+        if r.idx in skip_regions:
+            continue
+        rt = tokens(r.inner)
+        for i in range(len(rt) - len(st) + 1):
+            if rt[i: i + len(st)] != st:
+                continue
+            prev = rt[i - 1] if i else ""
+            nxt = rt[i + len(st)] if i + len(st) < len(rt) else ""
+            if prev in ("_", "^"):  # the argument of a sub- or superscript is not a use
+                continue
+            if nxt == "_" and "_" not in st:  # x_n is another symbol than x
+                continue
+            n += 1
+    return n
+
+
+# --- the register ------------------------------------------------------------------------
+
+
+def build(files: list[tuple[str, str]]):
+    """-> rows [{sym, defs:[Definition], uses:{file:n}, flags:[str]}], in order of first definition."""
+    per_file = []
+    for name, raw in files:
+        is_tex = looks_tex(name, raw)
+        app_file = bool(re.match(r"(?:appendi|supplement|supp[_-])", Path(name).name, re.I))
+        defs, regions, text = parse_file(name, raw, is_tex, app_file)
+        per_file.append((name, defs, regions, text))
+    bysym: dict[str, list[Definition]] = {}
+    for _, defs, _, _ in per_file:
+        for d in defs:
+            bysym.setdefault(d.sym, []).append(d)
+    rows = []
+    for sym, defs in bysym.items():
+        uses: dict[str, int] = {}
+        for name, fdefs, regions, text in per_file:
+            skip = {d.region for d in fdefs if d.sym == sym and d.region is not None}
+            for d in fdefs:
+                if d.sym == sym:
+                    skip |= getattr(d, "intro_regions", set())
+            spans = [d.span for d in fdefs if d.sym == sym and hasattr(d, "span")]
+            n = count_uses(sym, regions, text, skip, spans)
+            if n > 0:
+                uses[name] = n
+        flags = []
+        if len(defs) > 1:
+            flags.append("defined twice (also " + ", ".join(d.loc() for d in defs[1:]) + ")")
+        main = [d for d in defs if d.part == "main"]
+        app = [d for d in defs if d.part == "appendix"]
+        if main and app and any(a.body != m.body for a in app for m in main):
+            a = next(a for a in app for m in main if a.body != m.body)
+            flags.append(f"appendix differs ({a.loc()})")
+        if not uses:
+            flags.append("never used")
+        rows.append({"sym": sym, "defs": defs, "uses": uses, "flags": flags})
+    order = {name: i for i, (name, *_) in enumerate(per_file)}
+    rows.sort(key=lambda r: (order[r["defs"][0].file], r["defs"][0].line, r["sym"]))
+    return rows
+
+
+def cell(s: str) -> str:
+    return s.replace("|", "\\|").replace("\n", " ")
+
+
+def render(rows, many: bool) -> str:
+    out = ["<!-- notation register: a working file, never part of the paper -->",
+           "| Symbol | First defined | Defining phrase | Uses | Flags |", "|---|---|---|---|---|"]
+    for r in rows:
+        d = r["defs"][0]
+        uses = sum(r["uses"].values())
+        if many and len(r["uses"]) > 1:
+            uses = f"{uses} (" + ", ".join(f"{Path(f).name} {n}" for f, n in r["uses"].items()) + ")"
+        sym = "`" + r["sym"].replace("`", "'") + "`"
+        phrase = f"{d.kind}: {d.text}" if d.kind != "\\newcommand" else d.text
+        out.append(f"| {cell(sym)} | {d.loc()} | {cell(phrase)} | {uses} | {cell('; '.join(r['flags']))} |")
+    flagged = sum(1 for r in rows if r["flags"])
+    out.append("")
+    out.append(f"{len(rows)} symbol(s) defined, {flagged} flagged.")
+    return "\n".join(out) + "\n"
+
+
+def looks_tex(name: str, text: str) -> bool:
+    if name.endswith(".tex"):
+        return True
+    if name.endswith((".md", ".markdown", ".txt")):
+        return False
+    return bool(re.search(r"\\(?:begin|section|documentclass|newcommand)\b", text))
+
+
+# --- selftest ----------------------------------------------------------------------------
+
+MAIN_TEX = r"""\documentclass{article}
+\newcommand{\Sn}{\mathfrak{S}_n}
+\DeclareMathOperator{\cyc}{cyc}
+\begin{document}
+\section{Setup}
+Let $G$ be a connected graph and let $x, y \in V$ be distinct vertices.
+We write $\Sn$ for the symmetric group, and we define $\cyc(\sigma)$ to be the number of cycles.
+Write $|E| := e$. Put $d(u,v) := \min\{k : \text{there is a walk of length } k\}$.
+We denote the set of independent sets by $\mathcal{I}$. Then $\mathcal{I}$ is nonempty, so
+$|\mathcal{I}| \ge 1$ and $\cyc(\sigma) \le n$ for $\sigma \in \Sn$.
+Moreover $d(x,y) \le |V|$ and $G$ has an edge. % let $zz$ be a commented definition
+Let $q$ be a prime power. The weight $w := 3$ is fixed; $q \mid w$.
+\begin{equation}
+ f(n) = \sum_{k} c_k x^k, \qquad N =: m
+\end{equation}
+\end{document}
+"""
+APP_TEX = r"""\appendix
+\section{Proofs}
+Let $q$ be a positive integer here. Recall that $\mathcal{I}$ denotes the set of independent sets.
+We define $\cyc(\sigma)$ to be the number of cycles of $\sigma$ with fixed points removed.
+Then $G$ is used here and $\Sn$ too.
+"""
+
+
+def selftest() -> int:
+    fails: list[str] = []
+
+    def check(label: str, ok: bool, extra: str = "") -> None:
+        if not ok:
+            fails.append(f"{label} {extra}".strip())
+
+    rows = build([("main.tex", MAIN_TEX), ("appendix.tex", APP_TEX)])
+    by = {r["sym"]: r for r in rows}
+    syms = set(by)
+    check("let-be, multiple symbols, define, :=, denote-by, write-for, newcommand, =: all found",
+          {"G", "x", "y", r"\Sn", r"\cyc(\sigma)", "d(u,v)", r"\mathcal{I}", r"\cyc", "q", "w", "m"} <= syms,
+          str(sorted(syms)))
+    check("a commented definition is ignored", "zz" not in syms)
+    check("first definition location", by["G"]["defs"][0].loc() == "main.tex:6", by["G"]["defs"][0].loc())
+    check("first definition phrase", by["G"]["defs"][0].kind == "let ... be")
+    check(r"\newcommand location", by[r"\Sn"]["defs"][0].loc() == "main.tex:2", by[r"\Sn"]["defs"][0].loc())
+    check("use count for a symbol across files", by["G"]["uses"] == {"main.tex": 1, "appendix.tex": 1}, str(by["G"]["uses"]))
+    check("defining math does not count as a use of the defined symbol",
+          by["x"]["uses"].get("main.tex") == 2, str(by["x"]["uses"]))  # d(x,y) and x^k; "x, y in V" is the definition
+    check("macro uses counted, neither its defining command nor the sentence introducing it", by[r"\Sn"]["uses"] == {"main.tex": 1, "appendix.tex": 1},
+          str(by[r"\Sn"]["uses"]))
+    check("a symbol defined in main and appendix with different text is flagged appendix differs",
+          any("appendix differs" in f for f in by[r"\cyc(\sigma)"]["flags"]), str(by[r"\cyc(\sigma)"]["flags"]))
+    check("a symbol defined twice is flagged and both places named",
+          any(f.startswith("defined twice") and "appendix.tex:3" in f for f in by["q"]["flags"]), str(by["q"]["flags"]))
+    check("same text in appendix is defined twice but not differs",
+          any(f.startswith("defined twice") for f in by[r"\mathcal{I}"]["flags"]) and
+          not any("differs" in f for f in by[r"\mathcal{I}"]["flags"]), str(by[r"\mathcal{I}"]["flags"]))
+    check("a symbol defined once and used is not flagged", by["G"]["flags"] == [], str(by["G"]["flags"]))
+    check("a symbol defined and never used is flagged", "never used" in by["m"]["flags"], str(by["m"]["flags"]))
+    check("macro defined once and used is not flagged", by[r"\Sn"]["flags"] == [])
+    check("a subscripted letter is not a use of the bare letter", by["c"]["uses"] == {} if "c" in by else True)
+
+    md = ("# Notes\nLet $a_n$ be the n-th term. We define $b := a_1 + a_2$ and $b$ is small, $a_n \\to 0$.\n"
+          "## Appendix\nLet $b$ be a bound. Also `code $z$`.\n```\nlet $c$ be code\n```\n")
+    mrows = {r["sym"]: r for r in build([("n.md", md)])}
+    check("markdown: definitions found, code ignored", {"a_n", "b"} <= set(mrows) and "z" not in mrows and "c" not in mrows,
+          str(sorted(mrows)))
+    check("markdown: appendix heading makes the later definition an appendix one",
+          [d.part for d in mrows["b"]["defs"]] == ["main", "appendix"]
+          and any("appendix differs" in f for f in mrows["b"]["flags"]), str(mrows["b"]["flags"]))
+    table = render(rows, True)
+    check("register is a markdown table with a header note", table.startswith("<!-- notation register")
+          and "| Symbol | First defined |" in table and "symbol(s) defined" in table)
+    check("pipes in a symbol are escaped", "\\|" in table)
+
+    with tempfile.TemporaryDirectory() as d:
+        import subprocess
+        p = Path(d) / "main.tex"
+        p.write_text(MAIN_TEX)
+        out = Path(d) / "reg.md"
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--out", str(out), str(p)],
+                           capture_output=True, text=True)
+        check("--out writes the file and exits 0", r.returncode == 0 and out.is_file() and "| `G` |" in out.read_text(),
+              r.stderr)
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--strict", str(p)],
+                           capture_output=True, text=True)
+        check("--strict exits 1 when something is flagged", r.returncode == 1)
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=MAIN_TEX, capture_output=True, text=True)
+        check("reads stdin", r.returncode == 0 and "| `G` |" in r.stdout)
+    print("notation-register selftest: " + ("ok" if not fails else "FAIL\n  " + "\n  ".join(fails)))
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="*")
+    ap.add_argument("--out", metavar="FILE", help="write the register here instead of stdout")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when any symbol is flagged")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    docs: list[tuple[str, str]] = []
+    if a.files:
+        for f in a.files:
+            try:
+                docs.append((f, Path(f).read_text(encoding="utf-8", errors="replace")))
+            except OSError as e:
+                print(f"notation-register: cannot read {f}: {e}", file=sys.stderr)
+    else:
+        docs.append(("<stdin>", sys.stdin.read()))
+    rows = build(docs)
+    text = render(rows, len(docs) > 1)
+    if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text(text, encoding="utf-8")
+        print(f"notation-register: {len(rows)} symbol(s), {sum(1 for r in rows if r['flags'])} flagged -> {a.out} "
+              "(a working file; not for the paper)")
+    else:
+        sys.stdout.write(text)
+    return 1 if a.strict and any(r["flags"] for r in rows) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -4,5 +4,7 @@ title = "Reader reviewers"
 group = "B"
 status = "included"
 order = 60
-summary = "Three fresh-context reviewers for write-ups other people read: a cold reader (can a stranger follow it?), an expositor (can a mathematician learn from it?) and a provenance check (what is new, what is the owner's prior work, what is classical?)."
+summary = "Three fresh-context reviewers for write-ups other people read: a cold reader (can a stranger follow it?), an expositor (can a mathematician learn from it?) and a provenance check (what is new, what is the owner's prior work, what is classical?); and a whole-paper audit (the manuscript-audit skill, with a zero-model statement inventory)."
 depends = []
+
+allow_commands = ["bin/statement-inventory"]  # pre-approved: reads a manuscript, writes only its --out file

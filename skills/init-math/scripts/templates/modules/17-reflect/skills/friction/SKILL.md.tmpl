@@ -17,13 +17,20 @@ bin/journal --add friction "<what happened, in one line>" --kind <theme> [--sour
   `wrong-assumption`, `redundant-step`, `lost-work`, `unclear-doc`, `nudge-misfire`, …
 - **--source owner** when {{owner}} pointed it out (default: `agent`).
 - **--now** when it should be fixed soon rather than at the next periodic pass.
+{{#if harness.is_codex}}
+- **--root-session <id>** on every `bin/journal` call when your brief gives a chat id (you
+  are a subagent), so the row groups with the chat that dispatched you.
+{{/if}}
 
 When {{owner}} corrects *how* you work (not the mathematics), also record it as feedback:
 
 ```bash
-bin/journal --add feedback "<the correction, in their words where possible>" --kind correction
+bin/journal --add feedback "<{{owner}}'s words, quoted as they wrote them>" --kind correction
 ```
 
+The text is {{owner}}'s words, quoted and nothing else (trim to the sentences that carry the
+point; mark a cut with `…`). Never paraphrase into your own vocabulary: a paraphrase loses
+what they objected to, and `bin/term-scan` reads these lines as {{owner}}'s own words.
 (`--kind praise` when {{owner}} says something worked well; that is evidence too.)
 
 When {{owner}} corrects a *kind* of mathematical step (a step that fails in characteristic 2,
@@ -31,7 +38,7 @@ a missed boundary case, a bound used outside its range), fix it in the research 
 also log one line, so a pass can propose a scan or a reviewer instruction if the kind recurs:
 
 ```bash
-bin/journal --add feedback "<the kind of slip, one line>" --kind math
+bin/journal --add feedback "<{{owner}}'s words, quoted>" --kind math --label "<the kind of slip>"
 ```
 
 Not for a one-off fact (a wrong value, a typo in a formula): that goes only in the record.

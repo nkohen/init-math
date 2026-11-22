@@ -94,18 +94,67 @@ concrete question. An example does the work (computes the gcd, exhibits the fact
 instead of asserting its conclusion, carries through to the general object, and defines a
 term by the example rather than pointing ahead to a definition not yet read.
 
+**I. Economy of notation.** One symbol per concept. Where several quantities measure the
+same thing, make one the primary notion and derive the rest from it; the primary form is the
+most motivated one, not the shortest. A symbol used only inside a proof is introduced there
+and stays there. A free choice (a cutoff, a margin, a scale) is declared as a free choice
+where it is made, and every displayed bound that depends on it shows how its constants scale
+with it, the lower bound as well as the upper; each constant in a theorem says what it
+depends on. *Why:* every symbol is a definition the reader must carry, and a bound whose
+constants hide a free choice can be neither used nor checked. *Not for:* notation the reader
+already owns (a binomial coefficient, the Euler totient), or an abbreviation inside one
+computation.
+
+**J. A paper, not a briefing.** A paper carries no aids written for agents: no symbol table,
+no spelled-out obvious facts, no list of the cases the hypotheses already exclude. Keep a
+passage only if a specialist reader would lose something without it. The notation register
+(`bin/notation-register`) is a working file and never goes into the paper. The abstract says
+what this paper establishes, with no citations or other authors' names unless {{owner}} asks
+for them. *Why:* aids that help an agent keep track read to a specialist as padding, and push
+the results out of view. *Not for:* a genre that has them (lecture notes, a thesis, a survey
+with a notation index); follow the venue.
+
+## The whole-document notation pass
+
+Once per substantial revision, dispatch the `expositor` on the whole manuscript (main text
+first, then appendices) with a brief that says `whole-document notation pass`. Run
+`bin/notation-register` and `bin/term-scan` on the manuscript first, write their output to the
+work folder's `scratch/`, and name those files in the brief (the expositor has no shell). This
+brief is exempt from the advice to review a long document one section at a time: duplicated
+and drifting notation shows only across the whole text.
+
+A full audit of a paper, which checks correctness first and then novelty, the literature,
+completeness, strength, presentation and length, and ends in a decision list for {{owner}},
+is the `manuscript-audit` skill. It includes this pass.
+
 ## Provenance: what is new, what is {{owner}}'s, what is classical
 
 A separate question from readability, and a separate reviewer, so the expositor is never
 tempted to strip good exposition for being "not new". For every substantive result the
 `provenance` reviewer asks: new, from {{owner}}'s prior work, or classical?
 
-- **Someone else's result:** add a citation, never cut. The reader cannot be assumed to know
-  the literature; a clean exposition of it earns its place.
+- **Someone else's result:** cite it and state its exact relation to this paper (below).
+  Reprove it only for a reason the text states (the cited proof does not cover the case
+  needed, or the method is the point); otherwise the citation replaces the proof.
 - **{{owner}}'s own prior work:** the intended reader is assumed to have read it, so a
   re-derivation is apparatus they already have. Here, and only here, cite it out.
 - Every specific attribution ("Theorem 4.2 of …") is checked against the source text before
   it is written.
+
+**The exact relation to prior work, in both directions.** The failure runs both ways: a prior
+paper under-credited, or prior work overstated (a neighbouring problem's results presented as
+covering this one) until the paper's own results look trivial. The cure is exactness, not more
+or less credit:
+
+- For each cited result: the problem it concerns, the class of objects or data it holds on,
+  and what it leaves open.
+- The paper's main results come first; the comparison with the literature follows them.
+  Group the literature by problem, the paper's own problem first, and say of each cited
+  result whether it is about the same problem, a special case, or a different problem.
+- A claim that something is new or not previously known, resting on a literature search,
+  says so ("to our knowledge").
+- After an audit or a review, the paper's own prose stays exact, not sceptical: a reviewer's
+  doubt becomes a fix or a stated limitation, never a hedging verb on the paper's own result.
 
 {{#if exposition.prior_work}}
 **{{owner}}'s prior work** (the provenance reviewer reads this list; add to it as you publish):
@@ -171,11 +220,20 @@ before citing it in a paper.
 ## Checklist before a write-up goes to a reviewer
 
 - [ ] The intended reader is named, and the brief to each reviewer says who it is.
+- [ ] The abstract and introduction are compressed from the README's Goals and Motivation
+      ({{owner}}'s words); the length is the one agreed, and each addition names its cut
+      ([writeups.md](writeups.md)).
 - [ ] The opening shows the result and an example before any machinery.
-- [ ] Every symbol and term is defined before its first use.
+- [ ] Every symbol and term is defined before its first use; `bin/term-scan` finds no coined
+      term left unexplained.
+- [ ] One symbol per concept; proof-only symbols stay in their proof; each free choice is
+      declared and every bound shows how its constants depend on it (rule I).
+- [ ] No symbol table, no spelled-out obvious facts, no citations in the abstract (rule J).
 - [ ] Every load-bearing step says what it does and where it comes from.
 - [ ] Status is carried by environments and one roadmap, not per-claim hedges.
 - [ ] No adjectives about the paper's own interest; no "this is not ..." asides without content.
 - [ ] Each example computes what it claims.
-- [ ] {{owner}}'s prior work is cited, not re-derived; others' results are cited.
+- [ ] {{owner}}'s prior work is cited, not re-derived; each other cited result has its
+      problem, class and open part stated, and is reproved only with a stated reason.
+- [ ] `bin/hedge-scan --paper` run on the manuscript, each hit fixed by stating the exact relation.
 - [ ] The write-up's claims match the staging document's recorded status.

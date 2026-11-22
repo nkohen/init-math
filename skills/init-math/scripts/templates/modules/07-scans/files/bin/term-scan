@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""term-scan: list the terms a text uses that the owner never used and nothing defines.
+
+selftest: yes
+
+A coined name is obvious to its coiner and opaque to everyone else. This lists, for a
+manuscript (.tex or .md) or a long reply (a text file, or stdin), every TERM that appears in
+none of: the owner's own words, GLOSSARY.md, a common-word list, project.toml
+[scans] term_ok. Each is reported with its count and first location, most used first. The list
+is a worklist, not a verdict: replace the term with the owner's word or plain words, give it a
+one-clause gloss on first use, or (a recurring term with no plain equivalent) define it in
+GLOSSARY.md. Advisory: exit 0 (--strict: exit 1 when anything is listed).
+
+usage: bin/term-scan [options] <file> [file ...]   |   bin/term-scan [options] < reply.txt
+       bin/term-scan --selftest
+
+Term kinds (the kind column):
+  word          a word outside the common-word list (bin/term-scan-words.txt: everyday
+                English, standard mathematical vocabulary, mathematicians' surnames)
+  hyphenated    a hyphenated compound with a part outside that list, or a repeated compound
+  capitalised   a run of capitalised words used as a name ("Frozen Branch"), not at the
+                start of a sentence
+  phrase        two plain words used together at least --min-phrase times (default 3) as a
+                name: an adjective and a noun, say. Standard phrases ("upper bound", "finite
+                set") are in the list and skipped
+TeX commands, math, comments, citations and labels are skipped; so are a Markdown file's code,
+links' targets and HTML comments, and the bibliography.
+
+The owner's own words, read on both harnesses (no hook records what the owner typed):
+  logs/feedback.jsonl                 the `text` of rows of kind correction, math or praise
+                                      (the owner's words; not gate bypasses, and not a row
+                                      labelled self-observed)
+  the question and conjecture files   [questions] dir and [conjectures] dir of project.toml
+                                      (default wiki/questions, wiki/conjectures)
+  writeups/<slug>/README.md           its Goals and Motivation sections, when the file exists
+  --owner FILE                        any other file of the owner's words (repeatable)
+With none of these present every word is the agent's own, and the output says so.
+
+options:
+  --top N          show the N most used terms (default 60; 0 = all)
+  --min-phrase N   a plain two-word phrase counts as a term from N uses (default 3)
+  --owner FILE     extra owner-words file (repeatable)
+  --root DIR       the project root (default: the project this script lives in)
+  --sources        print which owner-word sources were read, and stop
+  --strict         exit 1 when any term is listed
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import json
+import re
+import sys
+import tempfile
+import tomllib
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORDS_FILE = Path(__file__).resolve().with_name("term-scan-words.txt")
+
+HYPHEN_PREFIXES = {
+    "non", "semi", "sub", "super", "anti", "pre", "post", "co", "re", "multi", "self", "quasi",
+    "pseudo", "well", "ill", "so", "half", "full", "all", "one", "two", "three", "four", "five",
+    "six", "n", "k", "m", "r", "cross", "counter", "inter", "intra", "over", "under", "out",
+    "ultra", "hyper", "mid", "bi", "tri", "uni", "poly", "dis", "mis", "un", "in", "ir", "im",
+    "pro", "extra", "meta", "micro", "macro", "near", "least", "most", "high", "low", "long",
+    "short", "large", "small", "real", "double", "single", "free", "open", "closed", "up", "down",
+}
+
+# --- word lists --------------------------------------------------------------------------
+
+
+def load_words(path: Path = WORDS_FILE) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {"common": set(), "math": set(), "names": set(), "function": set(),
+                                "phrases": set()}
+    sect = None
+    chunks: dict[str, list[str]] = {k: [] for k in out}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"\[(\w+)\]", line)
+        if m:
+            sect = m.group(1) if m.group(1) in out else None
+            continue
+        if sect:
+            chunks[sect].append(line)
+    for k, ls in chunks.items():
+        text = " ".join(ls).lower()
+        if k == "phrases":
+            out[k] = {" ".join(p.split()) for p in text.split(",") if p.strip()}
+        else:
+            out[k] = set(text.split())
+    return out
+
+
+SUFFIXES = ("ments", "ment", "ness", "ings", "ing", "ies", "ied", "ers", "est", "ed", "er", "ly",
+            "es", "s", "d")
+
+
+def bases(word: str) -> set[str]:
+    """The word and the readings of it with one inflectional suffix removed (loose on purpose:
+    a false 'known' costs a missed term, a false 'unknown' costs the reader's time)."""
+    w = word.lower().strip("'’-").replace("’", "'")
+    if w.endswith("'s"):
+        w = w[:-2]
+    out = {w}
+    for suf in SUFFIXES:
+        if w.endswith(suf) and len(w) - len(suf) >= 2:
+            stem = w[: -len(suf)]
+            if len(stem) >= 3:
+                out.add(stem)
+            out.add(stem + "e")
+            if suf in ("ies", "ied"):
+                out.add(stem + "y")
+            if len(stem) > 3 and stem[-1] == stem[-2]:
+                out.add(stem[:-1])
+    return out
+
+
+def stem_set(words: set[str]) -> set[str]:
+    out: set[str] = set()
+    for w in words:
+        out |= bases(w)
+    return out
+
+
+def known(word: str, stems: set[str]) -> bool:
+    return bool(bases(word) & stems)
+
+
+# --- reading the text --------------------------------------------------------------------
+
+TEX_MATH_ENVS = ("equation|align|alignat|gather|multline|eqnarray|displaymath|math|flalign|split|"
+                 "array|cases|matrix|pmatrix|bmatrix|tikzpicture|verbatim|lstlisting|minted|"
+                 "thebibliography|comment|filecontents")
+MATH_RES = [
+    re.compile(r"\\begin\{(" + TEX_MATH_ENVS + r")\*?\}.*?\\end\{\1\*?\}", re.S),
+    re.compile(r"\$\$.*?\$\$", re.S),
+    re.compile(r"(?<!\\)\$.*?(?<!\\)\$", re.S),
+    re.compile(r"\\\(.*?\\\)", re.S),
+    re.compile(r"\\\[.*?\\\]", re.S),
+]
+# commands whose braced argument is not prose
+DROP_ARG = re.compile(
+    r"\\(?:[A-Za-z]*cite[A-Za-z]*|[A-Za-z]*ref|label|url|href|input|include|includegraphics|"
+    r"bibliography|bibliographystyle|usepackage|documentclass|newcommand|renewcommand|"
+    r"providecommand|DeclareMathOperator|newtheorem|def|let|pagestyle|thispagestyle|hypersetup|"
+    r"setcounter|setlength|geometry|bibitem|index|glossary|nocite|begin|end|color|textcolor)"
+    r"\*?(?:\[[^\]]*\])*\s*(?:\{[^{}]*\}){0,2}")
+TEX_CMD = re.compile(r"\\[A-Za-z@]+\*?|\\.")
+FENCE = re.compile(r"^\s*(```|~~~)")
+URL = re.compile(r"https?://\S+|\b[\w.-]+@[\w.-]+\.\w+\b|\b(?:arXiv:|doi:)\S+", re.I)
+WORD = re.compile(r"[A-Za-z][A-Za-z'’]*(?:[-–][A-Za-z][A-Za-z'’]*)*")
+
+
+def blank(m: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", m.group(0))
+
+
+def prose(text: str, is_tex: bool) -> str:
+    """The text with everything that is not prose blanked (offsets and lines preserved)."""
+    if is_tex:
+        text = re.sub(r"(?<!\\)%[^\n]*", blank, text)
+        m = re.search(r"\\begin\{document\}", text)
+        if m:  # the preamble is configuration
+            text = blank(re.match(r".*", text[: m.end()], re.S)) + text[m.end():]
+        for rx in MATH_RES:
+            text = rx.sub(blank, text)
+        text = DROP_ARG.sub(blank, text)
+        text = TEX_CMD.sub(lambda m: " " * len(m.group(0)), text)
+        text = text.replace("~", " ").replace("{", " ").replace("}", " ")
+        text = re.sub(r"``|''", "  ", text)
+    else:
+        text = re.sub(r"\A---\n.*?\n---\n", blank, text, flags=re.S)
+        text = re.sub(r"<!--.*?-->", blank, text, flags=re.S)
+        out, fence = [], False
+        for ln in text.split("\n"):
+            if FENCE.match(ln):
+                fence = not fence
+                out.append(" " * len(ln))
+            else:
+                out.append(" " * len(ln) if fence else ln)
+        text = "\n".join(out)
+        for rx in (MATH_RES[1], MATH_RES[2], MATH_RES[3], MATH_RES[4]):
+            text = rx.sub(blank, text)
+        text = re.sub(r"`[^`\n]*`", blank, text)
+        text = re.sub(r"\]\([^)\n]*\)", lambda m: " " * len(m.group(0)), text)
+        text = re.sub(r"\[\[[^\]\n]*\]\]", blank, text)
+        # the references section onward
+        m = re.search(r"^#{1,6}\s*(?:references|bibliography)\s*$", text, re.I | re.M)
+        if m:
+            text = text[: m.start()] + blank(re.match(r".*", text[m.start():], re.S))
+    text = URL.sub(blank, text)
+    return text
+
+
+# Feedback kinds whose text is the owner's words (bin/journal's FEEDBACK_KINDS, less `bypass`,
+# whose text is the reason recorded for skipping a gate).
+OWNER_KINDS = ("correction", "math", "praise")
+
+
+def owner_words(root: Path, extra: list[str]) -> tuple[str, list[str]]:
+    """(the owner's words as one text, the sources read)."""
+    try:
+        cfg = tomllib.loads((root / "project.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        cfg = {}
+    chunks: list[str] = []
+    sources: list[str] = []
+
+    def add(label: str, text: str) -> None:
+        chunks.append(text)
+        sources.append(label)
+
+    fb = root / "logs" / "feedback.jsonl"
+    if fb.is_file():
+        n, parts = 0, []
+        for line in fb.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("text"), str) \
+                    and row.get("kind") in OWNER_KINDS and row.get("label") != "self-observed":
+                parts.append(row["text"])
+                n += 1
+        if parts:
+            add(f"logs/feedback.jsonl ({n} rows)", "\n".join(parts))
+    for key, default in (("questions", "wiki/questions"), ("conjectures", "wiki/conjectures")):
+        rel = str(cfg.get(key, {}).get("dir", default))
+        d = root / rel
+        files = sorted(d.rglob("*.md")) if d.is_dir() else []
+        if files:
+            add(f"{rel}/ ({len(files)} files)",
+                "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files))
+    wdir = root / "writeups"
+    for readme in sorted(wdir.glob("*/README.md")) if wdir.is_dir() else []:
+        text = readme.read_text(encoding="utf-8", errors="replace")
+        got = sections(text, ("goals", "motivation"))
+        if got:
+            add(f"{readme.relative_to(root)} (Goals, Motivation)", got)
+    for f in extra:
+        try:
+            add(f, Path(f).read_text(encoding="utf-8", errors="replace"))
+        except OSError as e:
+            print(f"term-scan: cannot read --owner {f}: {e}", file=sys.stderr)
+    return "\n".join(chunks), sources
+
+
+def sections(md: str, names: tuple[str, ...]) -> str:
+    """The bodies of the Markdown sections whose heading is one of `names` (any level)."""
+    out, take, level = [], False, 0
+    for ln in md.splitlines():
+        m = re.match(r"(#{1,6})\s*(.*?)\s*#*\s*$", ln)
+        if m:
+            lv = len(m.group(1))
+            if take and lv <= level:
+                take = False
+            if re.sub(r"[^a-z ]", "", m.group(2).lower()).strip() in names:
+                take, level = True, lv
+                continue
+        if take:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def glossary_text(root: Path) -> str:
+    try:
+        return (root / "GLOSSARY.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def term_ok(root: Path) -> set[str]:
+    try:
+        cfg = tomllib.loads((root / "project.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return set()
+    return {" ".join(str(t).lower().split()) for t in cfg.get("scans", {}).get("term_ok", []) or []}
+
+
+# --- finding terms -----------------------------------------------------------------------
+
+
+class Known:
+    def __init__(self, lists: dict[str, set[str]], owner: str, glossary: str, ok: set[str]):
+        self.lists = lists
+        self.common = stem_set(lists["common"] | lists["math"] | lists["names"] | lists["function"])
+        self.function = lists["function"]
+        self.phrases = lists["phrases"]
+        extra = owner + "\n" + glossary
+        self.own_words = stem_set({w.lower() for w in WORD.findall(extra)}
+                                  | {p for w in WORD.findall(extra) for p in re.split("[-–]", w.lower())})
+        toks = [w.lower() for w in WORD.findall(extra)]
+        self.own_bigrams = {(a, b) for a, b in zip(toks, toks[1:])}
+        self.own_text = " " + " ".join(re.sub(r"[^a-z' –-]+", " ", extra.lower()).split()) + " "
+        self.ok = ok
+        self.ok_stems = stem_set({w for t in ok for w in t.split()})
+
+    def word(self, w: str) -> bool:
+        return known(w, self.common) or known(w, self.own_words) or w.lower() in self.ok \
+            or known(w, self.ok_stems)
+
+    def in_owner_text(self, phrase: str) -> bool:
+        p = " " + " ".join(re.sub(r"[-–]", " ", phrase.lower()).split()) + " "
+        return p in re.sub(r"[-–]", " ", self.own_text)
+
+
+def terms_in(text: str, is_tex: bool, label: str, kn: Known, min_phrase: int):
+    """-> {(kind, term): [count, first location]}"""
+    clean = prose(text, is_tex)
+    found: dict[tuple[str, str], list] = {}
+
+    def note(kind: str, term: str, loc: str) -> None:
+        e = found.setdefault((kind, term), [0, loc])
+        e[0] += 1
+
+    for ln, line in enumerate(clean.split("\n"), 1):
+        loc = f"{label}:{ln}"
+        # sentence starts: a capital after ., ?, ! , a colon, or at the line start of a paragraph
+        starts = {m.end() for m in re.finditer(r"(?:^|[.?!:;]\s+|\n\s*)(?=[A-Z])", line)} | {
+            len(line) - len(line.lstrip())}
+        toks = list(WORD.finditer(line))
+        for m in toks:
+            w = m.group(0)
+            low = w.lower()
+            parts = [p for p in re.split("[-–]", low) if p]
+            if "-" in w or "–" in w:
+                if low in kn.ok or kn.in_owner_text(low):
+                    continue
+                if any(len(p) > 2 and p not in HYPHEN_PREFIXES and not kn.word(p) for p in parts):
+                    note("hyphenated", low, loc)
+                elif parts[0] not in HYPHEN_PREFIXES and not all(p in kn.function for p in parts):
+                    # all-plain compounds are ordinary when the first part is a prefix; others are
+                    # counted and reported only when repeated (see below)
+                    note("hyphenated?", low, loc)
+                continue
+            if len(low) <= 2 or low.endswith("'s") and len(low) <= 4:
+                continue
+            if kn.word(low):
+                continue
+            # a capitalised word at a sentence start is checked in lower case only
+            note("word", low, loc)
+        # capitalised runs of 2+ words, not starting a sentence
+        i = 0
+        while i < len(toks):
+            m = toks[i]
+            if m.group(0)[0].isupper() and m.start() not in starts and "-" not in m.group(0):
+                j = i
+                run = [m.group(0)]
+                while j + 1 < len(toks) and toks[j + 1].group(0)[0].isupper() and \
+                        line[toks[j].end():toks[j + 1].start()].strip() == "":
+                    j += 1
+                    run.append(toks[j].group(0))
+                if len(run) >= 2 and not all(w.lower() in kn.function for w in run):
+                    phrase = " ".join(w.lower() for w in run)
+                    if not kn.in_owner_text(phrase) and phrase not in kn.phrases and phrase not in kn.ok:
+                        note("capitalised", " ".join(run), loc)
+                i = j + 1
+            else:
+                i += 1
+        # plain two-word phrases (counted; reported from min_phrase uses)
+        for a, b in zip(toks, toks[1:]):
+            if line[a.end():b.start()].strip() != "":
+                continue
+            wa, wb = a.group(0).lower(), b.group(0).lower()
+            if "-" in wa + wb or "–" in wa + wb or len(wa) < 3 or len(wb) < 3:
+                continue
+            if wa in kn.function or wb in kn.function or not (kn.word(wa) and kn.word(wb)):
+                continue
+            if wa in STOP or wb in STOP:
+                continue
+            phrase = f"{wa} {wb}"
+            if phrase in kn.phrases or phrase in kn.ok or kn.in_owner_text(phrase):
+                continue
+            note("phrase?", phrase, loc)
+    out: dict[tuple[str, str], list] = {}
+    for (kind, term), (n, loc) in found.items():
+        if kind == "phrase?":
+            if n >= min_phrase:
+                out[("phrase", term)] = [n, loc]
+        elif kind == "hyphenated?":
+            if n >= max(2, min_phrase - 1):
+                out[("hyphenated", term)] = [n, loc]
+        else:
+            out[(kind, term)] = [n, loc]
+    return out
+
+
+# Words too common in prose to be a phrase part (verbs, pronouns, auxiliaries, connectives).
+STOP = set("""the and for are was were has had have not but can will would should could may might
+must shall does did done been being its our their there here then than also only just very more
+most such with from into onto upon over under about after before since until while where when
+which whose whom what who how why if so as at by in on of to is it be do he she we you they
+them us me him her my your his one ones thus hence therefore however moreover furthermore
+indeed since because although though whether either neither each both some any all no
+nor yet still even ever never always often sometimes usually generally often again further
+less least few many much make makes made take takes took give gives gave see sees saw
+use uses used get gets got let lets say says said show shows shown follow follows followed
+hold holds held call calls called write writes written note notes noted""".split())
+
+
+def read_input(files: list[str]):
+    if files:
+        for f in files:
+            try:
+                yield f, Path(f).read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                print(f"term-scan: cannot read {f}: {e}", file=sys.stderr)
+    else:
+        yield "<stdin>", sys.stdin.read()
+
+
+def looks_tex(name: str, text: str) -> bool:
+    if name.endswith(".tex"):
+        return True
+    if name.endswith((".md", ".markdown", ".txt")):
+        return False
+    return bool(re.search(r"\\(?:begin|section|documentclass|cite)\b", text))
+
+
+def run(files: list[str], root: Path, a) -> int:
+    owner, sources = owner_words(root, a.owner or [])
+    if a.sources:
+        print("term-scan owner-word sources:" + ("" if sources else " none found"))
+        for s in sources:
+            print(f"  {s}")
+        return 0
+    kn = Known(load_words(), owner, glossary_text(root), term_ok(root))
+    allfound: dict[tuple[str, str], list] = {}
+    n_docs = 0
+    for name, text in read_input(files):
+        n_docs += 1
+        for key, (n, loc) in terms_in(text, looks_tex(name, text), name, kn, a.min_phrase).items():
+            e = allfound.setdefault(key, [0, loc])
+            e[0] += n
+    rows = sorted(((n, kind, term, loc) for (kind, term), (n, loc) in allfound.items()),
+                  key=lambda r: (-r[0], r[2]))
+    where = "no owner words found (every word counts as the agent's own)" if not sources \
+        else f"owner words from {len(sources)} source(s); `--sources` lists them"
+    if not rows:
+        print(f"term-scan: no unfamiliar terms in {n_docs} document(s); {where}.")
+        return 0
+    shown = rows if a.top == 0 else rows[: a.top]
+    print(f"term-scan: {len(rows)} term(s) in none of the owner's words, GLOSSARY.md or the common-word "
+          f"list; {where}.")
+    print("Replace with the owner's word or plain words, gloss on first use, or (recurring, no plain "
+          "equivalent) add to GLOSSARY.md.")
+    for n, kind, term, loc in shown:
+        print(f"  {n:4}  {kind:11}  {term}  ({loc})")
+    if len(shown) < len(rows):
+        print(f"  ... {len(rows) - len(shown)} more (--top 0 shows all)")
+    return 1 if a.strict else 0
+
+
+# --- selftest ----------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    fails: list[str] = []
+
+    def check(label: str, ok: bool, extra: str = "") -> None:
+        if not ok:
+            fails.append(f"{label} {extra}".strip())
+
+    lists = load_words()
+    check("word list loads", len(lists["common"]) > 2000 and "bounded" in lists["math"] | lists["common"])
+    check("inflections match", known("matchings", stem_set({"matching"})) and
+          known("colourings", stem_set({"colouring"})) and not known("zorblet", stem_set({"zorb"})))
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "logs").mkdir()
+        (root / "wiki" / "questions").mkdir(parents=True)
+        (root / "wiki" / "conjectures").mkdir(parents=True)
+        (root / "writeups" / "p").mkdir(parents=True)
+        (root / "logs" / "feedback.jsonl").write_text(
+            json.dumps({"kind": "correction", "text": "call it the lopsided cover, please", "id": "a1"})
+            + "\nnot json\n"
+            + json.dumps({"kind": "bypass", "text": "gate skipped for the glimmering rewrite"}) + "\n"
+            + json.dumps({"kind": "correction", "label": "self-observed",
+                          "text": "the shimmering step was assumed"}) + "\n"
+            + json.dumps({"kind": "praise", "text": "the tidy lemma reads well"}) + "\n")
+        (root / "wiki" / "questions" / "Q001-x.md").write_text("# Q001\nIs every spindly graph colourable?\n")
+        (root / "wiki" / "conjectures" / "C001-x.md").write_text("# C001: every graph has a tidy ordering\n")
+        (root / "writeups" / "p" / "README.md").write_text(
+            "# Paper\n## Goals\nShow the wobbly bound is sharp.\n## Status\nThe flarble section is open.\n"
+            "## Motivation\nWe want a clean proof.\n")
+        (root / "GLOSSARY.md").write_text("# Glossary\n- **quibbling number**: the least n such that ...\n")
+        (root / "project.toml").write_text('[scans]\nterm_ok = ["zorbed"]\n')
+
+        own, srcs = owner_words(root, [])
+        check("owner words: feedback text read", "lopsided" in own and "not json" not in own
+              and "tidy lemma" in own)
+        check("owner words: only the owner's feedback rows",
+              "glimmering" not in own and "shimmering" not in own)
+        check("owner words: questions and conjectures read", "spindly" in own and "tidy ordering" in own)
+        check("owner words: README Goals and Motivation only",
+              "wobbly" in own and "clean proof" in own and "flarble" not in own)
+        check("sources named", len(srcs) == 4, str(srcs))
+
+        tex = (r"\documentclass{article}" "\n" r"\usepackage{zogglepkg}" "\n" r"\begin{document}" "\n"
+               r"\section{Results}" "\n"
+               "Let $G$ be a graph. We study the lopsided cover of $G$ and the spindly graphs.\n"
+               r"By \cite{smithzoggle} and Lemma~\ref{lem:glorp}, the frobnicated cover is a quibbling number." "\n"
+               "The frobnicated cover has a gribble-set; the gribble-set is finite and the gribble-set is small.\n"
+               "% a commented zarkle\n"
+               r"\begin{equation} \mathrm{wibble}(x) = 1 \end{equation}" "\n"
+               "The Dancing Tree is well-known, zorbed, non-empty and by Euler's theorem finite.\n"
+               "Each frozen branch meets a frozen branch; a frozen branch is a frozen branch.\n"
+               "Then the upper bound holds: the upper bound is sharp, the upper bound is tight.\n"
+               r"\end{document}" "\n")
+        kn = Known(lists, own, glossary_text(root), term_ok(root))
+        got = terms_in(tex, True, "p.tex", kn, 3)
+        names = {t for (_, t) in got}
+        check("coined word reported", "frobnicated" in names, str(sorted(names)))
+        check("hyphenated coined compound reported with its count",
+              got.get(("hyphenated", "gribble-set"), [0])[0] == 3, str(got.get(("hyphenated", "gribble-set"))))
+        check("capitalised run reported", "Dancing Tree" in names)
+        check("repeated plain phrase reported", "frozen branch" in names)
+        check("owner's term is not reported", not ({"lopsided", "spindly", "lopsided cover", "tidy ordering"} & names))
+        check("glossary headword is not reported", "quibbling" not in names and "quibbling number" not in names)
+        check("term_ok is not reported", "zorbed" not in names)
+        check("common and mathematical vocabulary is not reported",
+              not ({"graph", "finite", "lemma", "equation", "section"} & names))
+        check("standard phrase is not reported", "upper bound" not in names)
+        check("well-known / non-empty are not reported", "well-known" not in names and "non-empty" not in names)
+        check("surname possessive is not reported", "euler's" not in names and "euler" not in names)
+        check("math, comments, preamble, cite keys and label keys are skipped",
+              not ({"wibble", "zarkle", "zogglepkg", "smithzoggle", "glorp"} & names), str(sorted(names)))
+        check("first location is the first line", got[("word", "frobnicated")][1] == "p.tex:6", str(got[("word", "frobnicated")]))
+
+        md = ("Intro prose with a `codeword` and $wibble$ math.\n\n```\nfencedzig\n```\n\n"
+              "The flarble kernel shows [link text](https://example.org/zigzag).\n"
+              "<!-- commentzig -->\nA frozen branch again. Another frozen branch. A third frozen branch.\n")
+        gotm = terms_in(md, False, "n.md", kn, 3)
+        mnames = {t for (_, t) in gotm}
+        check("markdown: coined word and phrase reported", "flarble" in mnames and "frozen branch" in mnames,
+              str(sorted(mnames)))
+        check("markdown: code, fences, comments, link targets, math skipped",
+              not ({"codeword", "fencedzig", "commentzig", "zigzag", "wibble"} & mnames), str(sorted(mnames)))
+        # the whole script, end to end, on stdin-free files
+        f = root / "reply.md"
+        f.write_text("The frobnicated cover is nice. The frobnicated cover is nicer.\n")
+        import subprocess
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--root", str(root), str(f)],
+                           capture_output=True, text=True)
+        check("end to end: lists the coined term, exit 0",
+              r.returncode == 0 and "frobnicated" in r.stdout and "lopsided" not in r.stdout, r.stdout + r.stderr)
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--root", str(root), "--sources"],
+                           capture_output=True, text=True)
+        check("--sources lists the four sources", r.stdout.count("\n") == 5, r.stdout)
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--root", str(root), "--strict", str(f)],
+                           capture_output=True, text=True)
+        check("--strict exits 1 on a hit", r.returncode == 1)
+    empty = Known(lists, "", "", set())
+    check("with no owner words everything unknown is listed",
+          ("word", "lopsided") in terms_in("The lopsided thing.", False, "x", empty, 3))
+    print("term-scan selftest: " + ("ok" if not fails else "FAIL\n  " + "\n  ".join(fails)))
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="*")
+    ap.add_argument("--top", type=int, default=60)
+    ap.add_argument("--min-phrase", type=int, default=3)
+    ap.add_argument("--owner", action="append")
+    ap.add_argument("--root", type=Path, default=ROOT)
+    ap.add_argument("--sources", action="store_true")
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    return run(a.files, a.root, a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

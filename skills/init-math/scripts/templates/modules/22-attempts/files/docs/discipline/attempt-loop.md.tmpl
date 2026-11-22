@@ -34,7 +34,10 @@ logged with `--session`. Both spend the line's budget; a `--repair` entry does n
 **Say exactly where it broke, and whether the method or only this execution failed.** When a
 line is set aside, `bin/attempts set-aside` records the step that failed, the kind of
 obstruction (`method`, `execution` or `unknown`), what the line established anyway, and what
-would revive it. A worker may propose the kind; the coordinator decides it.
+would revive it. It also records what the failure excludes (`--excludes`, on which class) and
+whether the statement the proof needs failed or only a stronger sufficient condition did
+(`--fails needed|sufficient`): a cruder bound failing leaves the needed one open. A worker may
+propose the kind; the coordinator decides it.
 *Why:* "it failed" teaches nothing; "the bound loses a log factor at step 3, and a uniform
 bound would fix it" tells the next session what to try and what to avoid.
 *Anti-scope:* if you do not know why it failed, say `unknown`; never guess a cause.

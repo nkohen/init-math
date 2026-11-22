@@ -1,0 +1,188 @@
+---
+name: manuscript-audit
+description: A whole-paper audit of a manuscript: an expert's close reading of all of it, not a referee's report. It checks the correctness of every theorem and substantial claim first, then novelty, the literature, completeness, strength, simplification, presentation, the paper's Goals and its length. It ends in a severity-ranked report with an overall assessment, a dependency map and a numbered decision list for {{owner}}. Load it when {{owner}} asks to audit, check or review a whole paper, or when a paper is about to be submitted. For one proof or one finding, use the gate-chain skill.
+---
+
+# Manuscript audit
+
+The question: is every result in this paper correct, complete and rigorous? And is the paper as
+strong, as new, as short and as clear as it can be? The answer is a report that {{owner}} can act
+on by number.
+
+## Ground rules
+
+- **The paper is not edited during the audit.** Findings, scan output and repairs go in the
+  audit's own work folder, `work/<paper-slug>-audit/`, copied from `work/TEMPLATE/`. The
+  paper changes only after {{owner}} answers the decision list. *Why:* reviewers must judge
+  text that does not move under them. This is also why the cluster referees may run in
+  parallel.
+- **Investigate, don't flag.** Pursue each potential issue until you either confirm it,
+  with the exact step that fails (a counterexample, a missing case, a hypothesis that does
+  not hold, a cited result used outside its hypotheses), or clear it. A few problems
+  investigated in depth are worth more than many shallow ones. If you could not settle a
+  suspicion, report it as unsettled and say what you tried.
+- **Check every "standard", "clearly" and "it is easy to see"** rather than trusting it.
+- **Write as you go.** When a pass ends, write its findings into `AUDIT.md` in the audit
+  folder and set the folder README's RESUME HERE to the next pass. A long audit outlasts the
+  context it started in.
+- **Read these first:** the paper's README, `writeups/<paper-slug>/README.md` (Goals,
+  Motivation, `pages:`, `target-pages:`); the "Proofs and write-ups" section of
+  `notes/procedures.md` ({{owner}}'s writing preferences, which win where they differ from
+  the general rules); and, in `docs/discipline/exposition.md`, rules I and J and "The exact
+  relation to prior work".
+
+**Severity.** Every issue gets one of four ratings:
+
+| Severity | Meaning |
+|---|---|
+| Critical | may invalidate a principal theorem or conclusion |
+| Major | a real gap or a missing result, plausibly repairable |
+| Moderate | incomplete justification, an unclear hypothesis, or a nontrivial presentation problem |
+| Minor | notation, exposition, typos, organisation |
+
+Write each issue as `N. [Severity] file:line: what is wrong; why the argument as written does
+not suffice; the repair, or the lemma or assumption it needs`, followed by the status of the
+repair.
+
+## 1. The inventory (no model, minutes)
+
+Run each scan on the paper's files, main text first, and write the output to the audit
+folder's `scratch/`:
+
+```
+bin/statement-inventory <files> --out work/<audit>/scratch/inventory.md
+bin/notation-register <files> --out work/<audit>/scratch/notation.md
+bin/term-scan <files> > work/<audit>/scratch/terms.md
+bin/hedge-scan --paper <files> > work/<audit>/scratch/hedges.md
+bin/math-hygiene-scan <files> > work/<audit>/scratch/hygiene.md
+```
+
+Read the whole inventory. Its parts serve different steps:
+
+- **Problems** lists candidate issues, not findings. Open each location before you record
+  anything. A `missing` reference may be a mistyped label or a statement since cut. In a
+  `circular` pair, the circularity may be real, or one direction may be a pointer the proof
+  does not need. Say which.
+- **Statements** is everything the audit must cover.
+- **Dependency map** shows where a gap travels: a gap in a lemma is a gap in every theorem
+  that rests on it. It also shows what could be consolidated: the statements connected to no
+  main one.
+
+## 2. Correctness: the primary pass
+
+**Referees by statement cluster.** A cluster is one section's statements together with their
+proofs, at most about 400 lines. Split a longer section at a statement boundary, and merge
+short neighbouring sections. `bin/statement-inventory <files> --section "<heading>"` prints
+one cluster's rows. Dispatch one `proof-referee` per cluster, all of them at once{{#if harness.cap.background_callback}}, in the
+background (you are notified as each returns){{/if}}.
+Use the gate-chain skill's brief unchanged, filled from the cluster's rows:
+
+- `FILE:` the paper's file, with the cluster's line range;
+- `CLAIM:` the cluster's statements, by inventory id, as the paper states them;
+- `CITED:` each statement the rows use from outside the cluster (quoted, with its file:line
+  in this paper) and each external result they cite (source, theorem number, statement
+  quoted).
+
+{{#if modules.commit_gate}}Stamp and relay{{else}}Relay{{/if}} each reply as the gate-chain skill says, including what it says to do with a
+`NEEDS-WORK`.
+
+**Stress tests.** Test each principal theorem (the heads of the dependency map) against the
+smallest examples, the edge and endpoint cases of each parameter, the limiting regimes, and
+the weakest hypotheses the statement allows. Drop or weaken each hypothesis in turn and ask
+whether a counterexample appears. If none does, the hypothesis may be unnecessary, which is
+a finding for the strength pass (section 3, pass 4). Work the cheap cases yourself. Then dispatch the `red-team` on
+each principal theorem, giving it the statement and its line range, and name in the brief
+the edge cases and weakened hypotheses to try.
+
+**External results.** For every use of a cited result, check that its hypotheses hold here,
+in the form the proof uses. Read the statement in the source{{#if modules.firsthand}}, or have `lit-search` fetch it{{/if}}.
+
+## 3. Whole-paper passes
+
+1. **Novelty, per result and per method.** Start with your own table. Give it one row for
+   each main result and one for each method the paper presents as its own. In each row, list
+   the cited theorems and known techniques that bear on it: those the inventory's `cites`
+   column names, those the paper quotes{{#if modules.known_results}}, those in `wiki/known-results/`{{/if}}, and the bibliography.
+   For each, ask **does the result follow from it?** Specialise the cited theorem's
+   hypotheses to this paper's setting and compare the conclusions. Write in one line how it
+   follows, or why it does not. "Not stated elsewhere" is not enough: a result that follows
+   from a cited theorem in a few lines is not new, whatever the paper says. Then dispatch
+   `provenance` on the whole paper. Open its brief with `Manuscript audit: whole-paper
+   novelty pass`, include your table, and name the intended reader. It checks the table,
+   extends it beyond the paper's bibliography, and states each exact relation.
+2. **The literature.** {{#if modules.firsthand}}Dispatch `lit-search`{{else}}Ask `provenance` (it searches the web){{/if}} to search beyond the bibliography,
+   including under other names for the problem: an equivalent formulation, another field's
+   name for the same object, older terms. Look for missing precursors, for competing or
+   stronger results, and for questions of attribution and priority. Each item it returns is
+   a reading to check before it enters the report.
+3. **The research programme and the Goals.** Do this pass yourself. Do the results answer
+   the question the paper started from (its Motivation)? Do they meet each Goal in the
+   README?{{#if modules.questions}} Compare them with the answer shapes of the question the paper serves.{{/if}} List missing
+   implications, regimes or cases, and any results that do not connect to the question.
+4. **Strength and optimality.** Do this pass yourself, from the referees' generality hits
+   and the stress tests. Look for hypotheses that can be weakened, conclusions that can be
+   strengthened and results that can be merged. Look also for the natural endpoint cases,
+   converses, sharpness examples and classifications that the paper leaves out.
+5. **Simplification.** Propose shorter or more conceptual arguments, repeated arguments
+   consolidated into one lemma, and lighter machinery where the paper uses more than it
+   needs. Check each proposal as a repair (section 4) before you report it: it must prove
+   everything the dependency map needs downstream.
+6. **Presentation and notation.** Dispatch the `expositor` with a brief that says
+   `whole-document notation pass`, names the intended reader and names the scan files from
+   step 1 (the expositor has no shell). It covers consistent notation, overloaded or
+   unnecessary symbols, definitions given late and structure that is hard to follow (rules I
+   and J).
+7. **Claims and interpretation.** Dispatch a fresh `claim-auditor`. Give it the line ranges
+   of the abstract, the introduction and any conclusion as the claim, and the inventory's
+   Statements table as the evidence. Does any sentence claim more novelty, generality or
+   significance than the statements prove? Add the `hedge-scan --paper` hits from step 1.
+8. **Length.** Do this pass yourself. For each section, say what it contributes and whether
+   that justifies its length. The inventory's Sections table gives each section's share of
+   the lines; multiplied by the README's `pages:`, that gives its pages. Measured against
+   `target-pages:`, name what to cut, shorten or replace by a citation, starting with any
+   re-proof of a cited result.
+
+## 4. Repairs before the report
+
+Attempt a repair before you report each Critical and Major issue and each proposed
+simplification. {{#if modules.tiers}}Dispatch a `worker` per issue{{else}}Work it yourself, or dispatch an agent per issue{{/if}}.
+Brief it with the issue, its location and the dependency-map rows it affects{{#if modules.questions}}, plus a `tie:`
+line for the question the paper serves{{/if}}{{#if modules.known_results}} and the `Known-results checked:` line{{/if}}.
+The repair is written to `work/<audit>/repairs/<n>-<what>.md`, never into the paper. It may be the missing lemma with its proof, the added hypothesis
+together with every statement it reaches, or the shorter proof. A repair that is a proof goes
+to a `proof-referee` before the report calls it verified. Otherwise report it as `proposed,
+unreviewed`. A failed repair is reported too, and it may raise the issue's severity.
+
+## 5. The report: `work/<audit>/AUDIT.md`
+
+The report has six parts, in this order:
+
+1. **Issues**, Critical first and numbered, in the form above. Give each repair's status:
+   verified, proposed and unreviewed, or none found.
+2. **Overall assessment**, in eight parts of a short paragraph each: correctness;
+   completeness for the main question; novelty; engagement with the literature;
+   significance and strength; opportunities to simplify; presentation; the most important
+   revisions.
+3. **Goals**: each Goal in the README, whether it is met, and what is missing.
+4. **Sections and length**: for each section, its pages, what it contributes, and whether to
+   keep, shorten, cut or cite instead; then the net change measured against `target-pages:`.
+5. **Dependency map**: each main theorem with the propositions, lemmas and external results it
+   rests on. Take it from the inventory and correct it by hand where the inventory misread
+   the paper. Mark the issues that touch each statement, say which gaps propagate where, and
+   say what can be consolidated.
+6. **Decisions for {{owner}}**, numbered, most consequential first. Phrase each so that
+   {{owner}} can answer it by its number, for example "4. Replace the proof of Theorem 2 by
+   the citation, and cut Section 3 (two pages): yes or no?"
+
+Then send {{owner}} a short message: the issue count at each severity, the three most
+important issues, the decision list, and where the report is.
+
+## 6. After {{owner}} decides
+
+Apply the decisions {{owner}} accepted, each change through the gate chain (a changed proof
+gets its referee). Move text {{owner}} asked to remove into the paper's `cut/` folder
+(`docs/discipline/writeups.md`). Then run `bin/hedge-scan --paper <files>`. Fix each hit by
+stating the exact relation: the problem the cited result concerns, the class it holds on,
+and what it leaves open. The auditor's doubts become fixes in the paper, or limitations
+stated once. The auditor's sceptical voice must never reach the paper's own results.
+Report the net change in pages from `bin/build-paper`.

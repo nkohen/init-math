@@ -10,14 +10,23 @@ See docs/discipline/scans.md.
 Exit 0 (advisory) unless --strict and something is undefined. Allowed tokens: project.toml
 [scans] define_ok = [...], plus the words of the owner's [stack] tools. Canonical ids (C001, Q001, answer shapes such as A1) are never
 flagged, nor is anything inside an HTML comment. An all-caps word of a GLOSSARY.md headword
-(NEED in NEED-DIRECTION) counts as defined.
+(NEED in NEED-DIRECTION) counts as defined. A citation key (author letters and a year: BR93,
+NRS21, ABC2024b) is a reference, not shorthand, once the project cites it as one somewhere:
+[BR93], [BR93, Thm 2], a LaTeX cite or bibitem of it, or a .bib entry.
 
 selftest: yes
 usage: bin/define-check [--codes-only] [--porcelain] [--strict] <file> [file ...] | --selftest
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
+import os
 import re
 import sys
 import tempfile
@@ -64,6 +73,16 @@ MD_REF = re.compile(r"\[([^\]\n]*)\]\[[^\]\n]*\]")
 WIKILINK = re.compile(r"\[\[[^\]\n]*\]\]")
 FENCE = re.compile(r"^\s*(```|~~~)")
 COMMENT = re.compile(r"<!--.*?-->", re.S)
+# A DOI: "10." + a 4-9 digit registrant + "/" + a suffix of arbitrary characters. Matched with or
+# without a "doi:" or resolver-URL prefix (the registrant form is distinctive on its own).
+DOI = re.compile(r"(?<![\w.])10\.\d{4,9}/[^\s|\"'`\[\]]+")
+# A citation key: at least two author letters, then a year (BR93, NRS21, ABC2024b). Codes such as
+# F12, SB2 or TN2 do not have this shape, so they are still flagged.
+CITE_KEY = re.compile(r"[A-Z][A-Za-z+]{1,7}(?:\d{4}|\d{2})[a-z]?")
+BRACKET = re.compile(r"\[([^\]\n]{1,120})\]")
+LATEX_CITE = re.compile(r"\\(?:cite\w*|bibitem)\s*(?:\[[^\]]*\])?\{([^}]*)\}")
+BIB_ENTRY = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,")
+SKIP_DIRS = {".git", "logs", "node_modules", "__pycache__", ".gates"}
 ORDER = {"finding-code": 0, "short-code": 1, "bracket-op": 2, "subscript-id": 3, "acronym": 4}
 
 
@@ -100,6 +119,32 @@ def glossary_terms(root: Path) -> set[str]:
     return terms
 
 
+def cited_keys(text: str) -> set[str]:
+    """The citation keys a text uses as citations (see CITE_KEY)."""
+    keys: set[str] = set()
+    for m in BRACKET.finditer(text):
+        keys.update(re.findall(r"(?:^|[;,])\s*([A-Z][A-Za-z+]{1,7}(?:\d{4}|\d{2})[a-z]?)(?=[\s,;]|$)",
+                               m.group(1)))
+    for m in LATEX_CITE.finditer(text):
+        keys.update(k.strip() for k in m.group(1).split(","))
+    keys.update(BIB_ENTRY.findall(text))
+    return {k for k in keys if CITE_KEY.fullmatch(k)}
+
+
+def project_citations(root: Path) -> set[str]:
+    """Citation keys cited anywhere in the project's .md, .tex and .bib files."""
+    keys: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+        for f in filenames:
+            if f.endswith((".md", ".tex", ".bib")):
+                try:
+                    keys |= cited_keys(Path(dirpath, f).read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+    return keys
+
+
 def is_defined(tok: str, full: str, glossary: set[str]) -> bool:
     if tok.lower() in glossary:
         return True
@@ -112,6 +157,14 @@ def is_defined(tok: str, full: str, glossary: set[str]) -> bool:
         rf"(?<![\w]){t}\s*\((?:the |i\.e\.|=|short for)",
     ]
     return any(re.search(p, full) for p in strong)
+
+
+def _mask_doi(m: re.Match) -> str:
+    """Blank a DOI, leaving trailing sentence punctuation and an unmatched ")" alone."""
+    doi = m.group(0)
+    while doi and (doi[-1] in ".,;:!?" or (doi[-1] == ")" and doi.count(")") > doi.count("("))):
+        doi = doi[:-1]
+    return " " * len(doi) + m.group(0)[len(doi):]
 
 
 def clean_lines(text: str) -> list[str]:
@@ -127,6 +180,7 @@ def clean_lines(text: str) -> list[str]:
             continue
         ln = INLINE_CODE.sub(" ", ln)
         ln = WIKILINK.sub(" ", ln)
+        ln = DOI.sub(_mask_doi, ln)
         ln = MD_LINK.sub(r" \1 ", ln)
         ln = MD_REF.sub(r" \1 ", ln)
         out.append(ln)
@@ -172,6 +226,32 @@ def selftest() -> int:
         if {t for _, _, t in got} != {"SB2"}:
             print(f"selftest FAIL (codes-only): {got}")
             return 1
+        # DOIs (bare, doi:-prefixed, resolver URLs, with parentheses or angle brackets in the suffix)
+        # are identifiers, not private shorthand; a code written next to one is still caught.
+        doi_doc = ("Cited in 10.1007/s00205-019-01234-5 and doi:10.48550/arXiv.2401.01234 and\n"
+                   "[the paper](https://doi.org/10.1016/S0022-0396(02)00112-X), also\n"
+                   "10.1002/(SICI)1097-0312(199906)52:6<781::AID-CPA3>3.0.CO;2-7.\n"
+                   "| 10.1137/S0036141098343UP | ok |\n"
+                   "Finding SB2 and then (see 10.1090/S0002-9947-1999-01234-6) QRZ.\n")
+        for codes_only in (False, True):
+            got = scan(doi_doc, set(), set(), codes_only=codes_only)
+            toks = sorted(t for _, _, t in got)
+            want = ["SB2"] if codes_only else ["QRZ", "SB2"]
+            if toks != want:
+                print(f"selftest FAIL (DOI, codes_only={codes_only}): {toks}")
+                return 1
+        # a citation key cited somewhere is a reference; one never cited, and a code, still flagged
+        cite_doc = ("BR93 proves it and NRS21 extends it; XY21 is new. Finding F12 and TN2 too.\n"
+                    "See [BR93, Thm 3] and \\cite{NRS21,abc}.\n")
+        ok_c = cited_keys(cite_doc)
+        got = sorted(t for _, _, t in scan(cite_doc, set(), ok_c, codes_only=True))
+        if got != ["F12", "TN2", "XY21"] or ok_c != {"BR93", "NRS21"}:
+            print(f"selftest FAIL (citation keys): cited={sorted(ok_c)} flagged={got}")
+            return 1
+        (root / "refs.bib").write_text("@article{KL2024b,\n  title={x}\n}\n")
+        if "KL2024b" not in project_citations(root):
+            print("selftest FAIL (.bib entry not read as a citation key)")
+            return 1
     print("define-check selftest: ok")
     return 0
 
@@ -186,8 +266,11 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
-    glossary, ok = glossary_terms(ROOT), settings(ROOT)
+    glossary, ok = glossary_terms(ROOT), settings(ROOT) | project_citations(ROOT)
     sources = [(f, None) for f in a.files] or [("<stdin>", sys.stdin.read())]
+    for _, text in sources:
+        if text is not None:
+            ok |= cited_keys(text)
     total = 0
     for name, text in sources:
         if text is None:

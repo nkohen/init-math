@@ -27,7 +27,7 @@ FIXTURES = ("answers-claude-lean.json", "answers-codex-theory.json", "answers-co
 # Words that must never appear in templates or rendered output: the generated project
 # must not depend on, or name, the machine or project it was distilled from.
 FORBIDDEN = re.compile(r"/Users/|/home/")
-AGENTS_BUDGET = 20 * 1024
+AGENTS_BUDGET = 24 * 1024
 
 
 def _render(fixture: str, out: Path, templates: Path = TEMPLATES) -> dict:
@@ -155,7 +155,8 @@ class GoldenTests(TempDirCase):
         render.render_project(validate(a), y, TEMPLATES)
         with open(y / ".codex/config.toml", "rb") as f:
             self.assertEqual(tomllib.load(f), {"model": "gpt-6-astra",
-                                               "model_auto_compact_token_limit": 300000})
+                                               "model_auto_compact_token_limit": 300000,
+                                               "sandbox_workspace_write": {"network_access": True}})
         self.assertIn('default_permissions = "project-git"', (y / "docs/OWNER.md").read_text())
         a["codex"] = {"git_commits": "no"}
         with self.assertRaises(AnswersError):
@@ -164,6 +165,64 @@ class GoldenTests(TempDirCase):
         c = self.tmp / "c"
         _render(FIXTURES[0], c)
         self.assertFalse((c / ".codex").exists())
+
+    # Every key the Codex config may hold, each one named in Codex's documentation
+    # (config reference and permissions page; owner decision 2026-11-11: no undocumented key).
+    CODEX_DOC_KEYS = {
+        "model", "model_auto_compact_token_limit", "default_permissions",
+        "permissions.<name>.description", "permissions.<name>.extends",
+        "permissions.<name>.filesystem", "permissions.<name>.network.enabled",
+        "sandbox_workspace_write.network_access",
+    }
+
+    def _codex_keys(self, cfg):
+        keys = set()
+        for k, v in cfg.items():
+            if k == "permissions":
+                for prof in v.values():
+                    for pk, pv in prof.items():
+                        if pk == "network":
+                            keys |= {f"permissions.<name>.network.{nk}" for nk in pv}
+                        else:
+                            keys.add(f"permissions.<name>.{pk}")
+            elif isinstance(v, dict):
+                keys |= {f"{k}.{sk}" for sk in v}
+            else:
+                keys.add(k)
+        return keys
+
+    def test_codex_network(self):
+        """Network on by default for Codex commands (owner decision, 2026-11-11), in the
+        permission profile when agents commit and in the legacy sandbox table otherwise;
+        `codex.network: false` turns it off; stored answers without the key get it on."""
+        base = json.loads((FIX / FIXTURES[1]).read_text())
+        self.assertNotIn("network", base.get("codex") or {})  # a stored answers file from before
+        for gc in (True, False):
+            for net in (None, True, False):
+                with self.subTest(git_commits=gc, network=net):
+                    a = json.loads(json.dumps(base))
+                    a["codex"] = {"git_commits": gc}
+                    if net is not None:
+                        a["codex"]["network"] = net
+                    out = self.tmp / f"n-{gc}-{net}"
+                    render.render_project(validate(a), out, TEMPLATES)
+                    with open(out / ".codex/config.toml", "rb") as f:
+                        cfg = tomllib.load(f)
+                    self.assertLessEqual(self._codex_keys(cfg), self.CODEX_DOC_KEYS)
+                    want = net is not False
+                    if gc:
+                        self.assertEqual(cfg["permissions"]["project-git"]["network"],
+                                         {"enabled": want})
+                        # the two systems are not mixed (Codex docs: "not both")
+                        self.assertNotIn("sandbox_workspace_write", cfg)
+                    else:
+                        self.assertEqual(cfg["sandbox_workspace_write"], {"network_access": want})
+                        self.assertNotIn("permissions", cfg)
+                        self.assertNotIn("default_permissions", cfg)
+        a = json.loads(json.dumps(base))
+        a["codex"] = {"network": "yes"}
+        with self.assertRaises(AnswersError):
+            validate(a)
 
     def test_auto_compaction_and_codex_worker_tier(self):
         """Both harnesses compact at 300k tokens (Claude `autoCompactWindow`, Codex
@@ -200,6 +259,35 @@ class GoldenTests(TempDirCase):
                 self.assertIn("work/<slug>/", (out / "AGENTS.md").read_text())
                 cfg = (out / (".claude/settings.json" if "claude" in fx else ".codex/hooks.json"))
                 self.assertIn("file-home-nudge.py", cfg.read_text())
+
+    def test_writeups_home(self):
+        """Every project has a home for papers: writeups/ with
+        an index and a README template (status, root, Goals, Motivation), bin/build-paper, a
+        git-ignored build/; the reader reviewers are required at release, cut/ is outside
+        the proof check."""
+        for fx in FIXTURES:
+            out = self.tmp / f"wu-{fx}"
+            rep = _render(fx, out)
+            with self.subTest(fx):
+                self.assertTrue((out / "writeups/_index.md").is_file())
+                readme = (out / "writeups/TEMPLATE/README.md").read_text()
+                for line in ("status: draft", "root: paper.tex", "pages:", "## Goals", "## Motivation"):
+                    self.assertIn(line, readme)
+                self.assertTrue(os.access(out / "bin/build-paper", os.X_OK))
+                self.assertTrue((out / "docs/discipline/writeups.md").is_file())
+                self.assertIn("writeups/*/build/", (out / ".gitignore").read_text())
+                self.assertIn("writeups/<paper-slug>/", (out / "AGENTS.md").read_text())
+                with open(out / "project.toml", "rb") as f:
+                    gates = tomllib.load(f)["gates"]
+                self.assertIn("writeups/*/cut/**", gates["proof"]["exclude"])
+                rel = [r for r in gates.get("rules", []) if r.get("require_on")]
+                if "readers" in rep["modules_on"]:
+                    self.assertEqual(rel, [{"paths": ["writeups/*/README.md"],
+                                            "status": ["release", "submitted"],
+                                            "require_on": "root",
+                                            "gates": ["provenance", "expositor", "cold-reader"]}])
+                else:
+                    self.assertEqual(rel, [])
 
     def test_agents_md_budget(self):
         for fx in FIXTURES:
@@ -298,12 +386,138 @@ class GoldenTests(TempDirCase):
         with open(x / ".codex/config.toml", "rb") as f:
             self.assertEqual(tomllib.load(f)["model"], "gpt-6-astra")
         self.assertNotIn("model", json.loads((x / ".codex/hooks.json").read_text()))
+
+    def test_claude_advisor_off(self):
+        """Claude projects switch the advisor tool off for every session (tier pilot,
+        2026-11-09: no detectable gain on the referee, no per-agent switch)."""
+        c, x = self.tmp / "c", self.tmp / "x"
+        _render(FIXTURES[0], c)
+        _render(FIXTURES[1], x)
+        self.assertEqual(json.loads((c / ".claude/settings.json").read_text())["env"],
+                         {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"})
+        self.assertNotIn("env", json.loads((x / ".codex/hooks.json").read_text()))
         a = json.loads((FIX / FIXTURES[1]).read_text())
         a["tiers"] = {"strong": "my-best-model"}
         y = self.tmp / "y"
         render.render_project(validate(a), y, TEMPLATES)
         with open(y / ".codex/config.toml", "rb") as f:
             self.assertEqual(tomllib.load(f)["model"], "my-best-model")
+
+    def test_referee_pinned_on_claude(self):
+        """The proof-referee runs on Sonnet at high effort on Claude, with the citation rule
+        rated by its repair (tier pilot, owner's adoption 2026-11-10); Codex keeps the strong
+        tier. The bench's arms edit the referee by exact text, so their anchors must be in it."""
+        c, x = self.tmp / "c", self.tmp / "x"
+        _render(FIXTURES[0], c)
+        _render(FIXTURES[1], x)
+        ref = (c / ".claude/agents/proof-referee.md").read_text(encoding="utf-8")
+        head = ref.split("\n---\n", 1)[0]
+        self.assertIn("\nmodel: sonnet\neffort: high", head)
+        self.assertIn("model: opus", (c / ".claude/agents/red-team.md").read_text())
+        self.assertNotIn("effort:", (c / ".claude/agents/red-team.md").read_text())
+        with open(x / ".codex/agents/proof-referee.toml", "rb") as f:
+            self.assertEqual(tomllib.load(f)["model"], "gpt-6-astra")
+        sys.path.insert(0, str(ROOT / "tests" / "bench"))
+        import bench  # noqa: E402
+        for anchor in ("CITE_REPAIR", "VERDICT_LINE", "SEVERITY_ANCHORED", "MULTI_CRUX", "MULTI_CRUX_END"):
+            with self.subTest(anchor):
+                self.assertEqual(ref.count(getattr(bench, anchor)), 1)
+        self.assertNotIn(bench.CITE_RULE, ref)
+
+    def test_severity_check_claude_only(self):
+        """The severity-check (owner's adoption of F1, 2026-11-11) is emitted on Claude only,
+        on Sonnet at high effort, with the rating rule the bench measured (ADJUDICATE_REPAIR),
+        and the commit gate lets its NO-MAJOR stand in for the referee's pass."""
+        c, x = self.tmp / "c", self.tmp / "x"
+        _render(FIXTURES[0], c)
+        _render(FIXTURES[1], x)
+        sc = (c / ".claude/agents/severity-check.md").read_text(encoding="utf-8")
+        self.assertIn("\nmodel: sonnet\neffort: high", sc.split("\n---\n", 1)[0])
+        sys.path.insert(0, str(ROOT / "tests" / "bench"))
+        import bench  # noqa: E402
+        rule = bench.ADJUDICATE_REPAIR
+        rule = rule[rule.index("Rate each objection"):rule.index("fine as written.") + len("fine as written.")]
+        self.assertIn(" ".join(rule.split()), " ".join(sc.split()))
+        with open(c / "project.toml", "rb") as f:
+            gates = tomllib.load(f)["gates"]
+        self.assertEqual(gates["overrules"], {"severity-check": "proof-referee"})
+        self.assertEqual(gates["verdicts"]["severity-check"], ["NO-MAJOR"])
+        self.assertFalse((x / ".codex/agents/severity-check.toml").exists())
+        # The commit gate's selftest exercises [gates.overrules] on every harness; nothing an
+        # agent reads names the severity-check.
+        for p in x.rglob("*"):
+            if p.is_file() and ".git" not in p.parts and "selftest" not in p.parts:
+                with self.subTest(p.name):
+                    self.assertNotIn("severity-check", p.read_text(encoding="utf-8", errors="ignore"))
+
+    def test_claim_auditor_medium_effort_claude(self):
+        """The claim-auditor keeps the strong model at medium effort on Claude (owner,
+        2026-11-12); Codex has no effort pin for it."""
+        c, x = self.tmp / "c", self.tmp / "x"
+        _render(FIXTURES[0], c)
+        _render(FIXTURES[1], x)
+        head = (c / ".claude/agents/claim-auditor.md").read_text(encoding="utf-8").split("\n---\n", 1)[0]
+        self.assertIn("\nmodel: opus\neffort: medium", head)
+        self.assertNotIn("medium", (x / ".codex/agents/claim-auditor.toml").read_text(encoding="utf-8"))
+
+    def test_codex_effort_pins(self):
+        """Codex agent files carry `model_reasoning_effort`, a key Codex documents for custom
+        agents (2026-11-13; not run on Codex): medium for worker-tier agents, high for the
+        strong-tier reviewers, none on the frozen ones (they inherit the session's). The Claude
+        files take no effort from an `effort@codex` pin."""
+        frozen = {"claim-auditor", "proof-referee", "severity-check"}
+        for fx in FIXTURES[1:]:
+            with self.subTest(fx):
+                x = self.tmp / fx
+                _render(fx, x)
+                seen = {}
+                for p in sorted((x / ".codex/agents").glob("*.toml")):
+                    with open(p, "rb") as f:
+                        d = tomllib.load(f)
+                    seen[d["name"]] = d
+                    if d["name"] in frozen:
+                        self.assertNotIn("model_reasoning_effort", d, d["name"])
+                    elif d["model"] == "gpt-6-luna":
+                        self.assertEqual(d["model_reasoning_effort"], "medium", d["name"])
+                    else:
+                        self.assertEqual(d["model_reasoning_effort"], "high", d["name"])
+                self.assertEqual(seen["worker"]["model_reasoning_effort"], "medium")
+                self.assertEqual(seen["red-team"]["model_reasoning_effort"], "high")
+                self.assertNotIn("model_reasoning_effort",
+                                 (x / ".codex/agents/claim-auditor.toml").read_text())
+                owner = (x / "docs/OWNER.md").read_text()
+                self.assertIn("**Reasoning effort.**", owner)
+                self.assertIn("the claim-auditor and the proof-referee, set none", owner)
+                self.assertIn("Reasoning effort is set per agent file", (x / "docs/discipline/tiers.md").read_text())
+        c = self.tmp / "c"
+        _render(FIXTURES[0], c)
+        for p in (c / ".claude/agents").glob("*.md"):
+            head = p.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+            self.assertEqual("effort:" in head, p.stem in ("claim-auditor", "proof-referee",
+                                                           "severity-check"), p.name)
+        self.assertNotIn("Reasoning effort", (c / "docs/OWNER.md").read_text())
+        self.assertNotIn("model_reasoning_effort", (c / "docs/discipline/tiers.md").read_text())
+
+    def test_codex_effort_pin_must_be_a_documented_level(self):
+        t = self.tmp / "t"
+        shutil.copytree(TEMPLATES, t)
+        p = t / "modules/13-tiers/agents/worker.md.tmpl"
+        p.write_text(p.read_text().replace("effort@codex: medium", "effort@codex: turbo"))
+        with self.assertRaises(ValueError):
+            _render(FIXTURES[1], self.tmp / "o", t)
+        # a documented level other than the defaults is emitted as written
+        p.write_text(p.read_text().replace("effort@codex: turbo", "effort@codex: xhigh"))
+        _render(FIXTURES[1], self.tmp / "o2", t)
+        with open(self.tmp / "o2/.codex/agents/worker.toml", "rb") as f:
+            self.assertEqual(tomllib.load(f)["model_reasoning_effort"], "xhigh")
+
+    def test_unknown_pin_refused(self):
+        t = self.tmp / "t"
+        shutil.copytree(TEMPLATES, t)
+        p = t / "modules/05-gates/agents/proof-referee.md.tmpl"
+        p.write_text(p.read_text().replace("effort@claude: high", "effort@cursor: high"))
+        with self.assertRaises(render.RenderError):
+            _render(FIXTURES[0], self.tmp / "o", t)
 
     def test_guard_run_without_memory_sampling(self):
         """Where process memory cannot be read (no `ps`, no /proc: the Codex sandbox on macOS),
@@ -329,6 +543,59 @@ class GoldenTests(TempDirCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"WARN\s+bin/skipper --selftest\s+SKIP x: cannot here")
+
+    def test_guard_run_selftest_ignores_its_temp_path(self):
+        """A flaky failure (seen twice in the full suite): the --tail check searched stderr for
+        the line `l1`, but stderr's header names the log, whose random temp path can contain it.
+        The selftest must pass whatever its temp dir is called, and without a stdin of its own."""
+        out = self.tmp / "g"
+        _render(FIXTURES[0], out)
+        tmpdir = self.tmp / "tmp-l1-l2-l3-tail-one"
+        tmpdir.mkdir()
+        r = subprocess.run([sys.executable, str(out / "bin/guard-run"), "--selftest"],
+                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "TMPDIR": str(tmpdir)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotRegex(r.stdout, r"(?m)^FAIL ")
+
+    def test_selftest_shows_the_end_of_a_failing_check_without_v(self):
+        """An intermittent failure must leave evidence: bin/selftest prints the FAIL lines and the
+        last lines of a failing check's output even without -v (-v prints everything)."""
+        out = self.tmp / "sv"
+        _render(FIXTURES[0], out)
+        fake = out / "bin" / "noisy"
+        fake.write_text("#!/usr/bin/env python3\n# selftest: yes\nimport sys\n"
+                        "for i in range(30):\n    print('FAIL the one check' if i == 3 else f'PASS line {i}')\n"
+                        "sys.exit(1)\n")
+        fake.chmod(0o755)
+        run = lambda *a: subprocess.run([sys.executable, str(out / "bin/selftest"), *a], capture_output=True,
+                                        text=True, timeout=300, stdin=subprocess.DEVNULL).stdout
+        quiet, loud = run(), run("-v")
+        self.assertIn("FAIL the one check", quiet)
+        self.assertIn("PASS line 29", quiet)
+        self.assertNotIn("PASS line 10", quiet)
+        self.assertIn("earlier lines hidden", quiet)
+        self.assertIn("PASS line 10", loud)
+
+    def test_gitattributes_marks_binary_files(self):
+        """A PDF (and the other binary types a math project keeps) is `binary` in git's eyes, so
+        whitespace checks and the commit gate never decode it as text (a trial project lacked this)."""
+        out = self.tmp / "ga"
+        _render(FIXTURES[0], out)
+        subprocess.run(["git", "init", "-q", str(out)], check=True)
+        names = ["paper.pdf", "fig/plot.png", "data/run.npz", "bundle.zip", "notes.docx", "main.tex"]
+        r = subprocess.run(["git", "-C", str(out), "check-attr", "binary", "diff", "--", *names],
+                           capture_output=True, text=True, check=True)
+        got = {tuple(line.split(": ")[:2]): line.split(": ")[2] for line in r.stdout.splitlines()}
+        for n in names[:-1]:
+            with self.subTest(n):
+                self.assertEqual(got[(n, "binary")], "set")
+                self.assertEqual(got[(n, "diff")], "unset")
+        self.assertEqual(got[("main.tex", "binary")], "unspecified")  # text stays text
+        self.assertEqual(
+            subprocess.run(["git", "-C", str(out), "check-attr", "merge", "--", "logs/a.jsonl"],
+                           capture_output=True, text=True).stdout.strip(),
+            "logs/a.jsonl: merge: union")  # the union-merge rules are untouched
 
 
 TIE_BRIEF = """# A task
@@ -467,6 +734,109 @@ class InterviewChoiceTests(TempDirCase):
                 a["exposition"] = bad
                 with self.assertRaises(AnswersError):
                     validate(a)
+
+class ProblemIdentityTests(TempDirCase):
+    """Problem identity in the literature: the known-results record states the problem by its
+    defining conditions, SEARCH-ALIASES.md has a Problem names table (filled from the
+    interview, else by the first ingest), and lit-search and the briefs use both."""
+
+    def test_record_scope_states_the_problem(self):
+        out = self.tmp / "p"
+        _render(FIXTURES[1], out)
+        tmpl = (out / "wiki/known-results/TEMPLATE.md").read_text()
+        scope = re.search(r"^- \*\*scope:\*\*(.*?)(?=^- \*\*)", tmpl, re.M | re.S).group(1)
+        for words in ("class of objects", "defining conditions", "calls our problem",
+                      "different problem from ours"):
+            with self.subTest(words):
+                self.assertIn(words, " ".join(scope.split()))
+
+    def test_problem_names_from_the_interview(self):
+        a = json.loads((FIX / FIXTURES[0]).read_text())
+        a["seeds"]["problem_names"] = [
+            {"name": "strict partitions", "relation": "same problem", "note": "partitions into distinct parts"},
+            {"name": "distinct partition sums", "relation": "Different  problem",
+             "note": "sums over the parts, not partition counts"}]
+        out = self.tmp / "p"
+        render.render_project(validate(a), out, TEMPLATES, a)
+        text = (out / "SEARCH-ALIASES.md").read_text()
+        section = text.split("## Problem names", 1)[1]
+        self.assertIn("| strict partitions | same problem | partitions into distinct parts |", section)
+        self.assertIn("| distinct partition sums | different problem |", section)
+        self.assertNotIn("Empty so far", section)
+        stored = json.loads((out / "docs/init-answers.json").read_text())
+        self.assertEqual(len(stored["seeds"]["problem_names"]), 2)
+        r = subprocess.run([sys.executable, str(out / "bin/glossary"), "strict partitions"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertIn("| same problem |", r.stdout)  # a lookup by name finds the row
+        for bad in ([{"name": "", "relation": "same problem"}], [{"name": "x", "relation": "alias"}],
+                    [{"name": "a | b", "relation": "same problem"}], {"name": "x"}, ["x"]):
+            with self.subTest(bad):
+                a["seeds"]["problem_names"] = bad
+                with self.assertRaises(AnswersError):
+                    validate(a)
+
+    def test_older_answers_render_an_empty_table_for_the_first_ingest(self):
+        for fx in FIXTURES:  # none of the fixtures has seeds.problem_names
+            with self.subTest(fx):
+                self.assertNotIn("problem_names", (FIX / fx).read_text())
+                out = self.tmp / fx
+                _render(fx, out)
+                section = (out / "SEARCH-ALIASES.md").read_text().split("## Problem names", 1)[1]
+                self.assertIn("Empty so far: the first ingest fills it", section)
+                self.assertTrue(section.rstrip().endswith("|---|---|---|"), section)
+
+    def test_ingest_and_lit_search_use_the_names(self):
+        out = self.tmp / "p"
+        _render(FIXTURES[1], out)
+        ingest = " ".join(next(out.glob(".*/skills/ingest/SKILL.md")).read_text().split())
+        self.assertIn("**Problem names** in `SEARCH-ALIASES.md`. If the table is empty (the first ingest), fill it", ingest)
+        self.assertIn("defining conditions", ingest)
+        r = subprocess.run([sys.executable, str(out / "bin/wiki-check"), "--selftest"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        lit = " ".join(next(out.glob(".codex/agents/lit-search.toml")).read_text().split())
+        for words in ("Problem names", "same problem", "special case", "more general",
+                      "different problem", "PROBLEM NAMES:"):
+            with self.subTest(words):
+                self.assertIn(words, lit)
+
+    def test_briefs_carry_the_known_results_field(self):
+        out = self.tmp / "p"
+        _render(FIXTURES[1], out)
+        for name in ("agent-brief.md", "worker-handoff.md", "dispatcher-brief.md",
+                     "subagent-brief-checklist.md"):
+            with self.subTest(name):
+                text = (out / "docs/templates" / name).read_text()
+                self.assertIn("Known-results checked:", text)
+                self.assertIn("cite, don't re-prove", text)
+        self.assertIn("Known-results checked:", (out / "AGENTS.md").read_text())
+        # Without the known-results module the field is not asked for.
+        a = json.loads((FIX / FIXTURES[1]).read_text())
+        a["modules"]["disable"] = ["known_results"]
+        bare = self.tmp / "bare"
+        render.render_project(validate(a), bare, TEMPLATES, a)
+        self.assertNotIn("Known-results checked:", (bare / "docs/templates/agent-brief.md").read_text())
+
+
+class OldPythonTests(TempDirCase):
+    def test_emitted_python_parses_as_python_3_8(self):
+        """Every emitted Python file parses as Python 3.8. An older python3 that starts a hook,
+        a script or the commit gate compiles the whole file before anything runs, so the re-run
+        under Python >= 3.11 (hooks/_payload.py, bin/_py311.py, .githooks/pre-commit) only gets
+        its chance when the file parses there."""
+        import ast
+        for fx in FIXTURES:
+            out = self.tmp / fx
+            _render(fx, out)
+            for p in sorted(out.rglob("*")):
+                if not p.is_file() or p.suffix not in ("", ".py"):
+                    continue
+                src = p.read_text(encoding="utf-8", errors="replace")
+                if p.suffix == "" and not src.startswith("#!/usr/bin/env python"):
+                    continue
+                with self.subTest(fixture=fx, file=p.relative_to(out).as_posix()):
+                    ast.parse(src, filename=str(p), feature_version=(3, 8))
+
 
 class GitignoreTests(TempDirCase):
     def test_experiment_bundles_not_ignored(self):
@@ -636,9 +1006,13 @@ class CoordinatorSplitTests(TempDirCase):
             _render("answers-claude-lean.json", self.tmp / "whole")
         agents = (out / "AGENTS.md").read_text(encoding="utf-8")
         coord = (out / "COORDINATOR.md").read_text(encoding="utf-8")
-        for h in ("## Safety guard", "## Known results", "## Experiments", "## Lean"):
+        for h in ("## Safety guard", "## Experiments", "## Lean"):
             self.assertIn(h, agents)
             self.assertNotIn(h, coord)
+        # Known results is split: every agent looks first; the brief field is the dispatcher's.
+        self.assertIn("look up the object in `wiki/known-results/`", agents)
+        self.assertNotIn("Known-results checked:", agents)
+        self.assertIn("Known-results checked:", coord)
         for h in ("## Commit gate", "## Keep going", "## Research questions", "## Lines of attack"):
             self.assertIn(h, coord)
             self.assertNotIn(h, agents)
@@ -651,7 +1025,8 @@ class CoordinatorSplitTests(TempDirCase):
         self.assertLessEqual(len(lost), 6, lost)
         cfg = json.loads((out / ".claude/settings.json").read_text())
         cmds = [h["command"] for g in cfg["hooks"]["SessionStart"] for h in g["hooks"]]
-        self.assertEqual(sorted(c.split()[-1] for c in cmds if "coordinator-context" in c), ["1", "2", "3"])
+        self.assertEqual(sorted(c.split()[-1] for c in cmds if "coordinator-context" in c),
+                         ["--procedures", "1", "2", "3"])
 
     def test_codex_keeps_one_file(self):
         out = self.tmp / "codex"
@@ -816,7 +1191,8 @@ class AttemptsTests(TempDirCase):
         att = [sys.executable, str(out / "bin/attempts")]
         for i in (1, 2, 3):
             subprocess.run(att + ["new", "Q001", f"Approach {i}"], cwd=out, check=True, capture_output=True)
-            subprocess.run(att + ["set-aside", f"L00{i}", "--broke", "x", "--kind", "method", "--revive", "y"],
+            subprocess.run(att + ["set-aside", f"L00{i}", "--broke", "x", "--kind", "method", "--revive", "y",
+                                  "--excludes", "z", "--fails", "sufficient"],
                            cwd=out, check=True, capture_output=True)
         r = subprocess.run([sys.executable, str(out / "bin/principle-usage"), "--json"], cwd=out,
                            capture_output=True, text=True, timeout=120)
@@ -950,6 +1326,176 @@ class InformalArgumentTests(TempDirCase):
                 out = self._render_without(fx, {"conjectures"})
                 hits = [r for r in _doc_files(out) if CONJECTURES_ONLY.search((out / r).read_text(encoding="utf-8"))]
                 self.assertEqual(hits, [])
+
+
+def _copy_tree(dest: Path) -> Path:
+    """What an extracted tarball of this tree holds: every tracked file, plus new files not
+    yet tracked, as they are now (no .git, no ignored files). `git archive HEAD` would leave
+    out changes that are not committed yet."""
+    names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others",
+                            "--exclude-standard"], capture_output=True, check=True
+                           ).stdout.decode().split("\0")
+    for rel in filter(None, names):
+        src = ROOT / rel
+        if src.is_file():
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest / rel)
+    return dest
+
+
+class RuleBudgetTests(TempDirCase):
+    """The renderer records each rule file's word count; the project's bin/selftest warns when
+    one grows more than 15% past it, and checks that the owner's procedures file is there."""
+
+    def _selftest_module(self, out: Path):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("project_selftest", str(out / "bin/selftest"))
+        spec = importlib.util.spec_from_loader("project_selftest", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_report_records_rule_words_and_is_deterministic(self):
+        for fx in ("answers-claude-lean.json", "answers-codex-behavior.json"):
+            with self.subTest(fx):
+                a, b = self.tmp / (fx + "-a"), self.tmp / (fx + "-b")
+                _render(fx, a)
+                _render(fx, b)
+                self.assertEqual((a / "docs/init-report.json").read_bytes(),
+                                 (b / "docs/init-report.json").read_bytes())
+                words = json.loads((a / "docs/init-report.json").read_text())["rule_words"]
+                want = ["AGENTS.md"] + (["COORDINATOR.md"] if (a / "COORDINATOR.md").exists() else [])
+                want += sorted(f"docs/discipline/{p.name}" for p in (a / "docs/discipline").glob("*.md"))
+                self.assertEqual(sorted(words), sorted(want))
+                self.assertIn("docs/discipline/reflection-loop.md", words)
+                self.assertEqual("COORDINATOR.md" in words, fx.startswith("answers-claude"))
+                for rel, n in words.items():
+                    self.assertEqual(n, len((a / rel).read_text(encoding="utf-8").split()), rel)
+
+    def test_budget_warns_only_after_growth(self):
+        out = self.tmp / "p"
+        _render(FIXTURES[0], out)
+        run = lambda: subprocess.run([sys.executable, str(out / "bin/selftest"), "--budget"],
+                                     capture_output=True, text=True, timeout=120)
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"PASS\s+rule files within their word budget")  # a fresh render
+        doc = out / "docs/discipline/reflection-loop.md"
+        n = len(doc.read_text(encoding="utf-8").split())
+        doc.write_text(doc.read_text(encoding="utf-8") + " another rule" * (n // 10 + 5), encoding="utf-8")
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # a WARN, not a FAIL
+        self.assertRegex(r.stdout, r"WARN\s+rule files within their word budget")
+        self.assertIn("docs/discipline/reflection-loop.md:", r.stdout)
+        self.assertIn("removes at least as much as it adds", r.stdout)
+        # A project rendered before the counts existed is not checked.
+        rep = json.loads((out / "docs/init-report.json").read_text())
+        del rep["rule_words"]
+        (out / "docs/init-report.json").write_text(json.dumps(rep))
+        self.assertIn("SKIP", run().stdout)
+
+    def test_budget_counts_new_rule_files_in_the_total(self):
+        out = self.tmp / "p"
+        _render(FIXTURES[0], out)
+        st = self._selftest_module(out)
+        self.assertEqual(st.rule_budget(out), [])
+        total = sum(json.loads((out / "docs/init-report.json").read_text())["rule_words"].values())
+        (out / "docs/discipline/new-rules.md").write_text("# New\n" + "word " * (total // 5))
+        over = st.rule_budget(out)
+        self.assertEqual(len(over), 1)
+        self.assertTrue(over[0].startswith("all rule files:"), over)
+
+    def test_procedures_file_is_checked(self):
+        out = self.tmp / "p"
+        _render("answers-codex-behavior.json", out)
+        agents = (out / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertRegex(agents, r"first turn of work, and read\s+\[notes/procedures.md\]")
+        st = self._selftest_module(out)
+        st.procedures_check(out)
+        proc = out / "notes/procedures.md"
+        self.assertIn("## Proofs and write-ups", proc.read_text(encoding="utf-8"))
+        proc.write_text("  \n")
+        st.procedures_check(out)
+        proc.unlink()
+        st.procedures_check(out)
+        self.assertEqual([r[0] for r in st.results], ["PASS", "FAIL", "FAIL"])
+
+
+class StampTests(TempDirCase):
+    """The render stamp (docs/init-report.json: init_math.version and content_hash) names the
+    renderer and templates, so it is the same for every install of the same files."""
+
+    def _hash(self, templates: Path = TEMPLATES) -> str:
+        from renderer.stamp import content_hash
+        return content_hash(templates)
+
+    def test_report_carries_the_stamp(self):
+        out = self.tmp / "r"
+        rep = _render(FIXTURES[0], out)
+        on_disk = json.loads((out / "docs/init-report.json").read_text())
+        self.assertEqual(on_disk["init_math"], rep["init_math"])
+        manifest = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
+        self.assertEqual(on_disk["init_math"]["version"], manifest["version"])
+        self.assertRegex(on_disk["init_math"]["content_hash"], r"^sha256:[0-9a-f]{64}$")
+        self.assertNotIn("commit", json.dumps(on_disk["init_math"]))
+
+    def test_checkout_and_tarball_render_the_same_report(self):
+        if subprocess.run(["git", "-C", str(ROOT), "rev-parse"], capture_output=True).returncode:
+            self.skipTest("not a git checkout")
+        tree = _copy_tree(self.tmp / "tarball")
+        out_a, out_b = self.tmp / "checkout-out", self.tmp / "tarball-out"
+        _render(FIXTURES[0], out_a)
+        r = subprocess.run([sys.executable, "-W", "ignore", "-m", "renderer.render", "--answers",
+                            str(FIX / FIXTURES[0]), "--out", str(out_b)],
+                           cwd=tree / "skills/init-math/scripts", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((out_a / "docs/init-report.json").read_bytes(),
+                         (out_b / "docs/init-report.json").read_bytes())
+
+    def test_bytecode_and_stray_files_do_not_change_the_hash(self):
+        tmpl = self.tmp / "templates"
+        shutil.copytree(TEMPLATES, tmpl, ignore=shutil.ignore_patterns("__pycache__"))
+        before = self._hash(tmpl)
+        for d in (tmpl, tmpl / "core/files/bin"):
+            (d / "__pycache__").mkdir(exist_ok=True)
+            (d / "__pycache__/x.cpython-311.pyc").write_bytes(b"\0bytecode")
+            (d / ".DS_Store").write_bytes(b"\0finder")
+            (d / "notes.md.swp").write_bytes(b"swap")
+            (d / "doctor~").write_bytes(b"backup")
+            (d / "._doctor").write_bytes(b"appledouble")
+        self.assertEqual(self._hash(tmpl), before)
+        # A render creates __pycache__ next to the renderer; a second render must agree.
+        first, second = self.tmp / "one", self.tmp / "two"
+        _render(FIXTURES[0], first)
+        _render(FIXTURES[0], second)
+        self.assertEqual((first / "docs/init-report.json").read_bytes(),
+                         (second / "docs/init-report.json").read_bytes())
+        # Junk in the templates is not emitted either.
+        _render(FIXTURES[0], self.tmp / "three", tmpl)
+        self.assertFalse(list((self.tmp / "three").rglob("*.swp")))
+        self.assertFalse((self.tmp / "three/bin/doctor~").exists())
+
+    def test_one_changed_byte_changes_the_hash(self):
+        tmpl = self.tmp / "templates"
+        shutil.copytree(TEMPLATES, tmpl, ignore=shutil.ignore_patterns("__pycache__"))
+        before = self._hash(tmpl)
+        self.assertEqual(before, self._hash())  # a copy hashes like the original
+        for rel in ("core/files/AGENTS.md.tmpl",           # a template
+                    "core/files/bin/doctor",                # a script copied as it is
+                    "core/module.toml"):                    # a manifest
+            with self.subTest(rel):
+                p = tmpl / rel
+                orig = p.read_bytes()
+                p.write_bytes(orig + b" ")
+                self.assertNotEqual(self._hash(tmpl), before)
+                p.write_bytes(orig)
+                self.assertEqual(self._hash(tmpl), before)
+        # a new file, and a rename, also count
+        (tmpl / "core/files/extra.txt").write_bytes(b"x")
+        self.assertNotEqual(self._hash(tmpl), before)
+        (tmpl / "core/files/extra.txt").rename(tmpl / "core/files/other.txt")
+        self.assertNotEqual(self._hash(tmpl), before)
 
 
 class ResolutionTests(unittest.TestCase):

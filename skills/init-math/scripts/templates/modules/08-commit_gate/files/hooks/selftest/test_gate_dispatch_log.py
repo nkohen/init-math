@@ -7,6 +7,7 @@ record), failure (fail open, loudly). The hook never refuses a call.
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import unittest
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parents[1] / "gate-dispatch-log.py"
+PRE_COMMIT = Path(__file__).resolve().parents[2] / ".githooks" / "pre-commit"
 
 
 def spawn(agent, prompt):
@@ -72,6 +74,22 @@ class GateDispatchLog(unittest.TestCase):
         self.run_hook(spawn("logic-check", f"Check {self.doc.resolve()} please."))
         self.assertEqual(self.rows()[-1]["path"], "wiki/note.md")
         self.assertEqual(len(self.rows()), 4)
+
+    # 2a. a reviewer keyed to the statements and proofs (the proof-referee) also gets the key
+    def test_statement_key_for_the_referee(self):
+        (self.root / ".githooks").mkdir()
+        shutil.copy2(PRE_COMMIT, self.root / ".githooks" / "pre-commit")
+        self.doc.write_text("---\nupdated: 1\n---\n**Lemma 1.** A group of prime order is cyclic.\n\n"
+                            "*Proof.* Take a non-identity element. ∎\n")
+        self.run_hook(spawn("proof-referee", "Referee wiki/note.md."))
+        self.run_hook(spawn("claim-auditor", "Audit wiki/note.md."))
+        self.doc.write_text(self.doc.read_text().replace("updated: 1", "updated: 2"))
+        self.run_hook(spawn("proof-referee", "Referee wiki/note.md."))
+        ref1, aud, ref2 = self.rows()
+        self.assertTrue(ref1["pkey"])
+        self.assertNotIn("pkey", aud)
+        self.assertNotEqual(ref1["blob"], ref2["blob"])
+        self.assertEqual(ref1["pkey"], ref2["pkey"])   # a header edit keeps the key
 
     # 2b. Codex: the brief is encrypted, so the record comes from the reviewer's final reply
     def test_codex_subagent_stop(self):

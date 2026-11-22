@@ -1,0 +1,10 @@
+{"timestamp": "2026-01-05T10:05:00.000Z", "type": "session_meta", "payload": {"id": "0d000000-0000-7000-8000-00000000000d", "timestamp": "2026-01-05T10:05:00.000Z", "cwd": "/srv/lab/colouring", "thread_source": "subagent"}}
+{"timestamp": "2026-01-05T10:05:00.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "r1"}}
+{"timestamp": "2026-01-05T10:05:50.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 990, "output_tokens": 10, "total_tokens": 1000}}}}
+{"timestamp": "2026-01-05T10:06:00.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "r1", "last_agent_message": "Reviewed: work/bounds/lemma.md\nThe greedy step skips the degree bound.\nVerdict: NEEDS-WORK", "duration_ms": 60000}}
+{"timestamp": "2026-01-05T10:07:00.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "r2"}}
+{"timestamp": "2026-01-05T10:07:05.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 1490, "output_tokens": 10, "total_tokens": 1500}}}}
+{"timestamp": "2026-01-05T10:07:10.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "r2", "last_agent_message": "Reviewed: `work/bounds/lemma.md`\nVerdict: CLEAN", "duration_ms": 10000}}
+{"timestamp": "2026-01-05T10:08:00.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "r3"}}
+{"timestamp": "2026-01-05T10:08:04.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 1790, "output_tokens": 10, "total_tokens": 1800}}}}
+{"timestamp": "2026-01-05T10:08:05.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "r3", "last_agent_message": "Reviewed: /srv/lab/colouring/work/bounds/lemma.md\nVerdict: **CLEAN**", "duration_ms": 5000}}

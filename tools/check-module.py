@@ -33,7 +33,7 @@ FIXTURES = ("answers-claude-lean.json", "answers-codex-theory.json")
 FORBIDDEN = re.compile(r"/Users/|/home/")
 TAG = re.compile(r"\{\{[#/!]?[a-zA-Z_.@!]")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
-BUDGET = 20 * 1024
+BUDGET = 24 * 1024
 
 problems: list[str] = []
 

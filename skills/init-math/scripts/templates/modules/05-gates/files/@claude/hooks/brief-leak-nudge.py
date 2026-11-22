@@ -26,11 +26,11 @@ from __future__ import annotations
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _payload  # noqa: E402
+import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "brief-leak-nudge"
 REVIEWERS = {"claim-auditor", "proof-referee", "red-team"}

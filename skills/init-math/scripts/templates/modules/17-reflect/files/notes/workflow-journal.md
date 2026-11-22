@@ -25,6 +25,8 @@ another short uppercase tag that a skill defines. Add entries with
 
 **Review boundaries:** a line of the form `<!-- reviewed YYYY-MM-DD -->` marks the point up
 to which a reflection pass has read. `bin/journal --mark-reviewed` inserts it; don't type it
-by hand. `REFLECT` lines are the pass's own output and are never shown as new input.
+by hand. `REFLECT` lines are the pass's own output and are never shown as new input. At the
+end of each pass, `bin/journal --archive` moves the lines above the last boundary to
+`notes/archive/workflow-journal.md`.
 
 <!-- entries start -->

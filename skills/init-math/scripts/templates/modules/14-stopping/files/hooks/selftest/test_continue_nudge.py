@@ -72,6 +72,46 @@ class ContinueNudge(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(json.loads(r.stdout)["decision"], "block")
 
+    def test_trigger_on_standing_mandates(self):
+        mandates = [
+            "Complete the plan in work/sieve/README.md.",
+            "Good. Now finish the proof of Lemma 3, then update the ledger.",
+            "Can you finish the remaining bricks?",
+            "Stop only at a proved theorem or a real obstruction.",
+            "Don't stop until the bound is proved or you find why it fails.",
+            "Keep going until it is done.",
+            # A mandate inside a longer message, past the bare-continue length limit.
+            "Thanks for the summary of the first pass. " + "The lemma on small cases looks right. " * 4
+            + "Please complete the classification for all n up to 12.",
+        ]
+        for i, text in enumerate(mandates):
+            with self.subTest(text=text[:40]):
+                p = stop(transcript(self.root, text, ts=f"2026-02-0{i + 1}T00:00:00Z"))
+                r = run(self.root, p)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("standing mandate", r.stderr)
+                self.assertEqual(run(self.root, p).returncode, 0, "fires once per message")
+
+    def test_trigger_mandate_codex_json(self):
+        p = stop(transcript(self.root, "Finish the proof of Theorem 2.", ts="2026-03-01T00:00:00Z"))
+        r = run(self.root, p, harness="codex")
+        self.assertEqual(r.returncode, 0)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("standing mandate", out["reason"])
+
+    def test_allow_non_mandates(self):
+        for text in ["Is the proof complete?", "Did you finish the table?",
+                     "I finished reading the paper; the bound in section 3 is weaker.",
+                     "Complete induction gives the base case, right?",
+                     "What would it take to complete the classification?",
+                     "Finish up for today and write the resume notes.",
+                     "If you can't finish it, stop and tell me why.",
+                     "Stop when you finish the first pass."]:
+            with self.subTest(text=text):
+                r = run(self.root, stop(transcript(self.root, text)))
+                self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
     def test_bypass(self):
         p = stop(transcript(self.root, "continue"))
         self.assertEqual(run(self.root, p, CONTINUE_NUDGE_OFF="1").returncode, 0)

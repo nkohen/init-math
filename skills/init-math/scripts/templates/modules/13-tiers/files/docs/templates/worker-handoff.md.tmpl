@@ -7,6 +7,13 @@ unattended stretch, write a coordinator brief instead
 
 Continuation mode: work through the bricks in order, reporting each one inline as it
 lands. Stop only at an escalation trigger (below) or when the list is done.
+{{#if modules.reflect}}
+{{#if harness.is_codex}}
+
+Chat id for the logs: <the coordinator's `bin/journal --session-id`>. Add
+`--root-session <that id>` to every `bin/journal` call, so your rows group with its chat.
+{{/if}}
+{{/if}}
 
 ## Already landed (do not redo)
 
@@ -36,6 +43,11 @@ consumer: {{#if modules.experiments}}C<nnn> @residue | experiments/<slug>{{else}
 Known (from the literature pass): <facts, conventions and named techniques the bricks rely
 on, each sourced; the status of the problem only as a fact, e.g. "no proof is recorded in the
 sources searched on <date>">
+{{#if modules.known_results}}
+Known-results checked: <records in `wiki/known-results/` consulted, or "none relevant". A
+  record that covers the sub-goal: "cite, don't re-prove: <record, result>", or the reason
+  to re-prove>
+{{/if}}
 Sub-goal: <the concrete statement to prove, construct or refute>
 
 1. <brick: statement or deliverable, file, finish line, the check that proves it done>

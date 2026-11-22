@@ -5,7 +5,8 @@ Event: Stop.
 
 Fires when the turn's final message has a past-tense write verb (recorded, logged, appended,
 wrote, written, saved, added, updated, registered, flipped, transcribed) within 80 characters of a
-record token, and nothing backs it:
+record token in the same sentence ("I updated the plan. The ledger is unchanged." pairs nothing),
+and nothing backs it:
 
     C<nnn>         wiki/conjectures/C<nnn>*.md
     Q<nnn>         wiki/questions/Q<nnn>*.md
@@ -43,6 +44,27 @@ VERB = (r"\b(?:recorded|logged|appended|wrote|written|saved|added|updated|regist
 TOKEN = r"\b(?:[CQ]\d{3}\b|analysis\.md\b|known-results\b|ledger\b)"
 CLAIM = re.compile(rf"{VERB}[^\n]{{0,80}}?{TOKEN}|{TOKEN}[^\n]{{0,80}}?{VERB}", re.I)
 TOKEN_RX = re.compile(TOKEN, re.I)
+# A period after one of these does not end a sentence ("e.g. C007", "Thm. 4"). "etc." and "no." are
+# left out on purpose: they often do end one, and a wrongly merged pair only risks a nudge.
+ABBREV = {"e.g", "i.e", "cf", "vs", "resp", "approx", "fig", "figs", "eq", "eqs",
+          "sec", "ch", "ref", "refs", "def", "ex", "thm", "lem", "lemma", "prop", "cor", "conj",
+          "rem", "thms", "dr", "mr", "mrs", "prof", "al"}
+BOUNDARY = re.compile(r"[.!?]+[\"')\]]*(?=\s)|\n")
+
+
+def sentences(text: str) -> list[str]:
+    """Split on . ! ? followed by whitespace, and on newlines. A period inside a number or a file
+    name has no whitespace after it, and a period after a known abbreviation is not a boundary."""
+    out, start = [], 0
+    for m in BOUNDARY.finditer(text):
+        if m.group(0) != "\n" and m.group(0).startswith("."):
+            words = text[start:m.start()].split()
+            if words and words[-1].lower().strip("(\"'[*_`") in ABBREV:
+                continue
+        out.append(text[start:m.end()])
+        start = m.end()
+    out.append(text[start:])
+    return [x for x in out if x.strip()]
 
 
 def _genuine_user(rec: dict) -> bool:
@@ -157,11 +179,12 @@ def main(ev: _payload.Event) -> None:
     root = Path(ev.root)
     changed = git_changed(root)
     unbacked = []
-    for m in CLAIM.finditer(str(final)):
-        snippet = m.group(0)
-        token = TOKEN_RX.search(snippet).group(0)
-        if not backed(root, token, evidence, changed):
-            unbacked.append(" ".join(snippet.split()))
+    for sentence in sentences(str(final)):
+        for m in CLAIM.finditer(sentence):
+            snippet = m.group(0)
+            token = TOKEN_RX.search(snippet).group(0)
+            if not backed(root, token, evidence, changed):
+                unbacked.append(" ".join(snippet.split()))
     if not unbacked:
         return
     _payload.stop_continue(ev, HOOK, "\n".join(sorted(set(unbacked))), (

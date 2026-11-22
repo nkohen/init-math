@@ -33,6 +33,12 @@ friction, feedback or journal row, see `bin/journal --help` (the `--kind`, `--so
 Write rows with `bin/journal --add` (it fills `ts` and `id` and checks the fields), never by hand in
 an editor: a hand-edited JSONL line is easy to break and impossible to tell from a real row.
 
+Every row also records the chat that wrote it (`session`, and `session_src`, where the id
+came from; a journal line carries them in a trailing HTML comment), because several chats
+may run at once: a retro or a reminder is about its own chat. A worker passes the
+`--root-session` id its brief gives, so its rows group with the chat that dispatched it.
+`bin/journal --rows <log>` lists this chat's rows (`--all`: every chat's).
+
 The capture rules:
 
 - **Log your own friction in the same turn you notice it** — a failed launch, a step you
@@ -43,9 +49,16 @@ The capture rules:
 - **When the owner corrects how you work, log it as feedback** (`--kind correction`); a
   correction about the mathematics belongs in the research record, and when it corrects a
   *kind* of step (not a one-off fact) also log one line as `--kind math`, so a pass can
-  propose a scan or a reviewer instruction when that kind recurs. *Why:* repeated
-  corrections are the strongest signal the setup is missing a rule. *Anti-scope:* don't log
-  ordinary instructions ("now do X") as corrections.
+  propose a scan or a reviewer instruction when that kind recurs. The row's text is
+  {{owner}}'s own words, quoted; your reading of it goes in `--label`. *Why:* repeated
+  corrections are the strongest signal the setup is missing a rule, and a pass clusters
+  them by what {{owner}} said. *Anti-scope:* don't log ordinary instructions ("now do X") as
+  corrections.
+- **A correction given twice becomes a standing procedure.** The pass proposes it as a line
+  in `notes/procedures.md` (ASK: only {{owner}} edits that file), which the coordinator
+  has at the start of every session{{#if harness.is_claude}} (a hook prints it){{/if}}. {{owner}}'s
+  preferences for proofs and papers go under its `## Proofs and write-ups` heading, which the
+  expositor reads too.
 - **Failures are captured by the hook**, which acts only on the programs listed in
   `project.toml` `[stack] research_commands` and is silent until a signature recurs. With
   that list empty it does nothing. Add a `[[stack.failure_signatures]]` pattern when a tool
@@ -68,6 +81,10 @@ journal where the printed entries ended.
   or duplicated by a git merge, is not shown again.
 - Review state lives in `logs/state/` (not committed): a fresh clone shows every row as new
   once. The journal marker *is* committed, so journal notes are not re-shown.
+- **Several chats:** what `--show-new` printed is remembered per chat, so a pass in one chat
+  never marks rows that only another chat's pass was shown. Whether a row is reviewed is
+  shared (a row reviewed in any chat is not reviewed again), and every change to that shared
+  state takes a lock.
 
 ## 3. Route: which fixes are applied, which are asked
 
@@ -84,8 +101,10 @@ changing says so. First place each cluster on the **ladder**:
 
 *Why the ladder:* a rule nobody reads at the right moment does not change behaviour, but a
 check on every action costs everyone forever; climb one rung at a time, on evidence.
-*Anti-scope:* keeping a re-violated rule as prose is allowed if you say why (the check would
-fire falsely too often, or the case is irreducibly a judgment call).
+*Anti-scope:* a rule that recurred despite being accepted gets a mechanism or is deleted;
+it never gets a second sentence. When no check can tell the case (it is irreducibly a
+judgment call), the mechanism is a reviewer's check, or the rule goes and the owner keeps
+the judgment.
 
 Often the right fix is a **setting**, not a rule. The interview started this project on
 defaults instead of asking the owner for details they could not know yet; those defaults are
@@ -104,10 +123,21 @@ Then route each fix by [the autonomy heuristics](../../notes/reflect-autonomy-he
 which holds the full AUTO and ASK lists. An AUTO fix is applied in the pass; an ASK fix is
 proposed and waits. A boundary case is ASK.
 
-**Scope every proposal** with two parts: the *narrowest* class the evidence supports, and
-an *anti-scope* (what it must not gate, its collateral cost). Then reread it as the owner
-will — someone who knows the project but did not see this session — and spell out every
-reference to this session's events or shorthand.
+**Scope every proposal** with three parts: the *narrowest* class the evidence supports, an
+*anti-scope* (what it must not gate, its collateral cost), and its *reader*: the agent or
+script that meets it at the moment it applies. Then reread it as the owner will — someone
+who knows the project but did not see this session — and spell out every reference to this
+session's events or shorthand.
+
+**Rule text has a budget.** At setup the renderer recorded each rule file's word count
+(AGENTS.md{{#if harness.coordinator_file}}, {{harness.coordinator_file}}{{/if}}, `docs/discipline/*.md`) in `docs/init-report.json`;
+`bin/selftest` warns when one, or all of them together, has grown more than 15% past it
+(`bin/selftest --budget` runs just that check). A pass that sees the warning proposes a
+consolidation of that file that removes at least as many words as the pass adds: merge
+rules said twice, cut sentences a check now enforces, move detail into the doc read when
+it applies. *Why:* one sentence per correction is how rule files grow until nobody reads
+them, and a rule nobody reads changes nothing. *Anti-scope:* the procedures file and the
+ledgers are not rule files; the ledgers are archived instead (step 4).
 
 ## 4. Land
 
@@ -117,17 +147,24 @@ reference to this session's events or shorthand.
 - A hook fix is self-tested on all four branches before it lands
   ([hook authoring](hook-authoring.md)).
 - An ASK proposal is queued with `bin/journal --propose` (one row in `logs/proposals.jsonl`
-  and a journal line) and put to the owner with its tradeoff, numbered among all pending
-  proposals (`bin/journal --pending`); `bin/journal --shown` records that it was. The owner's
-  answer is recorded with `bin/journal --decide <id> yes|no`, which also writes the journal
-  line (`approved …` or `declined … — <reason>`, so it is not proposed again unchanged). An
-  approved change is applied and committed in the same turn (subject `chore(reflect): <what>`).
+  and a journal line) and put to the owner with its tradeoff in one message, numbered among
+  all pending proposals (`bin/journal --pending`); `bin/journal --shown` records that it
+  was. The owner's answer is recorded with `bin/journal --decide <id> yes|no`, which also
+  writes the journal line (`approved …` or `declined … — <reason>`, so it is not proposed
+  again unchanged). An approved change is applied and committed in the same turn (subject
+  `chore(reflect): <what>`).
 - *Why a queue:* a proposal written only into a notes file, or mentioned once at the end of
   a long report, is never decided; the owner says "continue" and it is lost. Until it is
-  decided, the `proposals-nudge` hook brings it back: a new proposal is listed at the end of
-  the turn that queued it, and anything still pending gets a one-line reminder once per
-  session. A "continue" decides nothing.
-- Close the pass with `bin/journal --mark-reviewed`.
+  decided it stays in the queue: every reflection pass and retrospective lists all pending
+  proposals, whichever chat queued them. The `proposals-nudge` hook is only a backstop for
+  the turn that queued one: if that turn's reply did not put it to the owner, it asks for a
+  short numbered addendum, once, in that chat only, and never on a turn that queued nothing
+  (a reminder in every chat buried answers and leaked one chat's proposals into another). A
+  "continue" decides nothing.
+- Close the pass with `bin/journal --mark-reviewed`, then `bin/journal --archive`: the
+  journal lines above the last `<!-- reviewed -->` marker, and the rows of the heuristics
+  file's tables dated before it, move to `notes/archive/` (appended, never rewritten). A
+  pass reads what is new; the history stays searchable there.
 
 ## 5. Audit: is AUTO routing still trusted?
 

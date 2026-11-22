@@ -10,10 +10,11 @@ that gives the agents a working discipline: a question registry and conjecture l
 independent reviewers that check claims and referee proofs before anything is recorded,
 archived experiment runs, rules for checking citations firsthand, and a reflection loop
 that turns recurring friction into fixes. The project is plain files, and it is yours: it
-does not need init-math after the interview. [docs/MODULES.md](docs/MODULES.md) describes
-every part.
+does not need init-math after the interview, though a newer init-math can upgrade it.
+[docs/MODULES.md](docs/MODULES.md) describes every part.
 
-> Status: v1 (version 0.2.0). Expect rough edges; please report what got in your way.
+> Status: v1 (version 0.3.0; [what changed](docs/RELEASE-NOTES.md)). Expect rough edges;
+> please report what got in your way.
 
 ## Install
 
@@ -41,7 +42,9 @@ does; Max is recommended.
 The agent fetches init-math, checks your computer and walks you through the rest in plain
 words, one step at a time. Besides that download it runs only checks; you run what
 installs, in a second window. Ask it anything along the way: how to update or undo,
-Windows, VS Code, what it costs. To update later, ask an agent to update init-math.
+Windows, VS Code, what it costs. To update later, ask an agent to update init-math; a
+project made with an older version can then be upgraded too, keeping your changes (ask the
+agent to walk you through it).
 
 Prefer no agent? Click **Code**, then **Download ZIP** on this page, unpack it, and run
 `bash setup.sh` in it (Windows: `powershell -ExecutionPolicy Bypass -File

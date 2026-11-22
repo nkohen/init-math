@@ -1,7 +1,8 @@
 """Selftest for hooks/coordinator-context.py through its real entry point.
 
-Branches (docs/discipline/hook-authoring.md): trigger (the main session gets each part),
-allow (a subagent, or a part past the end, gets nothing), bypass (none: HOOKS_QUIET=1 does
+Branches (docs/discipline/hook-authoring.md): trigger (the main session gets each part, and
+with --procedures the owner's standing procedures), allow (a subagent, a part past the end,
+or a procedures file with no procedure lines gets nothing), bypass (none: HOOKS_QUIET=1 does
 not silence it), failure (a missing file is reported, not skipped).
 """
 import importlib.util
@@ -37,7 +38,8 @@ class CoordinatorContext(unittest.TestCase):
     def run_hook(self, part, payload=None):
         payload = payload or {"hook_event_name": "SessionStart", "source": "compact",
                               "cwd": str(self.root), "session_id": "s1"}
-        r = subprocess.run([sys.executable, str(HOOK), "--harness", "claude", "--part", str(part)],
+        args = ["--procedures"] if part == "procedures" else ["--part", str(part)]
+        r = subprocess.run([sys.executable, str(HOOK), "--harness", "claude", *args],
                            input=json.dumps(payload), capture_output=True, text=True,
                            env=self.env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -69,6 +71,34 @@ class CoordinatorContext(unittest.TestCase):
         (self.root / "COORDINATOR.md").write_text(doc(2, 100))
         self.assertIsNone(self.run_hook(1, {"hook_event_name": "SessionStart", "agent_type": "worker",
                                             "cwd": str(self.root), "session_id": "s2"}))
+
+    def test_procedures_printed_when_there_are_some(self):
+        notes = self.root / "notes"
+        notes.mkdir()
+        empty = ("# Standing procedures\n\nIntro.\n\n    - <when>: <what> (added YYYY-MM-DD)\n\n"
+                 "## Computation\n\n## Proofs and write-ups\n\n## Reporting\n")
+        (notes / "procedures.md").write_text(empty)
+        self.assertIsNone(self.run_hook("procedures"))  # the fresh template: nothing to show
+        (notes / "procedures.md").write_text(empty.replace(
+            "## Proofs and write-ups\n", "## Proofs and write-ups\n\n- every proof: state the "
+            "strategy in one line first (added 2026-01-02)\n"))
+        got = self.run_hook("procedures")
+        self.assertIn("standing procedures", got)
+        self.assertIn("## Proofs and write-ups", got)
+        self.assertIn("state the strategy", got)
+        self.assertNotIn("## Computation", got)  # empty sections are left out
+        self.assertNotIn("Intro.", got)
+        self.assertIsNone(self.run_hook("procedures", {"hook_event_name": "SessionStart",
+                                                       "agent_type": "worker",
+                                                       "cwd": str(self.root), "session_id": "s3"}))
+        long = empty.replace("## Reporting\n", "## Reporting\n" + "- a long procedure line.\n" * 900)
+        (notes / "procedures.md").write_text(long)
+        got = self.run_hook("procedures")
+        self.assertLessEqual(len(got), cc.LIMIT)
+        self.assertIn("continues: read the rest", got)
+
+    def test_procedures_missing_is_silent(self):
+        self.assertIsNone(self.run_hook("procedures"))  # bin/selftest reports a missing file
 
     def test_missing_file_is_reported(self):
         self.assertIn("is missing", self.run_hook(1))

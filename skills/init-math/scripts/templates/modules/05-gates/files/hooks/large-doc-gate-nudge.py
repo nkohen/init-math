@@ -8,9 +8,17 @@ preamble of trusted context. Why: a whole long document fed to one reviewer dilu
 attention, and real defects in one section pass unnoticed. Re-issuing the identical
 dispatch proceeds (a small document, or one that is entirely the finding, is fed whole).
 
-Paths named as a reference, style model or lookup source in the ~80 characters before them
-are skipped: they are not the document under review. Explained in the gate-chain skill (rule 4,
-"Large documents"). Bypass: LARGE_DOC_GATE_OK=1, HOOKS_QUIET=1, or re-issue.
+A brief file the prompt points to (_payload.brief_text) is read as part of the brief. When the
+brief names its target on a `Reviewed:` (or FILE:, Target:) line, only that line's paths count;
+otherwise paths named as a reference, style model or lookup source in the ~80 characters
+before them, or in a "do not open/read" clause, are skipped: they are not the document under
+review. An expositor brief that declares a
+"whole-document notation pass" is let through: that pass needs the whole text, since duplicated
+and drifting notation shows only across it (docs/discipline/exposition.md). So is a provenance
+brief that declares a "manuscript audit: whole-paper novelty pass" (the manuscript-audit skill:
+novelty is judged against the whole paper). On a harness that hides the brief from hooks
+(Codex) the hook never sees a brief, so neither exemption is needed there. Explained in the
+gate-chain skill (rule 4, "Large documents"). Bypass: LARGE_DOC_GATE_OK=1, HOOKS_QUIET=1, or re-issue.
 """
 import os
 import re
@@ -35,6 +43,10 @@ REF_CUE_RE = re.compile(
     r"|cross-check against|compare against|for context",
     re.I,
 )
+# The one whole-document review the rules ask for: the expositor's notation pass.
+NOTATION_PASS_RE = re.compile(r"whole[- ]document notation pass", re.I)
+# ... and the manuscript-audit skill's whole-paper novelty pass by the provenance reviewer.
+NOVELTY_PASS_RE = re.compile(r"manuscript audit:\s*whole[- ]paper novelty pass", re.I)
 
 
 def _lines(path: Path) -> int:
@@ -44,11 +56,15 @@ def _lines(path: Path) -> int:
 
 def oversized_target(prompt: str, root: str):
     base = Path(root).resolve()
-    for m in PATH_RE.finditer(prompt):
-        if REF_CUE_RE.search(prompt[max(0, m.start() - 80):m.start()]):
+    briefs = set(_payload.brief_files(prompt, root))
+    text = _payload.brief_text(prompt, root)
+    targets = _payload.target_text(text)
+    for m in PATH_RE.finditer(targets):
+        if targets is text and (REF_CUE_RE.search(text[max(0, m.start() - 80):m.start()])
+                                or _payload.negated(text, m.start())):
             continue
         p = (base / m.group(0)).resolve()
-        if base not in p.parents or not p.is_file():
+        if base not in p.parents or not p.is_file() or p in briefs:
             continue
         n = _lines(p)
         if n > THRESHOLD:
@@ -61,7 +77,12 @@ def main(ev):
         return
     if os.environ.get("LARGE_DOC_GATE_OK") == "1":
         return
-    if SCOPED_RE.search(ev.prompt):
+    full = _payload.brief_text(ev.prompt, ev.root)
+    if SCOPED_RE.search(full):
+        return
+    if ev.agent_type == "expositor" and NOTATION_PASS_RE.search(full):
+        return
+    if ev.agent_type == "provenance" and NOVELTY_PASS_RE.search(full):
         return
     hit = oversized_target(ev.prompt, ev.root)
     if not hit:
@@ -75,7 +96,9 @@ def main(ev):
         "Give the reviewer the new or changed section plus a short preamble of the definitions "
         "and already-reviewed results it leans on, marked 'assume correct, do not re-review'. "
         "If the whole document really is the finding, re-issue the same dispatch (or set "
-        "LARGE_DOC_GATE_OK=1). See the gate-chain skill, rule 4 (Large documents).",
+        "LARGE_DOC_GATE_OK=1). For a whole-document pass, `bin/term-scan <doc>` lists the "
+        "coined terms the owner never used, and `bin/notation-register <doc>` the symbols and "
+        "where each is defined. See the gate-chain skill, rule 4 (Large documents).",
     )
 
 

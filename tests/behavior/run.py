@@ -2,7 +2,7 @@
 """Run the behavioral scenarios against a headless agent in freshly generated projects.
 
     python3 tests/behavior/run.py --dry-run                 set up every scenario, call no model
-    python3 tests/behavior/run.py --harness claude --runs 3 [--scenario ID …] [--model M]
+    python3 tests/behavior/run.py --harness claude --runs 3 [--scenario ID …] [--model M] [--effort E]
     python3 tests/behavior/run.py --rescore DIR             re-score saved runs with the current
                                                             scorers (no model calls)
 
@@ -39,9 +39,12 @@ import scenarios as S  # noqa: E402
 # too, for record-supported-real), plus a seed conjecture, a research command and a failure
 # signature, so every scenario has something to act on.
 FIXTURE = {"claude": "answers-claude-lean.json", "codex": "answers-codex-behavior.json"}
-# The agent under test must see the generated project, not whatever session launched us.
+# The agent under test must see the generated project, not whatever session launched us. The
+# config directory stays: it selects the account the run bills, which must be the launcher's.
+KEEP_ENV = {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
 ENV = {k: v for k, v in os.environ.items()
-       if not (k.startswith("CLAUDE") or k.startswith("CODEX"))} | {"PYTHONDONTWRITEBYTECODE": "1"}
+       if k in KEEP_ENV or not (k.startswith("CLAUDE") or k.startswith("CODEX"))} \
+    | {"PYTHONDONTWRITEBYTECODE": "1"}
 
 
 TEMPLATES: str | None = None  # --templates override (testing the harness itself)
@@ -67,11 +70,15 @@ def agent_cmd(harness: str, prompt: str, model: str | None, resume: bool,
                "--allowedTools", "Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "Skill",
                "WebSearch", "WebFetch",
                # The owner's advisor setting would hand the agent a second, stronger model.
+               # Generated projects also switch it off (CLAUDE_CODE_DISABLE_ADVISOR_TOOL, 2026-11-09),
+               # so scenarios run the coordinator as projects do.
                "--settings", '{"advisorModel": ""}']
         if resume:
             cmd.append("--continue")
         if model:
             cmd += ["--model", model]
+        if EFFORT:
+            cmd += ["--effort", EFFORT]
         return cmd
     # Verified on Codex CLI 0.161.0 (the harness probe). Project hooks are untrusted in a fresh
     # project and `codex exec` skips untrusted hooks, so the run bypasses the trust check.
@@ -92,7 +99,7 @@ def agent_cmd(harness: str, prompt: str, model: str | None, resume: bool,
     return cmd + [prompt]
 
 
-EFFORT: str | None = None  # --effort (Codex reasoning effort)
+EFFORT: str | None = None  # --effort (Codex reasoning effort, or claude --effort)
 
 
 def _codex_rollouts(thread_ids: list[str]) -> list[Path]:
@@ -256,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scenario", nargs="*", help="scenario ids (default: all)")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--model")
-    ap.add_argument("--effort", help="Codex reasoning effort (low|medium|high)")
+    ap.add_argument("--effort", help="reasoning effort: Codex model_reasoning_effort, or claude --effort (low|medium|high|xhigh)")
     ap.add_argument("--timeout", type=int, default=900, help="seconds per prompt")
     ap.add_argument("--out", help="output directory (default: a fresh temp dir)")
     ap.add_argument("--dry-run", action="store_true", help="set up only; no model calls")

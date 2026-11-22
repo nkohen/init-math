@@ -23,6 +23,7 @@ therefore has one home.
 | its working documents, proofs in progress, staging record | `work/<slug>/` |
 | a small script that checks a computation for it | `work/<slug>/checks/` |
 | a brief for an agent, a throwaway note or check (never a manuscript) | `work/<slug>/scratch/` (git ignores it) |
+| a paper: its source, README, build output, and text cut from it | `writeups/<paper-slug>/`, one folder per paper ([writeups.md](writeups.md)) |
 {{#if modules.experiments}}
 | a computation with a driver, runs and an analysis | an experiment, `experiments/<slug>/` |
 {{/if}}
@@ -61,10 +62,19 @@ it.
 *Anti-scope:* do not delete a closed folder's files; they are the record of how the result
 was reached.
 
+**Keep a folder small.** `bin/doctor` names a work folder that holds more than 150 files
+(tracked or not, git-ignored ones excluded): when that line of work ends, split it into lines of
+work of their own, close what is done, and keep generated output out of it; do not reorganise
+work in progress for it. It also warns when the current branch is
+not the default one and holds commits, unmerged, from more than a week ago: merge it, or say
+in the work folder's README why it stays. **A reorganisation ends with a merge:** a tidy done
+on a branch is merged back into the default branch before it is called done.
+
 **Scratch is scratch.** Nothing in a `scratch/` folder may be cited or relied on: it is not
 committed. Anything worth keeping moves out of it into the work folder; a manuscript never
-starts there. A reminder fires when a `.tex` or `.bib` file is created in a `scratch/`
-folder, and `bin/doctor`{{#if modules.commit_gate}} and the commit gate warn{{else}} warns{{/if}} about a manuscript or a week-old file left
-in one.
+starts there (it starts in `writeups/<paper-slug>/`). A reminder fires when a `.tex` or `.bib` file is created in a `scratch/`
+folder, and `bin/doctor`{{#if modules.commit_gate}} and the commit gate warn{{else}} warns{{/if}} about a `.tex` or `.bib` file, or a Markdown file
+that states or proves a result, left in one. Briefs and task notes never count (they live there
+by design){{#if modules.commit_gate}}; the commit gate shows its warning once per session, the doctor each time it runs{{/if}}.
 *Why:* git ignores `scratch/`, so a draft kept there is in no commit: it is lost with the
 folder and invisible to every review.

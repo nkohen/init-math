@@ -31,7 +31,8 @@ stopping point.
   - `notes/workflow-journal.md` — `REFLECT` lines (workflow changes made){{#if modules.retro}} and `RETRO` lines{{/if}};
   - `bin/journal --summary` — what kinds of friction and failure dominate (do not mark anything reviewed);
   - review misses since the date: `git log --since=<date> -p | grep -E '^\+.*(author|review)-miss:'`
-    (a crux the author check missed; a claim a reviewer passed that later broke).
+    (a crux the author check missed; a claim or text a reviewer passed that later broke or
+    that {{owner}} caught a defect in). Read each line's reviewer, `caught by: owner|refutation` and date.
 
 ## 2. Draft the findings
 
@@ -45,8 +46,12 @@ line, a commit, a log row. Useful angles:
 - **Stalls and churn:** items reopened, rerun or rewritten repeatedly without a change in
   status.
 - **Unwatched promises:** things the last review said to watch — what happened?
-- **Misses:** each `review-miss:` line, and any kind of miss seen twice (the same reviewer,
-  the same kind of step, the same author-check line left blank). Propose one change for it:
+- **Misses:** each `review-miss:` line (a claim a reviewer passed that later broke, or text
+  {{owner}} caught a defect in after a reviewer passed it), and any kind of miss seen twice.
+  Tally the lines by reviewer: a reviewer named more than once, one defect passed by several
+  reviewers in turn, or a kind of defect {{owner}} keeps catching, each is a finding. Count
+  the owner-caught lines apart from the refuted ones. The same kind of step, or the same
+  author-check line left blank, counts too. Propose one change for it:
   a line in a reviewer's instructions, a scan, a question in the author check. {{owner}}
   decides, as with any finding.
 {{#if modules.questions}}

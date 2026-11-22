@@ -1,6 +1,6 @@
 ---
 name: init-math
-description: Interview a mathematician and create a new AI-agent research project for them (research questions, conjecture ledger, honesty reviewers, experiment discipline, reflection loop). Use when someone wants to start a mathematics research project run with AI agents, or says "init-math", "set up a math research project", or similar. Writes only into a new or empty directory.
+description: Interview a mathematician and create a new AI-agent research project for them (research questions, conjecture ledger, honesty reviewers, experiment discipline, reflection loop). Use when someone wants to start a mathematics research project run with AI agents, or says "init-math", "set up a math research project", or similar. Also upgrades a project made with an older init-math, keeping its local changes (upgrade.md); otherwise writes only into a new or empty directory.
 ---
 
 # init-math: interview, then create the project
@@ -14,6 +14,9 @@ field and tools, and run the generator. You do not write project files yourself.
 
 `SCRIPTS` below means the `scripts/` directory next to this SKILL.md. Run everything with
 absolute paths.
+
+If the person wants an existing project brought up to date with this init-math instead,
+follow [upgrade.md](upgrade.md); there is no interview.
 
 ## How to interview
 
@@ -39,8 +42,8 @@ one on request.
 - "I don't know" and "skip" are fine everywhere except the research questions themselves.
   If they have no conjectures or sources yet, say that is fine: the agents propose them, and
   their first job is a literature pass on the question.
-- Never invent their research content: questions, conjectures and sources are theirs; your
-  part is to sharpen the wording and check the shape.
+- Never invent their research content: questions, conjectures, sources and problem names
+  are theirs; your part is to sharpen the wording and check the shape.
 
 ## Procedure
 
@@ -72,7 +75,9 @@ one on request.
    a Lake project) before the read-back; `modules_off_why` explains every module that is
    off, for your read-back line.
 6. **Read back** as in questions.md section 5, and get an explicit go-ahead. If they change
-   something, update answers.json and check again.
+   something, update answers.json and check again. On Codex, state the network line as
+   written there (agents can reach any website; files stay write-limited to the project),
+   so a no is easy to give.
 7. **Create.** Run
    `python3 SCRIPTS/init_project.py --answers <answers.json> --out <target>`.
    This renders the project, makes the initial git commit, switches on the commit hook
@@ -88,8 +93,8 @@ one on request.
    somewhere else. Tell them that there the
    `getting-started` skill walks them through the first session step by step (so they need
    not read the manual first), and that every file is now theirs to change: the project
-   evolves through its own reflection loop, and there is no upgrade path from init-math
-   afterwards. Offer to delete the answers file (a copy is kept in
+   evolves through its own reflection loop, and a later init-math can upgrade it while
+   keeping their changes. Offer to delete the answers file (a copy is kept in
    `docs/init-answers.json`).
 
 ## Rules

@@ -8,8 +8,8 @@ push back. They are not "never stop": the last section says when stopping is rig
 ## Terms used below
 
 - **Continue signal.** Either (a) the owner ({{owner}})'s most recent message says to keep
-  going ("continue", "keep going", "carry on"), or (b) a standing mandate from earlier in
-  the session ("keep going until you are blocked or done") that the owner has not withdrawn.
+  going ("continue", "keep going", "carry on"), or (b) a standing mandate (section 6) that
+  the owner has not withdrawn.
 - **No continue signal** (the default): finish the task you were given, doing the cheap
   independent threads inside that task, then stop and report at its end. Ask before
   starting a new research direction.{{#if modules.questions}} An open satellite of an active question
@@ -60,15 +60,19 @@ attempt, not the mandate: a line that runs out of budget is extended, switched, 
 down or set aside, and the target stays the goal.
 {{/if}}
 
-## 3. Reduce before reporting blocked{{#if modules.attempts}} (principle: reduce-before-blocked){{/if}}
+## 3. Reduce the hard step, and report the target as not closed{{#if modules.attempts}} (principle: reduce-before-blocked){{/if}}
 
 **Rule.** When the remaining work really is a hard open step, do not stop at "blocked on
 the core". First write the reduction: state the hard step as an explicit hypothesis (a
 named premise), prove or build everything around it, and record what the whole problem
-now depends on. **Why:** it pins the true difficulty to one statement, frequently shows it
-is smaller than it looked, and banks finished work. **Anti-scope:** skip it only when no
-clean statement captures the hard step, and decide that only after one actual attempt at
-writing the reduction (a statement and a few-line skeleton), never in advance.
+now depends on. Then report it as what it is: "target not closed; it now rests on H",
+naming H. A reduction is not progress on the target, and a target whose hard step has
+moved into a premise or a "future lemma" has not closed. **Why:** it pins the true
+difficulty to one statement, frequently shows it is smaller than it looked, and banks
+finished work; reported as progress, it hides the one step that matters. **Anti-scope:**
+skip the reduction only when no clean statement captures the hard step, and decide that
+only after one actual attempt at writing it (a statement and a few-line skeleton), never
+in advance.
 
 ## 4. Remaining work is a numbered brick list
 
@@ -90,11 +94,20 @@ outward-facing call, a scope only the owner can decide) still gets asked. Cheap 
 **inside the task you were given** are done and reported even without a continue signal; a
 **new research direction** needs a yes unless there is one.
 
-## 6. Under an explicit autonomous mandate
+## 6. Under a standing mandate
 
-When the owner gives an explicit long-running instruction ("keep going until you are
-blocked or done", "I will be away; don't stop early"), it is a standing mandate, one kind
-of continue signal, and it stays in force until withdrawn:
+A **standing mandate** is an explicit instruction that outlasts one step: a long-running
+one ("keep going until you are blocked or done", "I will be away; don't stop early"), or a
+directive to complete something ("complete the plan", "finish the proof of X", "stop only
+at a theorem or an obstruction"). It is one kind of continue signal and stays in force
+until X is done to the extent asked, an obstruction you can name stops it, or the owner
+withdraws it. The first pass, a reviewed lemma or a committed checkpoint is not the end.
+{{#if harness.is_codex}}
+Set such a directive as the thread goal with the `create_goal` tool, where your session
+offers it (the tool takes only goals the owner or these instructions asked for); the
+thread can then continue on its own toward the goal. Without the tool, put the directive
+at the top of RESUME HERE.
+{{/if}}
 
 - Report progress inline and continue through milestones. Never end a turn with an offer
   like "is this a reasonable checkpoint?". End a turn only at a genuine external block (an
@@ -102,10 +115,15 @@ of continue signal, and it stays in force until withdrawn:
 - **"This needs deliberate design" is not a stop: the design is the work.** Open a design
   progress doc (see Terms above) and proceed: scout,
   attempt a reduction, carry the hard step as a hypothesis.
-- Keep the doc's RESUME HERE and progress log current as part of every brick's commit.
-  The doc is the checkpoint; one that drifts behind the commits makes a restart expensive.
+- Keep the doc's RESUME HERE and progress log current as part of every brick's commit,
+  and update RESUME HERE at the end of every working turn, committed or not: the owner may
+  open a second chat and ask it what this one is doing, and that chat can read only the
+  disk. The doc is the checkpoint; one that drifts behind the work makes a restart expensive.
 - Keep any item waiting on the owner (a change awaiting approval, a decision only they can
-  make) at the top of every report, not buried under later news.
+  make) right after the report's opening sentence (section 9), not buried under later news.
+- Announce a step that will wait on an approval prompt (an escalated command, a
+  permission request) in a line of commentary first: an unanswered prompt otherwise looks
+  like work in progress, and the run stalls for hours unseen.
 - A usage or rate limit with a reset time is a pause, not the end of the run. Keep RESUME
   HERE current so the run can be picked up.
 {{#if harness.cap.schedule_wakeup}}
@@ -134,17 +152,34 @@ that, write the resume notes to a fresh file, give them the path and the
 ## 8. The continue nudge
 
 The hook `hooks/continue-nudge.py` runs when a turn ends. If the owner's last message was a
-bare continue signal (it does not see a standing mandate from earlier), it asks once for the
-turn to keep going. If you really are at a
-genuine block, fork or worked-through deep core, say which and stop again; it does not
-fire twice for the same message. The owner can switch it off with
+bare continue signal, or gave a standing mandate ("complete X", "finish X", "stop only at
+…", "don't stop until …"), it asks once for the turn to keep going. It sees only the last
+message: a mandate from earlier in the session is yours to keep. If X is done, or you
+really are at a genuine block, fork or worked-through deep core, add one line saying which
+and stop again; it does not fire twice for the same message. The owner can switch it off with
 `CONTINUE_NUDGE_OFF=1` in the environment.
+
+## 9. Reporting a pass
+
+**Rule.** A report opens with the target, in the order the coordinator rules give
+("A report opens with the target"; "known" there means cited, "inherited" means from
+earlier work in this project). The same order holds for any summary for the owner. Also:
+- name each missed step, and say whether it is unproved or refuted (a counterexample);
+- say whether more of the same work is likely to close it or a new idea is needed, with
+  the evidence for that, and plain uncertainty rather than invented odds;
+- a supporting result comes after the target, with what it still does not give; the
+  completion of easier side work is never the headline.
+
+**Why:** a report that opens with the lemmas that passed reads as success, and a stack of
+passing verdicts reads as evidence that the target closed. **Anti-scope:** a report on a
+task with no target beyond itself (a table, a lookup) just answers it.
 
 ## When stopping is right
 
 Stopping is correct at: a genuine external block; a genuine fork; a hard core once its
-cheap bricks are exhausted and its reduction is written down; or the absence of any
-continue signal once the task you were given is done. Progress reporting stays inline; only the work halts.
+cheap bricks are exhausted and its reduction is written down and reported as not closed;
+X done, under a directive to complete X; or the absence of any continue signal once the
+task you were given is done. Progress reporting stays inline; only the work halts.
 {{#if modules.tiers}}
 
 See also [tiers.md](tiers.md) for how a worker hands back at its own triggers.

@@ -10,11 +10,14 @@ Start with the page for what you want to do.
   each part is on.
 - Inside a generated project, `docs/OWNER.md` is the owner's manual: the decisions only
   you make, models and cost, and how to switch a part off or on.
+- [RELEASE-NOTES.md](RELEASE-NOTES.md): what changed in each version, what is not yet
+  measured on Codex, and known limitations.
 
 **Installing on someone else's computer**
 
 - [SETUP-GUIDE.md](../SETUP-GUIDE.md): the procedure an agent follows to walk a person
-  through installation. It is written for the agent, but a person can read it too.
+  through installation, and to upgrade a project made with an older init-math. It is
+  written for the agent, but a person can read it too.
 
 **Changing init-math**
 
@@ -22,7 +25,8 @@ Start with the page for what you want to do.
   the harness adapters fit together, and the rules that hold for everything generated.
 - [AUTHORING-MODULES.md](AUTHORING-MODULES.md): the format of a module, the template
   language, and the checks a module must pass.
-- [TESTING.md](TESTING.md): the test suite, the behavioral scenarios, and the reviewer
-  bench, which measures whether a reviewer catches real errors.
+- [TESTING.md](TESTING.md): the test suite, the behavioral scenarios, the reviewer
+  bench, which measures whether a reviewer catches real errors, and the telemetry kit for a
+  user's Codex session export.
 - [AGENTS.md](../AGENTS.md): the rules for working in this repository (for people and for
   agents).

@@ -13,6 +13,13 @@ Placeholders are in angle brackets. Delete any section that does not apply.
 
 - `AGENTS.md`, then the files this work touches: <paths>.
 - `git log --oneline -20` for what landed recently.
+{{#if modules.reflect}}
+{{#if harness.is_codex}}
+- Chat id for the logs: <the owner's chat: its `bin/journal --session-id`>. Add
+  `--root-session <that id>` to every `bin/journal` call, and copy this line into every
+  brief you write.
+{{/if}}
+{{/if}}
 {{#if modules.conjectures}}
 - The conjecture files involved, in full (including their Next steps): <paths>.
 {{/if}}
@@ -42,6 +49,11 @@ Question tie: question Q<nnn> / A<n>, via C<nnn>, kind <decides|narrows|mechanis
 {{/if}}
 Known (from the literature pass): <facts, conventions, named techniques, each sourced;
   status only as a fact>
+{{#if modules.known_results}}
+Known-results checked: <records consulted, or "none relevant"; a record that covers the
+  goal: "cite, don't re-prove: <record, result>", or the reason to re-prove; copy this
+  line into the worker's brief>
+{{/if}}
 Already ruled out / do not re-derive: <earlier negative results AND known symmetries or
   trivial cases of the object, so a fresh agent does not rediscover them as findings{{#if modules.attempts}};
   for the failed lines, paste `bin/attempts --obstructions <target>`{{/if}}>

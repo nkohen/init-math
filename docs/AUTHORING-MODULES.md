@@ -110,9 +110,10 @@ actions (`skill` is Claude's Skill tool; Codex loads skills without a tool call)
 | Capability | Claude | Codex (unverified) | Use it for |
 |---|---|---|---|
 | `background_callback` | yes | no | "run it in the background, you will be notified" |
-| `resume_subagent` | yes | no | "resume the same worker by message" |
+| `resume_subagent` | yes | yes | "resume the same worker by message" |
 | `schedule_wakeup` | yes | no | scheduled self-wakeups |
 | `ask_tool` | yes | no | a structured ask-the-owner tool |
+| `ask_async` | no | yes (seen in a trial, not probed) | asking the owner without stopping the turn (Codex `request_user_input_async`); unused so far |
 | `transcripts` | yes | yes | reading session transcripts (retro) |
 | `hook_spawn` | yes | yes | hooks that fire before an agent is dispatched |
 | `tool_allowlist` | yes | no | an agent's tool list is enforced |
@@ -141,7 +142,8 @@ the rules without the incidents behind them, so every rule must earn its place.
    `files/docs/discipline/<topic>.md`, and the moment that needs it must link it: from
    the AGENTS.md fragment, from a skill loaded at that moment, or from a hook message.
 4. **AGENTS.md fragments are short:** a `## Heading`, at most ~8 lines, one link into
-   `docs/discipline/`. The whole AGENTS.md must stay under 20 KB for every fixture.
+   `docs/discipline/`. The whole AGENTS.md must stay under 24 KiB for every fixture
+   (Codex truncates at 32 KiB; the rest is the owner's).
    Wrap each rule in `{{#if view.shared}}` (every agent follows it: a worker or reviewer
    could break it, or needs it to find a file) or `{{#if view.coordinator}}` (only the main
    session acts on it: dispatching, committing, stopping, owner levers). On Claude the first
@@ -207,14 +209,24 @@ name: claim-auditor
 description: one paragraph: when to use it, what it returns, what it does NOT do.
 tier: strong            # strong | worker; reviewers are always strong
 tools: [Read, Grep, Glob]   # Claude tool names; omit for all tools
-sandbox: read-only      # read-only | workspace-write  (Codex sandbox_mode)
+sandbox: read-only      # read-only | workspace-write  (intent; see below)
+effort@codex: high      # optional pin: model@<harness>, effort@<harness> replace the tier's
 ---
 body: the agent's charter.
 ```
 
 The Claude adapter writes `.claude/agents/<name>.md` with `model:`; the Codex adapter writes
 `.codex/agents/<name>.toml` and prepends a read-only notice when the agent has a tool list
-and a read-only sandbox (Codex has no tool allowlist).
+and a read-only sandbox (Codex has no tool allowlist). It writes no `sandbox_mode`: Codex's
+documentation says an agent file's sandbox does not override the session's, so the key
+promised a read-only reviewer Codex does not give (owner decision, 2026-11-22).
+
+`effort@claude` becomes `effort:` in the Claude file; `effort@codex` becomes
+`model_reasoning_effort` in the Codex file, and must be one of the levels Codex documents
+(`low`, `medium`, `high`, `xhigh`, `max`, `ultra`; which a model offers varies, so pin `low`,
+`medium` or `high`). An agent with no pin inherits the session's effort on both harnesses.
+The frozen reviewers (claim-auditor, proof-referee, severity-check) get no new pin without the
+owner's say-so; on Codex they inherit.
 
 ## Skills
 

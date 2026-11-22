@@ -11,6 +11,16 @@ works from memory. One source at a time; all of the steps below go into one comm
 
 ## 1. The raw record: `wiki/raw/<slug>.md`
 
+- **Get the source first.** arXiv: the abstract page `https://arxiv.org/abs/<id>` (versions,
+  license), the PDF `https://arxiv.org/pdf/<id>v<k>`. A DOI resolves at
+  `https://doi.org/<doi>`; otherwise the author's page or a thesis repository. Download with
+  `curl -fL --create-dirs -o wiki/raw/local/<slug>.pdf <url>` and check it is a PDF (`file`), not an error
+  page. When a site refuses (a paywall, 403, a login, no network), try the arXiv or the
+  author's version under the same title. Failing that, keep the source as a link stub in
+  `wiki/inbox/<slug>.md` (locator, what you tried, the date), ask {{owner}} once for the PDF
+  (to put at `wiki/raw/local/<slug>.pdf`), and write no raw record from an abstract or from
+  memory.{{#if harness.is_codex}} If every site fails with a network error, the project's network may be off
+  (`.codex/config.toml`): tell {{owner}}.{{/if}}
 - **Pin the version** in the frontmatter (`title`, `source`, `ingested`, `summary`, as
   `wiki/raw/_index.md` says): an arXiv id with its version (`2401.14659v2`), a DOI, an
   edition and its page numbers. Results move between versions.
@@ -55,8 +65,11 @@ under `## Project moves` there, with this source as its example.
 
 File every result the source proves or observes about an object this project studies:
 under that object's entry (create it from the template if there is none), with the theorem
-number, the version, and the date accessed. This is what an agent looks up before trying
-to prove something that is already known, so a result used only in `notes/` is lost.
+number, the version, and the date accessed. Its `scope:` states the problem by its class of
+objects and defining conditions, with a name note when the source calls the project's
+problem something else, or uses the project's name for a different problem. This is what an
+agent looks up before trying to prove something that is already known, so a result used
+only in `notes/` is lost.
 {{#if modules.attempts}}
 Then sweep it across the dead lines: `bin/attempts --obstructions <Q>` for each question
 it touches, and revive a line whose "Revive if" the result supplies
@@ -68,13 +81,26 @@ it touches, and revive a line whose "Revive if" the result supplies
 
 - A row in the `_index.md` of every folder you added a file to.
 - One entry in `wiki/log.md`: `## [YYYY-MM-DD] ingest | <citation>`.
+- **Problem names** in `SEARCH-ALIASES.md`. If the table is empty (the first ingest), fill
+  it from this source: the names it and its references use for the project's problem, and
+  the near-names it shows are different problems. On a later ingest, add a row when the
+  source names the problem differently. Each row: the name, its relation (same problem,
+  special case, more general, different problem) and the defining conditions or how it
+  differs, checked against the source's statement, never inferred from the name.
 - If the source came from `wiki/inbox/`, delete its inbox note (never the raw file).
 
 ## Check, then commit
 
-Run `bin/wiki-check`: it lists raw files that no concept article{{#if modules.known_results}} or known result{{/if}} cites, and
-pointers with no reason. Fix what it lists, or, for a source deliberately left
+Run `bin/wiki-check`: it lists raw files that no concept article{{#if modules.known_results}} or known result{{/if}} cites,
+pointers with no reason, and an empty Problem names table. Fix what it lists, or, for a source deliberately left
 unsynthesized, add its file name to `.wikiignore` with the reason in a comment. Then commit
 the whole ingest together.
+{{#if modules.commit_gate}}
+
+The commit gate wants one `claim-auditor` review of a new `kind: pointer` record before it commits (not of
+a `kind: text` copy, and not again unless the record changes). Brief it with the record's path:
+check the transcription of each quoted statement against the source, and do not re-derive any
+proof (`docs/discipline/commit-gate.md`).
+{{/if}}
 
 Why and the wider rules: [docs/discipline/literature-wiki.md](../../../docs/discipline/literature-wiki.md).

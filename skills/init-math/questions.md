@@ -96,6 +96,18 @@ A statement they believe, scoped to a named family ("for all primes 13 ≤ l ≤
 If one fits none of their questions, ask whether to add a question for it. If it is a known
 theorem, put the paper under sources with a `why:` naming the result instead.
 
+### Problem names (`seeds.problem_names`)
+
+When the person names the problem (a named conjecture, a problem with a standard name, a
+class of objects with a name), add one line to the section-3 question: "Does it go by other
+names in the literature, and are there similarly named problems that are different?" Record
+each name they give: `name`, `relation` (one of `same problem`, `special case` (of theirs),
+`more general` (theirs is a special case of it), `different problem`), and `note` (the
+defining conditions, or how it differs, in their words). Include the name they used, as
+`same problem`. They fill SEARCH-ALIASES.md's "Problem names" table, which agents search
+the literature under. Do not offer names yourself, and skip it if they did not name the
+problem: the first ingest of a source fills the table.
+
 ### Anchor sources (`seeds.sources`)
 
 Papers, theses or notes the project builds on: `cite` (required), `locator` (DOI, arXiv id,
@@ -115,6 +127,7 @@ Each of these goes in the read-back as one plain line, so the person can change 
 | **`harness`** | The agent program running this interview: `claude` (Claude Code) or `codex`. |
 | `tiers.strong`, `tiers.worker` | Leave empty for the defaults: Claude `opus`/`sonnet`; Codex `gpt-6-astra`/`gpt-6-luna` (as of 2026-10-22; Astra = frontier, Luna = fast and cheap, for the execution workers). Codex model names cannot be detected, so on Codex the read-back names them and says "if your account offers other models, say which". If they lack the strong model, use their best model for BOTH tiers: a reviewer must never be weaker than the author. |
 | `codex.git_commits` | Codex only. Leave the default `true`: agents save their work into the project's history on their own (the commit gate still applies). Mention it in the read-back in those words. |
+| `codex.network` | Codex only. Default `true`: agents can fetch papers (arXiv, publishers, authors' pages). Read it back plainly, as one line they can answer with a no: "Agents can reach any website to fetch papers; they can still write only inside the project folder. Say no to keep them offline (then you supply the PDFs)." A no sets `false`. If they say no, also tell them where to put the PDFs: check the folder the project's ingest skill uses for local copies (`wiki/raw/local/`, with a short note in `wiki/inbox/` saying why each paper is wanted) and name it. |
 | `stack.failure_signatures` | **Leave the key out.** The project then gets the standard patterns for the tools in `research_commands` (out of memory, stack overflow, and the error lines of PARI/GP, Magma, GAP and Macaulay2); a command that exits with an error is caught without one. The reflection loop adds patterns when a run fails in a way they miss. Do not ask about error messages. Write the key only when the person volunteers a message, e.g. "my program prints `did not converge` and keeps going" (then include the defaults you still want: an explicit list replaces them). |
 | `stack.hygiene_rules` | Leave out. Rules for write-up wording are added later, when the owner corrects the same wording twice. Record one only if the person volunteers it. |
 | `stack.lake_path` | If they use Lean, look for `lakefile.lean` or `lakefile.toml` with `lean-toolchain` in the current directory, its parents and the target's siblings; propose any hit in the read-back (absolute path). Otherwise leave empty: the project prints the setup commands. |
@@ -170,10 +183,11 @@ One short message:
   empty, the person probably made it for this project: offer to create the project right
   there instead (SKILL.md step 3).
 - **Their questions** as written, with the answer shapes, which one starts active, and any
-  conjectures (with the ties you drafted) and sources.
+  conjectures (with the ties you drafted), sources and problem names (the names agents will
+  search the literature under).
 - **Settings chosen for them**, one plain line each, only those that apply: agent program and
   models, what kind of work it is set up for (the modules line), the run limits line, any
-  Lean project found, and on Codex the commit line. End with: "All of these can be changed
+  Lean project found, and on Codex the commit and network lines. End with: "All of these can be changed
   later by asking an agent; say now if anything is wrong." The field-profile and satellite
   lines go here too, and one line per volunteered move.
 - Then ask: "Shall I create it?"
@@ -190,7 +204,7 @@ that in the first session.
               "research_kinds": ["theory"], "init_date": "YYYY-MM-DD"},
   "harness": "claude",
   "tiers": {"strong": "", "worker": ""},
-  "codex": {"git_commits": true},
+  "codex": {"git_commits": true, "network": true},
   "stack": {"tools": [], "run_cmd": "", "research_commands": [],
             "proof_assistant": "none", "lake_path": ""},
   "modules": {"disable": [], "enable": [], "preset": ""},
@@ -204,7 +218,8 @@ that in the first session.
     "active_question": "",
     "conjectures": [{"statement": "", "questions": ["Q001"], "tie": "", "family": ""}],
     "sources": [{"cite": "", "locator": "", "why": ""}],
-    "moves": []
+    "moves": [],
+    "problem_names": []
   },
   "exposition": {"prior_work": [], "model_text": ""}
 }
@@ -228,6 +243,9 @@ reviewer's checklist; backslashes JSON-escaped (`\\b`). A realistic filled seed:
                   "tie": "If true, no prime from 5 to 101 is an exception, which supports A1. If refuted, the counterexample prime is an exception any answer must include.",
                   "family": "primes 5 <= l <= 101"}]}
 ```
+
+A problem name is `{"name": "strict partitions", "relation": "same problem", "note":
+"partitions of n into distinct parts"}` in `seeds.problem_names`.
 
 A volunteered move is `{"id": "map-attack-boundary", "says": "...", "when": "...", "example":
 "...", "construction": true}` in `seeds.moves` (`construction` only for a construction move).

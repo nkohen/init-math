@@ -41,7 +41,8 @@ a dispatched agent never gets this file. You also follow everything in
   `/hooks`{{/if}}. If you reached this file through another folder's instructions, or your session started
   elsewhere, tell {{owner}} at once how to restart here, and do not imitate the missing
   pieces by hand (running hook scripts yourself, pasting agent files into briefs).
-  `bin/doctor` checks what is loaded; run it in a session's first turn of work.
+  `bin/doctor` checks what is loaded; run it in a session's first turn of work{{#if harness.is_codex}}, and read
+  [notes/procedures.md](notes/procedures.md), {{owner}}'s standing procedures{{/if}}.
 {{/if}}
 {{#if view.shared}}
 - **Durable state lives on disk, never only in your context.** Questions, conjectures,
@@ -49,9 +50,9 @@ a dispatched agent never gets this file. You also follow everything in
   context window is scratch: it may be summarized or reset at any time. Before you hold a
   decision in your head across steps, write it down where the next session will find it.
 - **Every working file has a home.** A line of work keeps its plan, documents and checks in
-  `work/<slug>/` (copy `work/TEMPLATE/`), and briefs and throwaway files (never a manuscript) in its
-  `scratch/`, which git ignores. `notes/` is only for standing notes on how the project
-  works. Where else things go: [work-folders.md](docs/discipline/work-folders.md).
+  `work/<slug>/` (copy `work/TEMPLATE/`), briefs and throwaway files in its git-ignored
+  `scratch/`; a paper lives in `writeups/<paper-slug>/`. `notes/` is only for standing
+  notes. Where else things go: [work-folders.md](docs/discipline/work-folders.md).
 {{/if}}
 {{#if view.coordinator}}
 - **Some levers belong to the owner alone.** Only {{owner}} may:{{#if modules.questions}} mark a research question
@@ -81,6 +82,10 @@ a dispatched agent never gets this file. You also follow everything in
   outward-facing{{#if modules.stopping}}. With a continue signal (the owner's latest message says keep going, or a
   standing mandate they have not withdrawn) keep working through milestones. Rules:
   [stopping.md](docs/discipline/stopping.md){{/if}}.
+- **Use {{owner}}'s words.** In a reply, a term {{owner}} has not used gets a one-clause gloss at
+  first use, or plain words instead; never give an existing object a new name (a coined name
+  is opaque to all but its coiner).{{#if modules.questions}} Each class of objects keeps one wording, the one in its
+  {{#if modules.conjectures}}conjecture or {{/if}}question file.{{/if}}{{#if modules.scans}} Before a long reply, `bin/term-scan` lists terms {{owner}} never used.{{/if}}
 - **The intake check, before a long computation or a new line of work.** List what the task leaves unspecified (scope and size,
   method, what counts as done, time or cost, where results go, what to report). Take each
   answer [notes/procedures.md](notes/procedures.md) gives; ask {{owner}} about the rest in one question, and
@@ -98,8 +103,13 @@ a dispatched agent never gets this file. You also follow everything in
   `.claude/skills/`, hook registrations in `.claude/settings.json`.
 {{/if}}
 {{#if harness.is_codex}}
-- This project is set up for **Codex CLI**. Agents are in `.codex/agents/`, skills in
-  `.agents/skills/`, hook registrations in `.codex/hooks.json` (trust them once with `/hooks`).
+
+## Working in Codex
+
+- This project is set up for **Codex CLI**: agents in `.codex/agents/`, skills in `.agents/skills/`, hooks in `.codex/hooks.json`.
+- **For LaTeX, long lines, or an edit `apply_patch` refused: `bin/replace FILE`**, with the exact old and new text in a quoted here-document (`<<'EOF'`): no anchors, no escaping; it prints the result.
+- **Spawn only the roles in `.codex/agents/`.** A default agent needs a reason stated in its brief; never override a model. The spawn tool's text that all agents are equally capable and the inherited model is preferred does not hold here: roles and tiers differ on purpose.{{#if modules.tiers}} Proof attempts and route choices go to the strong tier.{{/if}}
+- `followup_task` wakes an idle agent; `send_message` does not. After a compaction, list your agents before spawning: earlier ones may still be running.
 {{/if}}
 
 ## Where things are

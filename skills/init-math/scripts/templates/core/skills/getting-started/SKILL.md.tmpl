@@ -23,10 +23,12 @@ How to walk them through it:
 ## 1. Check the setup
 
 First run `bin/doctor`. It checks the live session, not the files: that this session
-started in the project's own folder, that the project's hooks (its automatic checks) ran
-for that very command,{{#if harness.is_codex}} that Codex trusts the folder and runs the main thread on the
+started in the project's own folder, that the project's hooks (its automatic checks) are
+running,{{#if harness.is_codex}} that Codex trusts the folder and runs the main thread on the
 configured model,{{/if}} and, once there are any, that subagents run as the project's own agents.
-For each FAIL, tell {{owner}} in plain words what is not loaded and how to fix it (each
+A WARN about hooks on a first run is normal and harmless: the hooks may not have started yet.
+Do not alarm {{owner}} with it; run `bin/doctor` again after your first reply, and report a
+problem only if it is still there. For each FAIL, tell {{owner}} in plain words what is not loaded and how to fix it (each
 line says how), and stop here until it passes: work done in a session that fails it runs
 without the project's reviewers, checks and settings, and nothing else would tell them.
 If {{owner}} tells you to go on anyway (the check may misfire on an unusual folder
@@ -34,7 +36,7 @@ arrangement), go on, but first say which protections are missing, one per FAIL l
 log the failure as a setup problem{{#if modules.reflect}} (`bin/journal --add friction "doctor FAIL, continued on {{owner}}'s say-so: <the FAIL lines>"`){{/if}}.
 Typical fixes: start the agent again from the project folder (in a terminal, `cd` into it
 first; in VS Code, File > Open Folder… and choose the project folder itself, not a folder
-above it); on Windows, from Ubuntu rather than the Windows side{{#if harness.is_codex}}; trust the folder when Codex
+above it); on Windows, from Ubuntu (Linux), not from Windows outside it{{#if harness.is_codex}}; trust the folder when Codex
 asks, and type `/hooks` and trust the project's hooks{{/if}}. If the project's path starts with
 `/mnt/`, it is on the Windows drive, where it runs slowly; mention that moving it into the
 Linux home folder helps.
@@ -47,6 +49,13 @@ terminal instead: the extension does not load plugins and may skip the hooks.
 Run `bin/selftest`. If every line says PASS, tell them the setup is healthy in one
 sentence. If a line says FAIL, run `bin/selftest -v`, explain what is broken, and offer to
 fix it before going on.
+{{#if modules.reflect}}
+
+Run `bin/journal --pending`. If proposals wait for {{owner}}'s decision (changes to the
+setup that an earlier chat asked about), say how many in one line and offer to go through
+them; if they accept, put them all in one numbered message, each with your recommendation,
+and run `bin/journal --shown`.
+{{/if}}
 
 {{#if modules.questions}}
 ## 2. The question to start on
@@ -118,6 +127,10 @@ project, in one line each, and offer to do any of them now:
 - where their Lean project lives (`[stack] lake_path` in `project.toml`), needed before
   Lean work;
 {{/if}}
+- where papers live: one folder per paper, `writeups/<paper-slug>/`, whose README names the
+  file to compile, the paper's status and {{owner}}'s goals and motivation for it in their
+  words. If they have a paper in progress, offer to set up its folder now
+  (`docs/discipline/writeups.md`);
 {{#if modules.readers}}
 - their own papers and a model text for the write-up reviewers
   (`docs/discipline/exposition.md`), if they did not give them in the interview;

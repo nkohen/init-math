@@ -11,6 +11,10 @@ A source is ingested when the next reader can use it without opening it again (t
   * a pointer without a reason: frontmatter `kind: pointer` with no `pointer-reason:`,
     or no `kind:` at all (`kind: text` when the file holds the source's text).
 
+Once a source is in wiki/raw/, the "Problem names" table in SEARCH-ALIASES.md must have a
+row (the first ingest fills it: every name the project's problem goes by, and near-names
+that are different problems).
+
 A source deliberately left unsynthesized goes in .wikiignore at the project root, one file
 name per line ("#" starts a comment), with the reason in a comment.
 See docs/discipline/literature-wiki.md.
@@ -21,6 +25,12 @@ selftest: yes
 usage: bin/wiki-check   |   --selftest
 """
 from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
 
 import re
 import sys
@@ -53,6 +63,19 @@ def ignores(root: Path) -> set[str]:
     return {ln.split("#", 1)[0].strip() for ln in lines} - {""}
 
 
+def problem_names_empty(root: Path) -> bool:
+    """True when SEARCH-ALIASES.md has a "## Problem names" section whose table has no rows."""
+    try:
+        text = (root / "SEARCH-ALIASES.md").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    m = re.search(r"^## Problem names\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m:
+        return False
+    rows = [ln for ln in m.group(1).splitlines() if ln.startswith("|")]
+    return len(rows) <= 2  # the header and its |---| line only
+
+
 def check(root: Path) -> list[str]:
     raw = root / "wiki" / "raw"
     if not raw.is_dir():
@@ -78,6 +101,9 @@ def check(root: Path) -> list[str]:
         if not re.search(rf"(?<![\w-]){re.escape(p.stem)}(?![\w-])", synth):
             out.append(f"wiki/raw/{p.name}: not synthesized: no concept article or known-result "
                        "cites it (the ingest skill, steps 2-3)")
+    if any(p.name != "_index.md" for p in raw.glob("*.md")) and problem_names_empty(root):
+        out.append("SEARCH-ALIASES.md: the \"Problem names\" table is empty; the first ingest "
+                   "fills it (the ingest skill, last step)")
     return out
 
 
@@ -116,6 +142,13 @@ def selftest() -> int:
         (root / ".wikiignore").write_text("smith-2020-v2.md  # superseded, kept for the record\n"
                                           "jones-2021.md\n")
         expect("reason given; ignored files", root, [])
+        aliases = ("# Search aliases\n\n| If you searched for | The project calls it | Where |\n"
+                   "|---|---|---|\n| a | b | c |\n\n## Problem names\n\nText.\n\n"
+                   "| Name | Relation | Defining conditions, or how it differs |\n|---|---|---|\n")
+        (root / "SEARCH-ALIASES.md").write_text(aliases)
+        expect("a source ingested, Problem names empty", root, ["Problem names\" table is empty"])
+        (root / "SEARCH-ALIASES.md").write_text(aliases + "| strict partitions | same problem | distinct parts |\n")
+        expect("Problem names filled", root, [])
     print(f"wiki-check selftest: {'ok' if not bad else f'{bad} failed'}")
     return 1 if bad else 0
 

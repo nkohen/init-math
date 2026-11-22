@@ -162,6 +162,22 @@ class Responses(unittest.TestCase):
             self.assertEqual(cm.exception.code, 0)
         self.assertTrue((Path(self.root) / "logs/nudges.jsonl").exists())
 
+    def test_logged_rows_record_the_session(self):
+        """A row a hook logs through run() carries the payload's session id (rows group
+        by chat); with no session id, none is added."""
+        def main(ev):
+            _payload.log(ev.root, "feedback", {"kind": "bypass", "text": "x"})
+        for payload, want in (({"hook_event_name": "Stop", "session_id": "s-77"}, "s-77"),
+                              ({"hook_event_name": "Stop"}, None)):
+            with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": self.root}), \
+                    mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                    mock.patch.object(sys, "argv", ["hook", "--harness", "codex"]):
+                with self.assertRaises(SystemExit):
+                    _payload.run(main, "h")
+            row = json.loads((Path(self.root) / "logs/feedback.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(row.get("session"), want)
+            self.assertEqual(row.get("session_src"), "payload" if want else None)
+
     def test_quiet(self):
         with mock.patch.dict(os.environ, {"HOOKS_QUIET": "1"}):
             with self.assertRaises(SystemExit) as cm:

@@ -1,0 +1,82 @@
+# Write-ups: where a paper lives and how it grows
+
+Open this when you start a paper, edit one, build one, or are asked to shorten or reorganise
+one. The index of papers is [writeups/_index.md](../../writeups/_index.md).
+
+## Why
+
+A paper written over weeks by agents drifts in three ways that nobody notices from inside
+one session: nobody can say which file is the current manuscript (copies, dated baselines and
+per-edit notes pile up beside it); it grows far past the length its author wanted, because
+each addition is reasonable on its own; and its abstract and introduction get rewritten
+from the text instead of from what the author set out to show. Each of the rules below
+closes one of these.
+
+## One folder per paper
+
+| What | Where |
+|---|---|
+| the paper's source (one root file, plus the files it includes) | `writeups/<paper-slug>/` |
+| its README: root file, build command, PDF, `status:`, `pages:`, what it reports, Goals, Motivation | `writeups/<paper-slug>/README.md`, copied from `writeups/TEMPLATE/` |
+| the built PDF and TeX's by-products | `writeups/<paper-slug>/build/` (git ignores it), written by `bin/build-paper` |
+| text {{owner}} asked to remove (a proof, a section) | `writeups/<paper-slug>/cut/`, one file per removed piece |
+| which papers are current and which superseded | `writeups/_index.md`, one row per paper |
+| notes on an edit, review reports, plans for a revision | the commit message, or the line of work's folder `work/<slug>/`; never beside the paper |
+| an earlier version of the paper | git: `git log -- writeups/<paper-slug>/`, `git show <commit>:<path>` |
+
+**No versioned copies.** Never save `paper-v3.tex`, `paper-old.tex` or a dated baseline:
+commit, and let git hold the versions. A reviewer who must compare with an earlier version
+is given the commit to compare against (`git diff <commit> -- <root file>`), not a copy.
+*Why:* copies are where readers, and agents, lose track of which text is current.
+*Anti-scope:* a second paper drawn from the same work is a new folder with its own README,
+not a copy.
+
+**The README is the paper's front page.** Keep its frontmatter current: `status:` is
+`draft` while the paper is being written, `release` once a version is meant for readers
+outside the project, `submitted` once sent to a journal, `superseded` when another paper
+replaces it (say which, in the README and in `writeups/_index.md`). Set `release` when
+{{owner}} asks for a version to show others, or propose it when the paper is complete;
+`submitted` and `superseded` only on {{owner}}'s word.
+{{#if modules.readers}}
+Setting `release` or `submitted` is when the reader reviewers run (`provenance`, `expositor`,
+`cold-reader`{{#if modules.gates}}, in the order the `gate-chain` skill gives{{/if}}), on the root
+file{{#if modules.commit_gate}}: the commit gate then requires their passing reviews of its
+committed content{{/if}}. Edits to a draft do not need them.
+{{/if}}
+
+## Goals and Motivation are the owner's words
+
+The README's **Goals** (what the paper must show, for whom) and **Motivation** (the question
+the paper started from) hold {{owner}}'s own words, verbatim. Before you write or cut an
+abstract or an introduction, read them, and compress from them, not from the body of the
+paper. If either is empty, ask {{owner}} once, in one question, and write the answer there.
+*Why:* asking costs one question; a guessed motivation can cost a full rewrite of the
+introduction.
+*Anti-scope:* a typo or notation fix in the abstract does not need them.
+
+## Proportion: space follows importance
+
+- **Build with `bin/build-paper writeups/<paper-slug>`.** It builds into the paper's
+  `build/` under one fixed name, prints the page count, writes it as the README's `pages:`
+  line and says how it changed since the last recorded build. Commit the README with the
+  change.
+- **Propose the size before you write.** Before writing a new section or appendix, tell
+  {{owner}} what it is for and how long it will be (pages, or paragraphs), and what it will
+  displace if the paper has a length target (`target-pages:` in the README).
+- **Every addition names its cut.** A report on a revision states the net change in pages
+  (from `bin/build-paper`) and, for anything added, what was cut or shortened to pay for it,
+  or that {{owner}} agreed to the extra length.
+- **Space follows importance, not effort.** The main results get the most room; a hard but
+  minor lemma gets a short proof or a citation; a result that follows from a cited theorem
+  is cited, not re-proved.
+- **What {{owner}} asks to remove is kept, not deleted.** Move it to
+  `writeups/<paper-slug>/cut/<what-it-was>.tex` (or `.md`) in the same commit, and say in the
+  report where it went. The commit gate and the scans skip `cut/`: a cut proof needs no
+  review where it lies, and if it returns to the paper it is reviewed there.
+
+## Reorganising
+
+A tidy of the paper (or of `writeups/`) done on a branch is merged back into the main branch
+before it is called done, and the report says so. *Why:* a reorganisation left on an
+unmerged branch is invisible to anyone who starts from the main branch, and the next session
+rebuilds the old layout. `bin/doctor` warns about a side branch with week-old unmerged work.

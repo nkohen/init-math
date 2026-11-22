@@ -24,6 +24,13 @@ class DefineCheckNudge(unittest.TestCase):
         r = self.p.run(HOOK, shell("git commit -m x"))
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
+    def test_doi_is_not_a_code(self):
+        # A DOI in an index row is an identifier, not private shorthand.
+        self.p.write("wiki/conjectures/_index.md",
+                     "| C001 | open | 10.1016/S0022-0396(02)00112-X; doi:10.1090/S0002-9947-1999-01234-6 |\n")
+        r = self.p.run(HOOK, shell("git commit -m x"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_trigger(self):
         r = self.p.run(HOOK, shell("git commit -m x"))
         self.assertEqual(r.returncode, 2)

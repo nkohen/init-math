@@ -7,6 +7,10 @@ the edit, refuse once. Why: a fix that changes a claim usually leaves the old ph
 other places in the file, and the reviewer then spends a round finding them.
 Run `bin/stale-status-scan --phrase "<old phrase>" <file>` and re-dispatch, or re-issue the
 same dispatch to proceed. Bypass: STALE_SCAN_OK=1 or HOOKS_QUIET=1.
+A brief file the prompt points to (_payload.brief_text) is read as part of the brief. When the
+brief names its target on a `Reviewed:` (or FILE:, Target:) line, only that line's paths count:
+the others are cited evidence, not under review. A path in a "do not open/read" clause, and
+the brief file itself, never count.
 Reads logs/state/stale-scan-times.json (written by bin/stale-status-scan); keeps its own
 dispatch times in logs/state/stale-scan-predispatch.json. See docs/discipline/scans.md.
 """
@@ -42,9 +46,14 @@ def main(ev):
     dispatched = _load(disp_f)
     scans = _load(state / "stale-scan-times.json")
     now, stale = time.time(), []
-    for m in PATH_RE.finditer(ev.prompt):
+    briefs = set(_payload.brief_files(ev.prompt, str(root)))
+    text = _payload.brief_text(ev.prompt, str(root))
+    targets = _payload.target_text(text)
+    for m in PATH_RE.finditer(targets):
+        if targets is text and _payload.negated(text, m.start()):
+            continue
         p = (root / m.group(0)).resolve()
-        if root not in p.parents or not p.is_file():
+        if root not in p.parents or not p.is_file() or p in briefs:
             continue
         rel = p.relative_to(root).as_posix()
         mtime = p.stat().st_mtime

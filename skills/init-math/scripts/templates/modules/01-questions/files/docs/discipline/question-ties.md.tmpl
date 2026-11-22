@@ -92,6 +92,7 @@ outcomes:
 - if <failure outcome> → <what changes>
 bridge: if <result on A> then <step of B> because <mechanism>     (transfer only)
 consumer: C002 @residue{{#if modules.experiments}} | experiments/<slug>{{/if}}                       (instruments only)
+why-specific: <why a result on this one case is a step of the answer>   (one example or family only)
 ```
 
 `question` names a numbered answer shape, not just a question. `via` names the conjecture
@@ -128,6 +129,16 @@ ordinary task with a full outcome map.
 has no honest outcome map; without this kind it either gets an invented one or is called
 scouting and escapes the check. The cap keeps exploration from becoming the way around it.
 
+**A result about one example is not the general answer.** When the task's target is one
+example, profile, instance or family and the answer shape is about all of them, the block
+says why that case is a step of the answer: `why-specific:` a mechanism (the base case of an
+induction, an extremal case that bounds every other, a reduction of the general case to
+it). `bin/tie-check` fails a block whose outcomes or `target:` name a single case without
+one (T10).
+*Why:* results each true of one family read as progress and leave the general answer where
+it was. *Anti-scope:* when the answer shape is itself about that case (a satellite, a
+special case filed as its own question), `why-specific:` says so in a line.
+
 **"A helps with B because B is related to A" is not a tie.** A transfer needs a mechanism:
 something that could be false and would break the transfer if it were (an identity, an
 inclusion, a reduction). A description that is true of both A and B transfers nothing.
@@ -139,11 +150,15 @@ inclusion, a reduction). A description that is true of both A and B transfers no
   shape: the question and answer shape exist and are active, the kind is known, there are
   two distinct non-empty outcomes, no consequence is only a vague relation ("related to",
   "informs", "sheds light"), a transfer has an if/then/because bridge, an instrument has a
-  consumer. Run it before you dispatch a task.
+  consumer, a single-case target has `why-specific:`. Run it before you dispatch a task.
 - **The `tie-auditor` agent** checks the meaning: for each `if X → Y`, suppose X; does Y now
   hold of the answer, and which sentence of the answer shape changed? Run it before any task
   above a quick smoke test, and on every task an agent picked for itself, except an
-  `explore` task. Dispatch only on `TIED`, or on {{owner}}'s override (below). In a file with several work items, each item is dispatched on its own block's
+  `explore` task. It also checks the order of the work: a task asked to prove an
+  implication attacks the implication first; showing that objects meeting its hypotheses
+  exist, or which ones do, is a separate outcome, done first only when the implication
+  needs it; and an answer {{owner}} asked for that is not the active question's answer is a
+  new goal, to propose, not to fold in. Dispatch only on `TIED`, or on {{owner}}'s override (below). In a file with several work items, each item is dispatched on its own block's
   verdict; `OVERALL` is a summary.
 
 The auditor's verdicts: **TIED**; **WEAK/strength** (the tie is real but a consequence is
@@ -296,6 +311,36 @@ kind: decides
 outcomes:
 - if the search finds a better configuration → more evidence about C004
 - if it does not → more evidence about C004
+```
+
+A target that is one family, with the reason it is a step of the answer. Without the
+`why-specific:` line the lint fails it (T10).
+
+<!-- fixture: GOOD -->
+```markdown
+## Question tie
+question: Q004 / A2
+via: C004
+kind: decides
+target: optimality of one specific family, the square grid sections
+why-specific: C004 says the extremal sets are grid sections, so a better set at some n must beat the best grid section at that n; checking the grid family is checking C004's claim
+outcomes:
+- if a configuration beats every grid section for some n up to 30 → C004 is refuted and that configuration bounds A2's exponent from below
+- if none does → C004 is confirmed for n up to 30 and A2's exponent is pinned on that range
+```
+
+The same target with no reason given: a result on one family, presented as a step of the
+general answer.
+
+<!-- fixture: BAD T10 -->
+```markdown
+## Question tie
+question: Q004 / A2
+via: C004
+kind: decides
+outcomes:
+- if one specific family of grids reaches n^(1+c/log log n) unit distances → A2's exponent is bounded below on that family
+- if it does not → C004 fails on that family
 ```
 
 An answer shape that does not exist (Q003 has only A1).

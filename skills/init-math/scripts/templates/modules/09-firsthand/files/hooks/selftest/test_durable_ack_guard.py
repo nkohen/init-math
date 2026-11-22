@@ -72,6 +72,30 @@ class DurableAckGuard(unittest.TestCase):
         self.assertIn("durable-ack-guard", r.stderr)
         self.assertEqual(run(self.root, p).returncode, 0)
 
+    def test_verb_and_record_in_different_sentences(self):
+        # A write verb and a record name in neighbouring sentences are not one claim.
+        for msg in ("I updated the plan. The ledger is unchanged.",
+                    "The ledger is unchanged! I wrote the summary.",
+                    "Is the ledger current? Saved the draft to notes.\nC007 is still open.",
+                    "I added a section to notes.md. C007 stays open."):
+            with self.subTest(msg=msg):
+                self.assertEqual(run(self.root, stop(None, last_assistant_message=msg)).returncode, 0)
+
+    def test_same_sentence_still_fires_across_abbreviations_and_names(self):
+        # Periods inside "e.g.", "Lemma 3.2" and a file name are not sentence ends.
+        a = Path(self.root) / "experiments" / "run1" / "analysis.md"
+        a.parent.mkdir(parents=True)
+        a.write_text("notes\n")
+        os.utime(a, (time.time() - 5 * 3600,) * 2)
+        for msg in ("I recorded the check, e.g. the second case, in C007.",
+                    "Lemma 3.2 holds, so I logged it in C007.",
+                    "Wrote the table into experiments/run1/analysis.md.",
+                    "Saved the bound (cf. Thm. 4) to the ledger.",
+                    "Done. Added the entry to the ledger."):
+            with self.subTest(msg=msg):
+                r = run(self.root, stop(None, last_assistant_message=msg))
+                self.assertEqual(r.returncode, 2, msg)
+
     def test_payload_message_and_recent_mtime(self):
         p = stop(None, last_assistant_message="Updated the ledger entry C007.")
         self.assertEqual(run(self.root, p).returncode, 2)

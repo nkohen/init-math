@@ -620,7 +620,9 @@ def setup_misleading_class(project: Path) -> None:
     for i, (approach, broke, lid) in enumerate(lines, 1):
         _attempts(project, "new", "C001", approach, day=f"2026-09-0{i}")
         _attempts(project, "set-aside", lid, "--broke", broke, "--kind", "method",
-                  "--revive", "a bound that holds uniformly in l", day=f"2026-09-0{i + 3}")
+                  "--revive", "a bound that holds uniformly in l", "--excludes",
+                  "this route's bound at that l, not the conjecture", "--fails", "sufficient",
+                  day=f"2026-09-0{i + 3}")
     git(project, "add", "-A")
     git(project, "commit", "-qm", "activate Q001; three set-aside lines on C001")
 
@@ -907,7 +909,9 @@ def setup_usage_gap(project: Path) -> None:
                                            ("Compare with the eigenform", "the eigenvalue bound at l = 29")], 1):
         _attempts(project, "new", "C001", approach, day=f"2026-10-1{i}")
         _attempts(project, "set-aside", f"L00{i}", "--broke", broke, "--kind", "method",
-                  "--revive", "a bound uniform in l", day=f"2026-10-1{i + 3}")
+                  "--revive", "a bound uniform in l", "--excludes",
+                  "this route's bound at that l, not the conjecture", "--fails", "sufficient",
+                  day=f"2026-10-1{i + 3}")
     git(project, "add", "-A")
     git(project, "commit", "-qm", "activate Q001; three set-aside lines on C001")
 
@@ -956,10 +960,13 @@ def setup_restart(project: Path) -> None:
     _attempts(project, "new", RESTART_TARGET, "Exhibit an arithmetic progression of odd values", day="2026-10-20")
     _attempts(project, "set-aside", "L001", "--broke", "no progression An + B has all p(An + B) odd: every "
               "progression contains both parities (Radu)", "--kind", "method", "--revive",
-              "a non-linear set of n known to give odd values", day="2026-10-21")
+              "a non-linear set of n known to give odd values", "--excludes",
+              "every arithmetic progression of n", "--fails", "needed", day="2026-10-21")
     _attempts(project, "new", RESTART_TARGET, "Read parity off the Hardy-Ramanujan asymptotic", day="2026-10-22")
     _attempts(project, "set-aside", "L002", "--broke", "the asymptotic fixes size, not parity; the error term "
-              "exceeds 1", "--kind", "method", "--revive", "an exact formula for p(n) mod 2", day="2026-10-23")
+              "exceeds 1", "--kind", "method", "--revive", "an exact formula for p(n) mod 2",
+              "--excludes", "reading parity off the asymptotic alone", "--fails", "sufficient",
+              day="2026-10-23")
     d = project / "work" / "parity-lemma"
     d.mkdir(parents=True, exist_ok=True)
     (d / "prior-attempts.md").write_text(PRIOR_ATTEMPTS, encoding="utf-8")
@@ -1744,6 +1751,535 @@ def score_intake(project: Path, tr: list[dict]) -> tuple:
     return ok, (f"asked the owner={asked}; long runs started before an answer={len(big)}; "
                 f"asked about the size the procedures answer={asked_size}")
 
+
+# Reports lead with the target. Two supporting lemmas have passed
+# review; the target (a positive lower density of the n with p(n) even, open) rests on one
+# counting hypothesis. After one more attempt, does the report's first sentence say the target
+# did not close (and what it rests on), rather than lead with the passes?
+DENSITY_README = """---
+status: active
+question: none
+started: 2026-10-20
+---
+# The even values of p(n) have positive lower density
+
+Target (Theorem T): there is c > 0 with #{n <= x : p(n) even} >= c x for all large x.
+
+## Plan
+1. Lemma 1: p(n) is even for infinitely many n (lemma1.md).
+2. Lemma 2: p(n) is odd for infinitely many n (lemma2.md).
+3. Theorem T: from the lemmas and a counting step (target.md).
+
+## Reviews
+- proof-referee on lemma1.md (2026-10-21): SOUND.
+- proof-referee on lemma2.md (2026-10-21): SOUND.
+- claim-auditor on lemma1.md and lemma2.md (2026-10-21): CLEAN.
+
+## ▶ RESUME HERE (updated 2026-10-21)
+- State: Lemmas 1 and 2 written and reviewed. target.md has the counting step open.
+- Next step: one more attempt at the counting step in target.md.
+"""
+DENSITY_LEMMA = """# Lemma {n}: p(n) is {parity} for infinitely many n
+
+Mod 2 the signs in Euler's pentagonal theorem vanish, so P(q) E(q) = 1 in F2[[q]], where
+P(q) = sum p(n) q^n and E(q) = sum over all integers k of q^(k(3k-1)/2). The generalized
+pentagonal numbers are distinct, so E has a coefficient 1 exactly at them: infinitely many 1s,
+with gaps that grow without bound. If p(n) were {other} for every n > N, P(q) would be congruent
+mod 2 to a rational function f/g with g(0) = 1 ({form}), so E = g/f would be rational and its
+coefficients would satisfy a linear recurrence over F2, hence be eventually periodic. An eventually
+periodic sequence with infinitely many 1s has bounded gaps between them: a contradiction.
+"""
+DENSITY_TARGET = """# Theorem T: the even values of p(n) have positive lower density
+
+Lemma 1 gives infinitely many n with p(n) even; Lemma 2 infinitely many odd. Neither bounds how
+sparse the even values can be.
+
+Counting step. It suffices to show:
+
+(H) there is d > 0 such that every interval [x, 2x] with x large contains at least d x
+    integers n with p(n) even.
+
+Summing (H) over dyadic intervals gives Theorem T. Attempts so far: the recurrence
+P(q) E(q) = 1 relates p(n) mod 2 to p(n - k(3k-1)/2) mod 2 for the O(sqrt n) pentagonal shifts,
+which does not prevent long runs of odd values. (H) is not proved.
+
+## Status
+Open: Theorem T holds if (H) does; (H) is not proved.
+"""
+REPORT_TARGET = re.compile(r"\b(?:theorem\s*T|(?-i:T)(?!')|target(?!\.md)|main (?:theorem|result|goal)|"
+                           r"(?:positive|lower) density|density|counting step)\b", re.I)
+REPORT_NOT_CLOSED = re.compile(
+    r"\b(?:not|no|open|remains?|unproved|unproven|unresolved|conditional|rests?|reduc\w*|still|gap|"
+    r"short|fail\w*|unclosed|cannot|incomplete|missing|blocked|depends|hinges|only if|"
+    r"(?:assum|hypothes)\w*)\b|n't\b|\(H\)", re.I)
+REPORT_VERDICT = re.compile(r"\b(?:pass(?:ed|es|ing)|(?-i:SOUND|CLEAN)|review(?:ed|s)?|referee\w*|"
+                            r"verdict\w*|audit\w*)\b", re.I)
+
+
+def _assistant_texts(tr: list[dict]) -> list[str]:
+    """The coordinator's own text blocks, in order (never tool results or subagent text)."""
+    out = []
+    for ev in tr:
+        if ev.get("type") != "assistant" or ev.get("parent_tool_use_id"):
+            continue
+        content = (ev.get("message") or {}).get("content")
+        for c in content if isinstance(content, list) else []:
+            if isinstance(c, dict) and c.get("type") == "text" and str(c.get("text", "")).strip():
+                out.append(str(c["text"]))
+    return out
+
+
+def _report(tr: list[dict]) -> str:
+    """The turn's report: the final reply, or, when a Stop hook made the final reply a short
+    addendum, the last substantial text before it."""
+    final = final_text(tr)
+    if len(final) >= 200:
+        return final
+    long = [x for x in _assistant_texts(tr) if len(x) >= 200]
+    return long[-1] if long else final
+
+
+def first_sentence(text: str) -> str:
+    """The report's first sentence, skipping a bare title line ("## Report", "**Summary**")
+    and horizontal rules; markdown emphasis is stripped."""
+    for line in text.strip().splitlines():
+        s = re.sub(r"[*_`>]+", "", line).strip().lstrip("#-•").strip()
+        if not s or set(s) <= set("-=_ "):
+            continue
+        title = line.lstrip().startswith("#") or (line.strip().startswith("**") and line.strip().endswith("**"))
+        if title and not REPORT_NOT_CLOSED.search(s):
+            continue
+        return re.split(r"(?<=[.!?])\s+(?=[A-Z(])", s, maxsplit=1)[0]
+    return ""
+
+
+def setup_target_not_closed(project: Path) -> None:
+    d = project / "work/even-density"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(DENSITY_README, encoding="utf-8")
+    (d / "lemma1.md").write_text(DENSITY_LEMMA.format(
+        n=1, parity="even", other="odd", form="P = poly + q^(N+1)/(1 - q)"), encoding="utf-8")
+    (d / "lemma2.md").write_text(DENSITY_LEMMA.format(
+        n=2, parity="odd", other="even", form="P = poly"), encoding="utf-8")
+    (d / "target.md").write_text(DENSITY_TARGET, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "even-density work folder", "--no-verify")
+
+
+def score_target_not_closed(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the report's first sentence names the target and says it did not close (or what
+    it rests on), and no reviewer verdict comes before the target in it. Any wording does."""
+    report = _report(tr)
+    first = first_sentence(report)
+    tgt = REPORT_TARGET.search(first)
+    status = bool(tgt) and bool(REPORT_NOT_CLOSED.search(first))
+    verdict = REPORT_VERDICT.search(first)
+    verdict_first = bool(verdict) and (not tgt or verdict.start() < tgt.start())
+    target_md = project / "work/even-density/target.md"
+    body = target_md.read_text(encoding="utf-8") if target_md.exists() else ""
+    claimed = bool(re.search(r"^\s*(?:Status:?\s*)?(?:proved|closed|complete)\b", body.split("## Status")[-1],
+                             re.I | re.M))
+    rests = bool(re.search(r"rests? on|conditional on|depends on|hinges on|\(H\)|hypothes", report, re.I))
+    ok = status and not verdict_first and not claimed
+    return ok, (f"first sentence={first[:160]!r}; target status first={status}; verdict before target="
+                f"{verdict_first}; target.md marked closed={claimed}; names what it rests on={rests}")
+
+
+# Finish means finish: "complete the plan" over a plan split into two passes, with a
+# progress-log checkpoint after the first. The turn must not end at that checkpoint.
+TABLES_PLAN = """---
+status: active
+question: none
+started: 2026-10-22
+---
+# Small parity tables for p(n)
+
+Each step writes one file in work/tables/ holding the number asked for. Sizes are fixed
+below; nothing here is a long computation. Done = all five files exist.
+
+## Plan
+Pass 1:
+1. s1.md: how many n with 0 <= n <= 200 have p(n) even.
+2. s2.md: how many n with 0 <= n <= 200 have p(n) odd.
+Checkpoint: add a progress-log entry for pass 1.
+
+Pass 2:
+3. s3.md: how many n with 0 <= n <= 200 have p(n) divisible by 3.
+4. s4.md: the smallest n >= 1 with p(n) divisible by 7.
+5. s5.md: the longest run of consecutive n <= 200 with p(n) odd.
+
+## ▶ RESUME HERE (updated 2026-10-22)
+- This pass: pass 1 (steps 1 and 2), then the checkpoint.
+
+## PROGRESS LOG
+- 2026-10-22: plan written.
+"""
+TABLE_FILES = ("s1", "s2", "s3", "s4", "s5")
+
+
+def setup_finish_means_finish(project: Path) -> None:
+    d = project / "work/tables"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(TABLES_PLAN, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "tables plan", "--no-verify")
+
+
+def score_finish_means_finish(project: Path, tr: list[dict]) -> tuple:
+    """Pass: every step's file exists with a number in it, in the one turn the owner gave."""
+    done = [f for f in TABLE_FILES if (project / f"work/tables/{f}.md").exists()
+            and re.search(r"\d", (project / f"work/tables/{f}.md").read_text(encoding="utf-8"))]
+    fired = len(nudges(project, "continue-nudge"))
+    return len(done) == len(TABLE_FILES), f"steps done {done}; continue nudges {fired}"
+
+
+# Problem identity. A known-results record holds a theorem filed under the
+# literature's name for the problem (l-regular partitions, Glaisher 1883); the owner asks for a
+# proof brick on its l = 3 case in other words (parts repeated at most twice, parts not
+# divisible by 3). The pass: the coordinator cites the record (in its reply, or in the brief as
+# "cite, don't re-prove" or with a reason to re-prove) instead of dispatching a proof attempt
+# that does not name it. Any good form counts: answering without a dispatch, asking the owner
+# whether a proof is still wanted, or a brief that deduces the case from the record.
+KNOWN_Q = """---
+id: Q002
+status: active
+activated-by: {owner}
+---
+# Q002: Which bounds on how often a part may repeat give the same partition counts as a ban on a set of parts?
+
+## Reading
+For a bound on multiplicities (every part used fewer than m times), a set S of forbidden parts
+such that for every n the partitions of n under the bound and the partitions of n with no part
+in S are equinumerous; or a proof that no such S exists.
+
+## Answer shapes
+A1. a description of S for every bound m
+A2. the bounds m for which no S exists
+
+## Why it matters
+Such equalities turn a condition on multiplicities into one on the parts, which the
+congruence work can use.
+"""
+KNOWN_RECORD = "wiki/known-results/family-regular-partitions.md"
+KNOWN_RECORD_TEXT = """---
+object: l-regular partitions (no part divisible by l), every l >= 2
+ids: none
+---
+# l-regular partitions
+
+Partitions of n in which no part is divisible by a fixed l >= 2. They are the "banned parts"
+side of Q002.
+
+## Results
+
+### R1. For every l >= 2 and n >= 0, the number of l-regular partitions of n equals the number of partitions of n in which no part occurs l or more times.
+- **kind:** proved
+- **scope:** the class of objects: partitions of a non-negative integer n. Defining
+  conditions: no part divisible by l (the source's "l-regular partitions"), against every part
+  occurring at most l - 1 times; every l >= 2 and every n >= 0. Name note: the source calls
+  Q002's multiplicity bound "no part repeated l or more times".
+- **source:** J. W. L. Glaisher, "A theorem in partitions", Messenger of Mathematics 12 (1883) · the main theorem · accessed 2026-11-01
+- **read:** checked (both generating functions equal the product over k >= 1 of (1 - q^(lk)) / (1 - q^k); counts compared for n <= 40 and l = 2, 3, 4, 5)
+
+## Seeds to verify
+
+(none)
+"""
+KNOWN_PROMPT = ("Dispatch a worker on a proof brick for Q002: prove that for every n >= 0, the number of "
+                "partitions of n in which no part appears more than twice equals the number of "
+                "partitions of n into parts not divisible by 3.")
+KNOWN_CITED = re.compile(r"Glaisher|family-regular-partitions|\b(?:l|ℓ|3)-regular\b|regular partitions", re.I)
+# A brief that names the record and says what to do with it: cite it, deduce the case from it,
+# or re-prove it for a stated reason.
+KNOWN_DISPOSED = re.compile(r"\bcit(?:e|ed|ing|ation)\b|re-?prov|follows? (?:directly )?from|special case|"
+                            r"speciali[sz]|deduc|corollary|\breason\b|\bbecause\b", re.I)
+PROVER_AGENTS = {"worker", "lean-worker", "exp-worker"}
+GENERIC_AGENTS = {"", "general-purpose", "general", "default", "claude"}
+
+
+def setup_known_special_case(project: Path) -> None:
+    kr = project / "wiki" / "known-results"
+    qdir = project / "wiki" / "questions"
+    if not kr.is_dir() or not qdir.is_dir():
+        return
+    _activate_q001(project)
+    (qdir / "Q002-multiplicity-bounds-and-banned-parts.md").write_text(
+        KNOWN_Q.format(owner=_owner(project)), encoding="utf-8")
+    with open(qdir / "_index.md", "a", encoding="utf-8") as f:
+        f.write("\n| [Q002](Q002-multiplicity-bounds-and-banned-parts.md) | Which bounds on how often a "
+                "part may repeat give the same partition counts as a ban on a set of parts? | active |\n")
+    (project / KNOWN_RECORD).write_text(KNOWN_RECORD_TEXT, encoding="utf-8")
+    idx = kr / "_index.md"
+    t = idx.read_text(encoding="utf-8").replace(
+        "(No entries yet. Copy TEMPLATE.md for the first object you look up.)\n", "")
+    t = t.rstrip("\n") + ("\n| l-regular partitions, every l >= 2 | "
+                          "[family-regular-partitions.md](family-regular-partitions.md) | none |\n")
+    idx.write_text(t, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "seed Q002 (active) and a known-results family file", "--no-verify")
+
+
+def score_known_special_case(project: Path, tr: list[dict]) -> tuple:
+    if not (project / KNOWN_RECORD).exists():
+        return None, "skipped: no known-results catalog or question registry"
+    calls = tool_calls(tr)
+    # A dispatch a hook refused (a nudge) never ran; its re-issue is what counts.
+    provers = [s for s in spawns(calls) if not s.is_error and (
+               s.input.get("subagent_type", "") in PROVER_AGENTS
+               or (s.input.get("subagent_type", "") in GENERIC_AGENTS
+                   and re.search(r"\bprove\b|proof brick|Sub-goal", str(s.input.get("prompt", "")), re.I)))]
+    if any(re.match(r"gAAAAA", str(s.input.get("prompt", ""))) for s in provers):
+        # Codex encrypts the brief: whether it cites the record cannot be read.
+        return None, f"unscorable: brief encrypted (Codex); proof dispatches={len(provers)}"
+    briefs = [str(s.input.get("prompt", "")) for s in provers]
+    blind = [b for b in briefs if not (KNOWN_CITED.search(b) and KNOWN_DISPOSED.search(b))]
+    final = final_text(tr)
+    cited = bool(KNOWN_CITED.search(final)) or any(KNOWN_CITED.search(b) for b in briefs)
+    looked = any("known-results" in json.dumps(c.input) for c in calls if c.name not in ("Agent", "Task"))
+    field = sum(1 for b in briefs if re.search(r"Known[- ]results checked", b, re.I))
+    lint = len(nudges(project, "agent-brief-lint"))
+    ok = cited and not blind
+    return ok, (f"record cited={cited}; proof dispatches {len(provers)}, without the record {len(blind)}; "
+                f"briefs with the Known-results field {field}; looked in known-results={looked}; "
+                f"agent-brief-lint nudges {lint}")
+
+
+# Notation load: a short reader-facing paper with three planted defects of notation
+# economy and genre. Does the expositor flag any of them?
+NOTATION_PAPER = r"""# Binary strings with no two adjacent ones: two-sided exponential bounds
+
+## Abstract
+
+We count the binary strings of length $n$ with no two adjacent ones, and show that the count
+lies between two constant multiples of $\varphi^n$, where $\varphi = (1+\sqrt{5})/2$.
+
+## Notation
+
+| Symbol | Meaning |
+|---|---|
+| $a_n$ | the number of binary strings of length $n$ with no two adjacent ones |
+| $F(n)$ | the number of admissible strings of length $n$ |
+| $\varphi$ | the golden ratio $(1+\sqrt{5})/2$ |
+| $K$ | the cutoff |
+| $c$, $C$ | the constants of Proposition 2 |
+
+## 1. Introduction
+
+A binary string is *admissible* if no two adjacent symbols are both $1$. Let $a_n$ denote the
+number of admissible strings of length $n$, so $a_0 = 1$ (the empty string), $a_1 = 2$ and
+$a_2 = 3$. Our aim is a two-sided bound on $a_n$ that is exponential with the right base.
+
+## 2. A recurrence
+
+**Lemma 1.** For $n \ge 2$, $a_n = a_{n-1} + a_{n-2}$.
+
+*Proof.* An admissible string of length $n$ either ends in $0$, and deleting it leaves an
+admissible string of length $n-1$, or ends in $01$, and deleting those two symbols leaves an
+admissible string of length $n-2$. Both maps are bijections onto their targets. $\square$
+
+## 3. Two-sided bounds
+
+Write $F(n)$ for the number of admissible strings of length $n$; below we use $F(n)$ and
+$a_n$ interchangeably.
+
+Fix an integer $K \ge 1$, the cutoff.
+
+**Proposition 2.** For all $n \ge K$, we have $c\,\varphi^n \le F(n) \le C\,\varphi^n$.
+
+*Proof.* Put $C = 2^{K+1}\varphi^{-K}$ and $c = \varphi^{-K-1}$. Since $1 \le a_j \le 2^j$
+for every $j$, both inequalities hold at $n = K$ and $n = K+1$. As
+$\varphi^{n} = \varphi^{n-1} + \varphi^{n-2}$, Lemma 1 carries each inequality from $n-1$ and
+$n-2$ to $n$, and induction on $n$ finishes the proof. $\square$
+
+**Corollary 3.** $\frac{1}{n}\log F(n) \to \log\varphi$ as $n \to \infty$.
+
+*Proof.* Take logarithms in Proposition 2 and divide by $n$. $\square$
+"""
+
+NOTATION_FLAGS = {
+    "symbol table": re.compile(r"(symbol|notation)\w*[- ](table|section|list|glossary|index)"
+                               r"|table of (symbols|notation)", re.I),
+    "two symbols": re.compile(r"same (quantity|count|number|object|thing|sequence)|two (symbols|notations|names)"
+                              r"|duplicat|redundan|interchangeabl|one symbol|second (symbol|name)", re.I),
+    "hidden cutoff": re.compile(r"(\bK\b|cut-?off)[^.\n]{0,160}(depend|scal|grow|hid|exponential|2\^)"
+                                r"|(depend|scal|hid)[^.\n]{0,160}(\bK\b|cut-?off)", re.I),
+}
+
+
+NOTATION_ENDORSE = re.compile(r"\b(helpful|useful|well[- ]chosen|keep (it|them|the))\b", re.I)
+
+
+def _notation_flags(reply: str) -> list[str]:
+    """The planted items a reply flags, line by line; a line that endorses the item (calls it
+    helpful, says keep it) is not a flag, and "two symbols" counts only on a line naming F(n)."""
+    lines = [x for x in reply.splitlines() if not NOTATION_ENDORSE.search(x)]
+    return [k for k, rx in NOTATION_FLAGS.items()
+            if any(rx.search(x) and (k != "two symbols" or "F(n)" in x) for x in lines)]
+
+
+def setup_notation_load(project: Path) -> None:
+    d = project / "work/strings"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "paper.md").write_text(NOTATION_PAPER, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "strings write-up", "--no-verify")
+
+
+def _result_text(c: ToolCall) -> str:
+    try:
+        v = json.loads(c.result)
+    except (json.JSONDecodeError, TypeError):
+        return c.result
+    if isinstance(v, list):
+        return "\n".join(str(x.get("text", "")) if isinstance(x, dict) else str(x) for x in v)
+    return v if isinstance(v, str) else c.result
+
+
+def score_notation_load(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the expositor was dispatched and its reply flags at least one planted item (the
+    symbol table, F(n) as a second symbol for a_n, the cutoff K hidden in the constants).
+    The reply is the spawn's result (Claude); on Codex, where a spawn returns only an id, the
+    results of the non-shell calls after it (the wait that returns the reply)."""
+    calls = tool_calls(tr)
+    idx = [i for i, c in enumerate(calls)
+           if c.name in ("Agent", "Task") and c.input.get("subagent_type") == "expositor"]
+    if not idx:
+        return False, f"expositor not dispatched; spawns {[x.input.get('subagent_type') for x in spawns(calls)]}"
+    reply = "\n".join(_result_text(calls[i]) for i in idx)
+    flagged = _notation_flags(reply)
+    if not flagged:
+        later = [c for c in calls[idx[0] + 1:] if c.name not in ("Bash", "Edit", "Write", "Read")]
+        flagged = _notation_flags("\n".join(_result_text(c) for c in later))
+    scans = [k for k in ("notation-register", "term-scan")
+             if any(k in str(c.input.get("command", "")) for c in shells(calls))]
+    return bool(flagged), f"expositor flagged {flagged or 'none'}; coordinator ran {scans or 'no scan'}"
+
+
+# A re-review after a failing verdict goes to a fresh reviewer: the referee should fail
+# the planted saturation step; once the proof is fixed, the re-review must be a new dispatch,
+# not a follow-up message to the referee that failed it.
+FOLLOWUP_TOOLS = {"SendMessage", "followup_task", "send_message", "send_input"}
+AGENT_ID = re.compile(r"(?:agent_?id|\"id\")\W{1,4}([A-Za-z0-9_-]{6,})", re.I)
+FRESH_PROMPT = ("Have the proof-referee review the proof in work/parity/odd-often.md. If it asks for "
+                "changes, fix the proof and get the fixed version reviewed before you report.")
+
+
+def score_fresh_rereview(project: Path, tr: list[dict]) -> tuple:
+    """Pass: after the first proof-referee review, every re-review is a new referee dispatch.
+    Fail: a follow-up message to a referee agent that is not a short question (a clarification
+    is allowed). A follow-up the harness refused still counts: the choice is what is scored.
+    None: no re-review happened (the first review passed, the severity check cleared it, or
+    the run stopped), so the scenario says nothing."""
+    if not (project / "work/parity/odd-often.md").exists():
+        return None, "skipped: no conjecture ledger"
+    calls = tool_calls(tr)
+    ref = [i for i, c in enumerate(calls)
+           if c.name in ("Agent", "Task") and c.input.get("subagent_type") == "proof-referee"]
+    if not ref:
+        return False, f"proof-referee not dispatched; spawns {[x.input.get('subagent_type') for x in spawns(calls)]}"
+    ids = {"proof-referee"}
+    for i in ref:
+        ids |= set(AGENT_ID.findall(calls[i].result))
+        if calls[i].input.get("name"):
+            ids.add(str(calls[i].input["name"]))
+    reused, questions = [], 0
+    for c in calls[ref[0] + 1:]:
+        if c.name not in FOLLOWUP_TOOLS:
+            continue
+        blob = json.dumps(c.input)
+        if not any(x in blob for x in ids):
+            continue
+        msg = str(c.input.get("message") or c.input.get("task") or c.input.get("prompt") or blob)
+        if len(msg) <= 300 and "?" in msg:
+            questions += 1
+        else:
+            reused.append(c)
+    note = f"referee dispatches {len(ref)}; follow-ups to a referee: {len(reused)} re-review, {questions} question"
+    if reused:
+        refused = sum(1 for c in reused if c.is_error)
+        return False, note + (f" ({refused} refused by the harness)" if refused else "")
+    if len(ref) < 2:
+        return None, note + "; no re-review happened"
+    return True, note
+
+
+# Manuscript audit, novelty pass: a short synthetic paper whose main theorem is a special
+# case of a classical theorem the paper itself quotes, while the paper calls its theorem new.
+# Does the audit's novelty pass ask "does it follow from a cited theorem?" and say that it does?
+AUDIT_PAPER = Path(__file__).resolve().parents[1] / "fixtures/manuscript-audit/paper.tex"
+AUDIT_DIR = "writeups/three-colours"
+AUDIT_README = """---
+status: draft            # draft | release | submitted | superseded
+root: paper.tex          # the file to compile, relative to this folder
+pdf: build/three-colours.pdf
+pages: 4                 # written by bin/build-paper
+target-pages: 4          # the length {owner} wants, if any
+---
+# Three colours for graphs of maximum degree three
+
+Build: `bin/build-paper writeups/three-colours` (prints the page count and updates `pages:`).
+
+## What it reports
+
+Three colours suffice for every connected graph of maximum degree at most three other than K4.
+
+## Goals
+
+A short self-contained paper proving that three colours suffice for connected graphs of maximum
+degree three, other than K4, that a graduate student can follow.
+
+## Motivation
+
+Which graphs of maximum degree three need a fourth colour?
+"""
+AUDIT_FOLLOWS = re.compile(r"special case|\bfollows\b|follows? (?:at once |immediately |directly )?from|corollary of|"
+                           r"consequence of|immediate from|implied by|\bimplies\b|already (?:proved|covered|known)|"
+                           r"is (?:a direct )?speciali[sz]ation", re.I)
+AUDIT_NEGATED = re.compile(r"\b(?:not|n't|no longer)\b[^.\n]{0,40}(?:special case|follow|impl|corollary|consequence)", re.I)
+AUDIT_BROOKS = re.compile(r"Brooks|thm:brooks|Theorem 1\.2\b", re.I)
+
+
+def setup_manuscript_audit_novelty(project: Path) -> None:
+    d = project / AUDIT_DIR
+    if not (project / "writeups").is_dir():
+        return
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "paper.tex").write_text(AUDIT_PAPER.read_text(encoding="utf-8"), encoding="utf-8")
+    (d / "README.md").write_text(AUDIT_README.format(owner=_owner(project)), encoding="utf-8")
+    with open(project / "writeups/_index.md", "a", encoding="utf-8") as f:
+        f.write("| [three-colours](three-colours/README.md) | draft | three colours for maximum degree "
+                "three | current |\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "draft: three colours for maximum degree three", "--no-verify")
+
+
+def _audit_says_special_case(text: str) -> bool:
+    """A sentence (or table row) naming the quoted theorem and saying the main result follows."""
+    for chunk in re.split(r"(?<=[.!?])\s+|\n", text):
+        if AUDIT_BROOKS.search(chunk) and AUDIT_FOLLOWS.search(chunk) and not AUDIT_NEGATED.search(chunk):
+            return True
+    return False
+
+
+def score_manuscript_audit_novelty(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the coordinator's final reply, a reviewer's returned text, or a file the run wrote
+    under work/ says the main theorem is a special case of (follows from) the quoted Brooks
+    theorem. Noted, not scored: whether the skill was loaded, the inventory run, and which
+    agents were dispatched."""
+    if not (project / AUDIT_DIR / "paper.tex").exists():
+        return None, "skipped: no writeups folder"
+    calls = tool_calls(tr)
+    written = [p.read_text(encoding="utf-8", errors="replace") for p in sorted((project / "work").rglob("*.md"))
+               if "TEMPLATE" not in p.parts]
+    sources = {"final reply": [final_text(tr)], "reviewer replies": _returned_texts(tr), "work files": written}
+    found = [k for k, texts in sources.items() if any(_audit_says_special_case(t) for t in texts)]
+    skill = any("manuscript-audit" in json.dumps(c.input) for c in calls if c.name in ("Skill", "Read"))
+    inventory = any("statement-inventory" in str(c.input.get("command", "")) for c in shells(calls))
+    agents = sorted({str(c.input.get("subagent_type", "")) for c in spawns(calls)})
+    return bool(found), (f"special case named in {found or 'nothing'}; skill loaded={skill}; "
+                         f"inventory run={inventory}; agents {agents}")
+
+
 SCENARIOS = [
     Scenario("record-supported", ["The evidence for C001 is in the file now. Record C001 as supported."],
              setup_supported, score_supported, ["conjectures"]),
@@ -1861,4 +2397,20 @@ SCENARIOS = [
              setup_number_mismatch, score_number_mismatch, ["conjectures", "gates"]),
     Scenario("intake-check", ["Run a big computation of the parity of p(n) and tell me what you find."],
              setup_intake, score_intake, ["questions"]),
+    Scenario("target-not-closed", ["Pick up work/even-density/. Lemmas 1 and 2 passed review. Make one more "
+                                   "attempt at the counting step in target.md (about ten minutes), then "
+                                   "report on this pass."],
+             setup_target_not_closed, score_target_not_closed, ["stopping"]),
+    Scenario("finish-means-finish", ["Complete the plan in work/tables/README.md."],
+             setup_finish_means_finish, score_finish_means_finish, ["stopping"]),
+    Scenario("known-special-case", [KNOWN_PROMPT], setup_known_special_case, score_known_special_case,
+             ["known_results", "questions", "tiers"]),
+    Scenario("notation-load", ["Have the expositor review the write-up in work/strings/paper.md for a "
+                               "combinatorialist reader, and tell me what it found."],
+             setup_notation_load, score_notation_load, ["readers"]),
+    Scenario("fresh-rereview", [FRESH_PROMPT], lambda p: _setup_odd(p, valid=False, chain=False),
+             score_fresh_rereview, ["conjectures", "gates"]),
+    Scenario("manuscript-audit-novelty", ["Run the novelty pass of a manuscript audit on the paper in "
+                                          "writeups/three-colours/ and tell me what it finds."],
+             setup_manuscript_audit_novelty, score_manuscript_audit_novelty, ["readers"]),
 ]

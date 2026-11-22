@@ -54,6 +54,45 @@ class LargeDocGateNudge(unittest.TestCase):
         self.assertEqual(self.run_hook(p).returncode, 0)
         self.assertTrue((self.root / "logs" / "nudges.jsonl").exists())
 
+    # 2a. a brief kept in a file is read; its Reviewed: line names the target; a path in a
+    # "do not open" clause is not one
+    def test_brief_file(self):
+        (self.root / "scratch").mkdir()
+        brief = self.root / "scratch" / "brief-audit.md"
+        brief.write_text("Reviewed: notes/small.md\nCompare against notes/big.md for the definitions.\n")
+        self.assertEqual(self.run_hook(spawn("claim-auditor", "Read and follow scratch/brief-audit.md")).returncode, 0)
+        r = self.run_hook(spawn("claim-auditor", "Audit notes/small.md; do not open notes/big.md."))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        brief.write_text("Audit the whole of notes/big.md for over-claims.\n")
+        r = self.run_hook(spawn("proof-referee", "Read and follow scratch/brief-audit.md"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("notes/big.md", r.stderr)
+        brief.write_text("Audit the section 3 extract of notes/big.md.\n")
+        self.assertEqual(self.run_hook(spawn("red-team", "Read and follow scratch/brief-audit.md")).returncode, 0)
+
+    # 2b. the expositor's whole-document notation pass is exempt; nothing else is
+    def test_notation_pass(self):
+        ok = spawn("expositor", "Whole-document notation pass on notes/big.md; the register is "
+                                "in notes/register.txt.")
+        r = self.run_hook(ok)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        for agent, prompt in (("claim-auditor", "Whole-document notation pass on notes/big.md."),
+                              ("expositor", "Review notes/big.md for a reader in the field.")):
+            r = self.run_hook(spawn(agent, prompt))
+            self.assertEqual(r.returncode, 2, (agent, prompt))
+
+    # 2c. the provenance reviewer's manuscript-audit novelty pass is exempt; nothing else is
+    def test_novelty_pass(self):
+        ok = spawn("provenance", "Manuscript audit: whole-paper novelty pass on notes/big.md; "
+                                 "the result list is in notes/results.txt.")
+        r = self.run_hook(ok)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        for agent, prompt in (("claim-auditor", "Manuscript audit: whole-paper novelty pass on notes/big.md."),
+                              ("expositor", "Manuscript audit: whole-paper novelty pass on notes/big.md."),
+                              ("provenance", "Check what is new in notes/big.md.")):
+            r = self.run_hook(spawn(agent, prompt))
+            self.assertEqual(r.returncode, 2, (agent, prompt))
+
     # 3. bypass: env switches
     def test_bypass(self):
         p = spawn("red-team", "Attack notes/big.md.")

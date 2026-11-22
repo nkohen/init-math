@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """guard-run: run one command under a wall-time and memory watchdog.
 
-    bin/guard-run [--time S] [--mem MB] [--sample S] [--log FILE] [--json FILE] -- cmd ...
+    bin/guard-run [--time S] [--mem MB] [--sample S] [--log FILE] [--tail N] [--json FILE] -- cmd ...
     bin/guard-run --selftest
 
 selftest: yes
@@ -26,8 +26,21 @@ limit cannot be enforced: guard-run says so on stderr, in the log and in --json
 Defaults come from the environment: TIME_LIMIT_S, MEM_LIMIT_MB (0 = no limit), SAMPLE_S
 (default 0.5). The log path is printed on stderr. Start with SMALL limits: a misjudged run
 should die in seconds, not after an hour.
+
+The log is this run's alone: without --log it is a new uniquely named temp file (never a name
+that two runs, or two sandboxes whose process ids repeat, could share), and a --log file is
+truncated, not appended to. `--tail N` prints the last N lines of the log on stderr when the
+run ends (stdout still carries only the verdict). The command reads guard-run's own stdin, so
+`bin/guard-run -- sh -s <<'EOF' ... EOF` and `cat f | bin/guard-run -- cmd` work; when stdin is
+a terminal (or closed) the command gets an empty stdin instead of waiting on the keyboard.
 """
 from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
 
 import argparse
 import json
@@ -132,19 +145,48 @@ def kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _child_stdin():
+    """guard-run's own stdin (a pipe or file, e.g. a heredoc) for the command; nothing for a tty."""
+    try:
+        if sys.stdin is not None and not os.isatty(sys.stdin.fileno()):
+            return sys.stdin
+    except (OSError, ValueError):
+        pass
+    return subprocess.DEVNULL
+
+
+def _open_log(log: Path):
+    """This run's log, truncated; a device or pipe such as /dev/stdout is appended to, never cut."""
+    special = log.exists() and not log.is_file()
+    return open(log, "a" if special or str(log).startswith("/dev/") else "w", encoding="utf-8")
+
+
+def print_tail(log: Path, n: int, end: int | None) -> None:
+    """The last n lines of the command's output in the log (up to byte offset `end`, before
+    guard-run's own trailer), on stderr; nothing when the log is not a readable file."""
+    if n <= 0 or end is None or not log.is_file():
+        return
+    from collections import deque
+    with open(log, "rb") as fh:
+        text = fh.read(end).decode("utf-8", errors="replace")
+    last = deque(text.splitlines(keepends=True), maxlen=n)
+    print(f"guard-run: last {len(last)} lines of {log}:", file=sys.stderr)
+    sys.stderr.write("".join(last if not last or last[-1].endswith("\n") else [*last, "\n"]))
+
+
 def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Path,
-          json_out: Path | None) -> int:
+          json_out: Path | None, tail: int = 0) -> int:
     log.parent.mkdir(parents=True, exist_ok=True)
     if mem_mb:
         tree_rss_kb(os.getpid())  # warns now, not at the first sample, if memory is unreadable
     t0 = time.time()
     verdict, rc, peak_kb = "", 0, 0
-    with open(log, "a", encoding="utf-8") as fh:
+    with _open_log(log) as fh:
         fh.write(f"# guard-run: {json.dumps(cmd)} time_s={time_s or 'none'} mem_mb={mem_mb or 'none'} "
                  f"start={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
         fh.flush()
         try:
-            proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=_child_stdin(),
                                     start_new_session=True)
         except OSError as e:
             fh.write(f"# could not start: {e}\n")
@@ -182,6 +224,11 @@ def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Pa
             for s, h in old.items():
                 signal.signal(s, h)
         elapsed = time.time() - t0
+        fh.flush()
+        try:
+            out_end = fh.tell()
+        except OSError:
+            out_end = None
         mem_enforced = not (mem_mb and _WARNED_NO_RSS)
         if not mem_enforced:
             fh.write(f"\n# WARNING: {NO_RSS_REASON}; the memory limit was NOT enforced\n")
@@ -192,7 +239,18 @@ def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Pa
                                         "time_limit_s": time_s, "mem_limit_mb": mem_mb,
                                         "mem_enforced": mem_enforced}, indent=2) + "\n")
     print(verdict)
+    sys.stdout.flush()
+    print_tail(log, tail, out_end)
     return rc
+
+
+def _is_zombie(pid: int) -> bool:
+    """Whether `ps` lists the process as a zombie (state Z); False when it cannot tell."""
+    try:
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.stdout.strip().startswith("Z")
 
 
 def selftest() -> int:
@@ -208,13 +266,49 @@ def selftest() -> int:
         tmp = Path(tmp)
 
         def run(args, timeout=60):
-            r = subprocess.run(me + args, capture_output=True, text=True, timeout=int(timeout * scale))
+            # explicit stdin: a check must not depend on the stdin its caller happens to have
+            r = subprocess.run(me + args, capture_output=True, text=True, timeout=int(timeout * scale),
+                               stdin=subprocess.DEVNULL)
             return r.returncode, r.stdout.strip()
 
         log = tmp / "ok.log"
         rc, out = run(["--log", str(log), "--", py, "-c", "print('hello from child')"])
         checks.append(("OK on a passing command, output in the log",
                        rc == 0 and out == "OK" and "hello from child" in log.read_text()))
+
+        def run_full(args, stdin_text=None, env=None):
+            r = subprocess.run(me + args, capture_output=True, text=True, timeout=int(60 * scale),
+                               input=stdin_text, env=env,
+                               stdin=None if stdin_text is not None else subprocess.DEVNULL)
+            return r.returncode, r.stdout, r.stderr
+
+        # The default log is unique per run (here the temp dir is private, and both runs share
+        # this selftest's parent pid, as two sandboxed runs with pid 2 would)
+        env = {**os.environ, "TMPDIR": str(tmp)}
+        logs = []
+        for word in ("first-run-word", "second-run-word"):
+            rc, out, err = run_full(["--", py, "-c", f"print('{word}')"], env=env)
+            logs.append(Path(err.split("log in ", 1)[1].splitlines()[0]) if "log in " in err else None)
+        checks.append(("the default log is unique per run and holds only that run's output",
+                       all(logs) and logs[0] != logs[1] and "second-run-word" not in logs[0].read_text()
+                       and "first-run-word" not in logs[1].read_text()))
+        shared = tmp / "shared.log"
+        for word in ("older-output", "newer-output"):
+            run(["--log", str(shared), "--", py, "-c", f"print('{word}')"])
+        checks.append(("a --log file is truncated, not appended to",
+                       "newer-output" in shared.read_text() and "older-output" not in shared.read_text()))
+        rc, out, err = run_full(["--log", str(tmp / "in.log"), "--", "/bin/sh", "-s"],
+                                stdin_text="echo from-heredoc\n")
+        checks.append(("stdin reaches the command (heredoc into sh -s)",
+                       rc == 0 and out.strip() == "OK" and "from-heredoc" in (tmp / "in.log").read_text()))
+        rc, out, err = run_full(["--tail", "2", "--log", str(tmp / "tail.log"), "--", py, "-c",
+                                 "print('tail-one'); print('tail-two'); print('tail-three')"])
+        # The header line names the log, whose path (a random temp dir) can contain any short
+        # string, so only the lines after the header are searched; the words are long to match.
+        tail_part = err.split("lines of", 1)[-1].partition("\n")[2]
+        checks.append(("--tail N prints the last N log lines on stderr; stdout is the verdict alone",
+                       out == "OK\n" and "tail-three" in tail_part and "tail-two" in tail_part
+                       and "tail-one" not in tail_part))
 
         rc, out = run(["--log", str(tmp / "f.log"), "--", py, "-c", "raise SystemExit(3)"])
         checks.append(("FAILED keeps the command's exit code", rc == 3 and out == "FAILED"))
@@ -225,7 +319,9 @@ def selftest() -> int:
                    "open(sys.argv[1], 'w').write(str(p.pid))\n"
                    "time.sleep(30)\n")
         t0 = time.time()
-        rc, out = run(["--time", "1", "--sample", "0.2", "--log", str(tmp / "t.log"),
+        # The child must start and write the pidfile before its time limit, so the limit scales
+        # (at 1 s a loaded machine killed it first and left nothing to check).
+        rc, out = run(["--time", f"{1 * scale:g}", "--sample", "0.2", "--log", str(tmp / "t.log"),
                        "--json", str(tmp / "t.json"), "--", py, "-c", sleeper, str(pidfile)])
         fast = time.time() - t0 < 15 * scale
         checks.append(("TIMEOUT trips on a sleeping child, exit 124",
@@ -241,14 +337,22 @@ def selftest() -> int:
                     break
                 except PermissionError:
                     break
+                if _is_zombie(gpid):  # killed, not yet reaped by its new parent
+                    gone = True
+                    break
                 time.sleep(0.1)
         checks.append(("the grandchild is killed too", gone))
         checks.append(("--json records the verdict",
                        json.loads((tmp / "t.json").read_text()).get("verdict") == "TIMEOUT"))
 
-        hog = "import time\nb = b'x' * (200 * 1024 * 1024)\ntime.sleep(20)\n"
+        # The child keeps touching every page of random bytes: under memory pressure macOS compresses
+        # or pages out memory that sits idle (a page of one repeated byte to almost nothing), and RSS
+        # counts only what is resident, so an idle 200 MB child could stay under the limit it is meant
+        # to cross (seen at 46.5 MB peak on a loaded machine).
+        hog = ("import os\nb = bytearray(os.urandom(200 * 1024 * 1024))\n"
+               "while True:\n    for i in range(0, len(b), 4096):\n        b[i] ^= 1\n")
         if can_sample:
-            rc, out = run(["--mem", "50", "--sample", "0.2", "--time", "30", "--log", str(tmp / "m.log"),
+            rc, out = run(["--mem", "50", "--sample", "0.2", "--time", f"{30 * scale:g}", "--log", str(tmp / "m.log"),
                            "--", py, "-c", hog])
             checks.append(("EXPLODED-mem trips on a 200 MB child with a 50 MB limit",
                            rc == 137 and out == "EXPLODED-mem"))
@@ -291,16 +395,25 @@ def main(argv: list[str]) -> int:
                     help="memory limit in MB for the whole process tree (0 = none)")
     ap.add_argument("--sample", type=float, default=float(os.environ.get("SAMPLE_S") or 0.5),
                     help="seconds between samples")
-    ap.add_argument("--log", help="log file for the command's output (default: a temp file)")
+    ap.add_argument("--log", help="log file for the command's output, truncated first "
+                                  "(default: a new, uniquely named temp file)")
+    ap.add_argument("--tail", type=int, default=0, metavar="N",
+                    help="at the end, print the last N lines of the log on stderr")
     ap.add_argument("--json", help="also write {verdict, rc, elapsed_s, peak_rss_mb} here")
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- command and its arguments")
     args = ap.parse_args(argv)
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
     if not cmd:
         ap.error("no command given (put it after --)")
-    log = Path(args.log) if args.log else Path(tempfile.gettempdir()) / f"guard-run.{os.getpid()}.log"
+    if args.log:
+        log = Path(args.log)
+    else:  # unique per run: in a sandbox where every process has pid 2 a pid-named log is shared
+        fd, name = tempfile.mkstemp(prefix="guard-run.", suffix=".log")
+        os.close(fd)
+        log = Path(name)
     print(f"guard-run: log in {log}", file=sys.stderr)
-    return guard(cmd, args.time, args.mem, args.sample, log, Path(args.json) if args.json else None)
+    return guard(cmd, args.time, args.mem, args.sample, log, Path(args.json) if args.json else None,
+                 args.tail)
 
 
 if __name__ == "__main__":

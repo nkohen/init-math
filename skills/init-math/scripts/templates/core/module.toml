@@ -30,3 +30,9 @@ script = "hooks/coordinator-context.py"
 event = "SessionStart"
 harnesses = ["claude"]
 args = ["--part", "3"]
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "SessionStart"
+harnesses = ["claude"]
+args = ["--procedures"]

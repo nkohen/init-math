@@ -24,16 +24,26 @@ one while failing another.
   scope it states? (Logic, not truth.)
 - `proof-referee`: is the proof rigorous and readable, and is its load-bearing step right?
 - `red-team`: is the claim true? It hunts the cheapest counterexample.
+{{#if harness.is_claude}}
+- `severity-check`: after a `proof-referee` `NEEDS-WORK`, does each objection rated major
+  need a reviewed fix? It cuts the referee's over-rated points (the `gate-chain` skill).
+{{/if}}
 
 A reviewer is a strong-tier model, never weaker than the author it reviews, because a gate
-that misses things is worse than no gate: it turns a guess into a recorded result.
+that misses things is worse than no gate: it turns a guess into a recorded result.{{#if harness.is_claude}} The
+measured exception: the `proof-referee` and the `severity-check` run on `sonnet` at high
+effort, which held up against the strong model in a benchmark of planted flaws and correct
+proofs; their agent files say so. The `claim-auditor` runs on the strong model at medium
+effort, measured the same way on claims with known answers.{{/if}}
 
 ## Which verdict passes, per reviewer
 
 Every reviewer ends with a verdict word. Only the passing word lets you proceed{{#if modules.commit_gate}} (and
 only that word satisfies the commit gate; stamp the others too, as the review history){{/if}}.
-Any other word means: apply the fixes the reviewer listed, then dispatch it again on the
-revised text, up to the re-review limit: three reviews of one document by one reviewer per
+Any other word means: apply the fixes the reviewer listed, then dispatch that reviewer
+again, as a fresh agent (never a follow-up message to the one that failed it: a reviewer
+re-checking its own objection tends to accept the author's answer), on the revised text, up
+to the re-review limit: three reviews of one document by one reviewer per
 cycle (the `gate-chain` skill). At the limit, record the claim at the strength the last
 review supports, with its open issues listed, and propose nothing above it. One narrower
 case: an argued claim kept as evidence{{#if modules.conjectures}} (at or below weakly-supported){{/if}} gets one claim-auditor pass;
@@ -59,6 +69,9 @@ confidence predicts its own failures barely better than chance.
 | `claim-auditor` | `SOUND` | `OVER-CLAIMED`, `UNSUPPORTED`, `INCONSISTENT` |
 | `proof-referee` | `CLEAN`, `CLEAN-MINOR` | `NEEDS-WORK` |
 | `red-team` | `SURVIVED` | `REFUTED`, `NARROWED`, `INCONCLUSIVE` |
+{{#if harness.is_claude}}
+| `severity-check` | `NO-MAJOR` (the referee's review then counts as `CLEAN-MINOR`) | `MAJOR-STANDS` (the referee's `NEEDS-WORK` stands) |
+{{/if}}
 {{#if modules.readers}}
 | `cold-reader` | `SELF-CONTAINED`, `SELF-CONTAINED-MINOR` | `NEEDS-CONTEXT` |
 | `expositor` | `READER-READY` | `NEEDS-WORK` |

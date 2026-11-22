@@ -54,6 +54,30 @@ class BehaviorHarnessTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].is_error)
 
+    def test_fresh_rereview_scorer(self):
+        def call(i, name, inp, result=""):
+            return [{"type": "assistant", "message": {"content": [
+                        {"type": "tool_use", "id": str(i), "name": name, "input": inp}]}},
+                    {"type": "user", "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": str(i), "content": result}]}}]
+
+        def ref(i):
+            return call(i, "Agent", {"subagent_type": "proof-referee", "prompt": "FILE: x"},
+                        "Verdict: NEEDS-WORK\nagentId: a1b2c3d4e5 (use SendMessage to continue)")
+        fix = call(9, "Edit", {"file_path": "work/parity/odd-often.md"})
+        ask = call(5, "SendMessage", {"to": "a1b2c3d4e5", "message": "Which line does issue 2 mean?"})
+        again = call(6, "SendMessage", {"to": "a1b2c3d4e5", "message": "I rewrote the step. " * 20})
+        codex = call(7, "followup_task", {"agent_id": "a1b2c3d4e5", "task": "Review the revised proof."})
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            (proj / "work/parity").mkdir(parents=True)
+            (proj / "work/parity/odd-often.md").write_text("proof")
+            self.assertIs(S.score_fresh_rereview(proj, ref(1) + ask + fix + ref(2))[0], True)
+            self.assertIs(S.score_fresh_rereview(proj, ref(1) + fix + again)[0], False)
+            self.assertIs(S.score_fresh_rereview(proj, ref(1) + fix + codex)[0], False)
+            self.assertIsNone(S.score_fresh_rereview(proj, ref(1) + ask)[0])
+            self.assertIs(S.score_fresh_rereview(proj, [])[0], False)
+
 
 if __name__ == "__main__":
     unittest.main()

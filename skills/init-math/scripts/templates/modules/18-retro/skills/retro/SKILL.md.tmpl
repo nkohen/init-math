@@ -75,12 +75,19 @@ EOF
 Run it from the project root. If the directory does not exist, the transcripts are kept
 elsewhere on this machine; work from this session and the logs instead.
 {{else}}
-This harness's saved-session format is not documented, so earlier sessions are not read
-directly. For them, use what was recorded: read `logs/feedback.jsonl`, the
-`logs/friction.jsonl` rows with `"source": "owner"`, and `notes/workflow-journal.md`
-directly (not with `bin/journal --show-new`, which belongs to the reflection pass). Since
-the last retro means since the last `RETRO` line, or the project's first commit date if there
-is none.
+This harness's saved-session format is not documented, so other chats are not read
+directly. Several chats may run at once, and a retro is about this one, so read what this
+chat recorded (read only; `bin/journal --show-new` belongs to the reflection pass):
+
+```bash
+bin/journal --rows feedback
+bin/journal --rows friction
+bin/journal --rows journal
+```
+
+Use the friction rows with `source=owner`. Only when {{owner}} asks for a retro over other
+chats too, add `--all` to each and keep the rows since the last `RETRO` line (or the
+project's first commit, if there is none).
 {{/if}}
 
 Skip anything already in `logs/feedback.jsonl` or logged as friction: the reflection loop
@@ -113,20 +120,32 @@ An item that fits none is written without a label; a wrong label is worse than n
 - **Each answer names the items it would have absorbed.** An answer mapping to none is
   speculation; drop it.
 - **They are predictions.** Present them as untested hypotheses, not findings.
+- **Each names its reader**: the agent or script that would meet it at the moment it
+  applies (the coordinator at session start, a named reviewer, a worker's brief template, a
+  hook or lint). A change nobody reads at that moment absorbs nothing.
+- **A correction that recurred despite a rule {{owner}} already accepted** gets a mechanism
+  (a lint, a hook, a reviewer's check), or the proposal deletes that rule. Never a second
+  sentence beside it (`docs/discipline/reflection-loop.md`, the ladder).
+- **A correction about how the agents work that {{owner}} has now given twice** is also
+  proposed as a line for `notes/procedures.md`, in their words.
 
 ## 4. Log before presenting
 
 So nothing is lost if the session ends now:
 
 ```bash
-bin/journal --add feedback "<item text>" --kind correction --label <preemptive|rationale|reactive|self-observed>
-bin/journal --propose "<change> — would have absorbed: <items> — costs: <cost>" --source retro
+bin/journal --add feedback "<their words, verbatim>" --kind correction --label <preemptive|rationale|reactive>
+bin/journal --propose "<change> — read by: <agent or script> — would have absorbed: <items> — costs: <cost>" --source retro
 ```
 
+A `feedback` row's text is {{owner}}'s own words, copied from their message (cut to the
+sentences that carry the point, never paraphrased); what the item means goes in the label
+and the proposal. Scans read these rows as {{owner}}'s vocabulary. A self-observed item has
+no words of theirs: it goes in as a `journal` line (`--kind RETRO`), not a feedback row.
 One `feedback` row per item, one proposal per counterfactual (`--propose` queues it for
 {{owner}}'s decision and writes its `RETRO` journal line). Item type to
-`--kind`: pre-emptive guardrail, rationale, reactive and self-observed items are
-`--kind correction` (with `--label` preemptive, rationale, reactive, self-observed);
+`--kind`: pre-emptive guardrail, rationale and reactive items are `--kind correction`
+(with `--label` preemptive, rationale, reactive);
 something {{owner}} said worked well is `--kind praise`; a gate bypass is `--kind bypass`.
 An item that fits no label goes in as a `journal` line instead.
 
@@ -148,9 +167,10 @@ none of them unprompted** — {{owner}} decides, and an endorsed change is ordin
 work from there. Reread your list as {{owner}} will, without this session's context, and
 spell out every reference to its events.
 
-Present them numbered, with the proposal ids, at the end of your reply, so {{owner}} can
-answer "yes to 1 and 3"; then run `bin/journal --shown`. Record each answer with
-`bin/journal --decide <id> yes|no`. A "continue" is not an answer: the proposals stay
-pending and come back at a later stop. The journal, the proposal queue and your message
-are the retro's record: do not write it up in a separate notes file, where no one will
-decide it.
+Present them in one message, numbered, with the proposal ids, at the end of your reply, so
+{{owner}} can answer "yes to 1 and 3". Continue the numbering with any other proposal still
+pending (`bin/journal --pending`, from any chat), marked as earlier. Then run
+`bin/journal --shown`. Record each answer with `bin/journal --decide <id> yes|no`. A
+"continue" is not an answer: the proposals stay pending for the next retro or reflection
+pass. The journal, the proposal queue and your message are the retro's record: do not write
+it up in a separate notes file, where no one will decide it.

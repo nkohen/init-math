@@ -1,14 +1,22 @@
 """Notice failed research commands and suggest a reflection pass when one keeps failing.
 
 Registered after every shell command (PostToolUse; on Claude Code also PostToolUseFailure,
-which is how Claude Code reports a non-zero exit: its PostToolUse payload has no exit code). It acts only on RESEARCH commands: those whose program
-is listed in project.toml `[stack] research_commands`. With that list empty the hook does
-nothing at all.
+which is how Claude Code reports a non-zero exit: its PostToolUse payload has no exit code). It
+acts only on RESEARCH commands: those whose program is listed in project.toml
+`[stack] research_commands`. With that list empty the hook does nothing at all.
 
 A research command counts as failed when it exits non-zero (Claude Code: a
-PostToolUseFailure event; Codex: the exit code in the PostToolUse payload; deliberate
-interrupts such as Ctrl-C are ignored) or when its output matches one of `[[stack.failure_signatures]]` even
-though it exited 0. Each failure is appended to logs/failures.jsonl as
+PostToolUseFailure event; deliberate interrupts such as Ctrl-C are ignored) or when its output
+matches one of `[[stack.failure_signatures]]` even though it exited 0.
+
+Codex has no failure event, and its PostToolUse payload for a shell command is the output
+text alone (tests/payloads/codex/post-bash-in-subagent.json: `"tool_response": "---\n"`), with no
+exit code. So on Codex a failure is recognised from what the payload does carry: an
+`Exit code: N` line or an `exit_code` field where a payload has one, a configured failure
+signature, or, for any research command, the Python traceback that a crashed Python script
+prints (built-in signature `python-traceback`). A command that fails with some other plain
+error text and matches no signature is invisible there: add a `[[stack.failure_signatures]]`
+entry for it. Each failure is appended to logs/failures.jsonl as
 {signature, command, excerpt}. The first failure of a signature is silent; the 2nd, 4th,
 8th, ..., 1024th unreviewed failure of the same signature, and then every 1000th (2024th,
 3024th, ...), nudges the agent to run a reflection pass at its next stopping point. "Unreviewed" = not yet marked by `bin/journal
@@ -22,11 +30,11 @@ import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _payload  # noqa: E402
+import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "reflect-on-failure"
 # Interrupts the agent or the owner caused on purpose: SIGINT, SIGTERM, SIGHUP, SIGQUIT.
@@ -34,6 +42,10 @@ DELIBERATE_EXITS = {129, 130, 131, 143}
 WRAPPERS = {"bash", "sh", "zsh", "nohup", "time", "timeout", "gtimeout", "env", "nice",
             "stdbuf", "xargs", "exec", "command"}
 SEGMENT = re.compile(r"&&|\|\||;|\n|\|")
+# Codex gives a failed shell command no exit code (see the docstring), so a crashed Python
+# research command is recognised by its traceback. Used on Codex only, and only when the
+# payload has no exit code and no configured signature matched.
+CODEX_SIGNATURES = [("python-traceback", re.compile(r"^Traceback \(most recent call last\):", re.M))]
 
 
 def load_stack(root: str) -> tuple[list[str], list[tuple[str, re.Pattern]]]:
@@ -169,11 +181,15 @@ def main(ev):
     else:
         failed_exit = code is not None and code != 0
     match = next(((label, pat) for label, pat in sigs if pat.search(text)), None)
+    if not match and not failed_exit and ev.harness == "codex" and code is None:
+        match = next(((label, pat) for label, pat in CODEX_SIGNATURES if pat.search(text)), None)
     if not match and not failed_exit:
         return
     if match:
         signature = match[0]
         excerpt = next((l.strip() for l in text.splitlines() if match[1].search(l)), "")
+        if match[1] in (p for _, p in CODEX_SIGNATURES):  # the exception line ends a traceback
+            excerpt = next((l.strip() for l in reversed(text.splitlines()) if l.strip()), excerpt)
     else:
         signature = f"{prog}-exit-nonzero"
         excerpt = next((l.strip() for l in reversed(text.splitlines()) if l.strip()), "")

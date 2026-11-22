@@ -1,12 +1,16 @@
-"""continue-nudge: when the owner's last message was a bare "continue", ask once for more work.
+"""continue-nudge: when the owner's last message said to continue or to finish, ask once for more work.
 
 Event: Stop (the agent is about to end its turn).
 
 If the owner's most recent message is only a continue signal ("continue", "keep going",
 "carry on", ...), ending the turn at an incremental checkpoint is the classic early stop.
-This hook asks the agent, once per such message, to keep going if a concrete next step
-exists. If the agent really is at a genuine block, fork or worked-through deep core, it
-says so and stops again; the hook does not fire twice for the same message.
+The same holds for a standing mandate in that message: "complete X", "finish X", "stop only
+at a theorem or an obstruction", "don't stop until ...". Such a directive holds until X is
+done or an obstruction is named, not until the first pass. This hook asks the agent, once
+per such message, to keep going if a concrete next step exists. If the agent is done, or
+really is at a genuine block, fork or worked-through deep core, it says so in a line and
+stops again; the hook does not fire twice for the same message. It reads only the last
+message: a mandate given earlier in the session is the agent's to keep.
 See docs/discipline/stopping.md.
 
 Needs the session transcript: with no transcript path, or an unreadable one, it does
@@ -31,6 +35,35 @@ _CONTINUE_RE = re.compile(
     r"^\s*(?:ok(?:ay)?[,.!]?\s+)?(?:please\s+)?(?:let'?s\s+)?"
     r"(?:continue|keep\s+(?:going|it\s+going|at\s+it)|carry\s+on|go\s+on|proceed|resume)\b",
     re.I,
+)
+
+# A standing mandate, anywhere in the message: an imperative "complete/finish ..." at the
+# start of a sentence (optionally after "please", "now", "can you", ...), or a phrase that
+# sets the stopping point ("stop only at", "don't stop until", "keep going until",
+# "see it through"). Questions about completion ("is it complete?", "did you finish?") and
+# past or descriptive uses ("I finished", "the proof is complete") do not match.
+_MANDATE_RE = re.compile(
+    r"(?:^|[.!?;:\n]\s*|\band\s+|\bthen\s+)"
+    r"(?:(?:ok(?:ay)?|now|so|please|then|right|go\s+ahead\s+and|"
+    r"(?:can|could|would|will)\s+you(?:\s+please)?)[,]?\s+)*"
+    r"(?:complete|finish)\s+(?!up\s+(?:for|with)\b)(?:off\s+|up\s+)?"
+    r"(?:(?:the|this|that|these|those|it|all|every|each|your|our|my|what)\b|(?-i:[A-Z0-9]))"
+    r"|\bstop\s+only\s+(?:at|when|if|once|after)\b"
+    r"|\bonly\s+stop\s+(?:at|when|if|once|after)\b"
+    r"|\b(?:do\s+not|don'?t|never)\s+stop\s+(?:until|before|unless|short|at\s+(?:the\s+)?first)\b"
+    r"|\bkeep\s+(?:going|working|at\s+it|pushing)\s+until\b"
+    r"|\b(?:carry|see)\s+(?:it|this|that|them|the\s+\w+)\s+through\b",
+    re.I,
+)
+
+MANDATE_MESSAGE = (
+    "The owner's last message gave a standing mandate (complete or finish something, or stop "
+    "only at a stated point). It holds until that target is done to the extent asked or you "
+    "reach an obstruction you can name (an input you lack, a fork only the owner can decide, "
+    "a hard step reduced to an explicit hypothesis whose cheap bricks are exhausted); a first "
+    "pass, a reviewed lemma or a checkpoint is not the end. If neither has happened, keep "
+    "working now. If one has, add one line saying which, leaving your report above as it is; "
+    "this fires once per message. See docs/discipline/stopping.md."
 )
 
 MESSAGE = (
@@ -120,9 +153,15 @@ def main(ev: _payload.Event) -> None:
     if not hit:
         return
     key, text = hit
-    if len(text) > MAX_LEN or not _CONTINUE_RE.match(text):
-        return
-    _payload.stop_continue(ev, HOOK, key, MESSAGE)
+    if is_mandate(text):
+        _payload.stop_continue(ev, HOOK, key, MANDATE_MESSAGE)
+    elif len(text) <= MAX_LEN and _CONTINUE_RE.match(text):
+        _payload.stop_continue(ev, HOOK, key, MESSAGE)
+
+
+def is_mandate(text: str) -> bool:
+    """True if the owner's message gives a standing mandate (see _MANDATE_RE)."""
+    return bool(_MANDATE_RE.search(text))
 
 
 if __name__ == "__main__":

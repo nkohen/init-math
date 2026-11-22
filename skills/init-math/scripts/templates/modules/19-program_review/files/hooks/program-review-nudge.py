@@ -21,11 +21,11 @@ import datetime as dt
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _payload  # noqa: E402
+import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "program-review-nudge"
 DEFAULT_EVERY = 21

@@ -1,9 +1,13 @@
 # Glossary
 
-Terms with a specific meaning in this project. If a document uses a term that is not
-here and not defined in the document itself, that is a defect: define it here, the same
-turn you notice. Add a row to [SEARCH-ALIASES.md](SEARCH-ALIASES.md) when you searched
-for an idea under one word and the project calls it another.
+Terms with a specific meaning in this project. If a document uses a term that is neither
+here nor defined in the document itself, that is a defect; fix it the same turn you notice,
+in this order: replace the term with plain words or {{owner}}'s own word for the thing; else
+gloss it in a clause at its first use; only a term that recurs and has no plain equivalent
+gets an entry here. An entry makes a coinage official, and every agent then uses it.{{#if modules.scans}}
+`bin/term-scan <file>` lists the candidates.{{/if}} Add a row to
+[SEARCH-ALIASES.md](SEARCH-ALIASES.md) when you searched for an idea under one word and the
+project calls it another.
 
 {{#each glossary_sections}}
 {{.}}

@@ -17,7 +17,10 @@ Usage:
   bin/attempts log ID "TEXT" [--from-return -] [--session | --repair | --refuted-by "WITNESS"]
   bin/attempts extend ID --because "THE SIGN OF PROGRESS" [--by N]
   bin/attempts set-aside ID --broke "STEP" --kind method|execution|unknown --revive "IF"
+                         --excludes "WHAT FAILED, ON WHICH CLASS" --fails needed|sufficient
                          [--established "WHAT"] [--contributed ID,ID]
+      --fails says whether the statement the proof needs failed, or only a stronger
+      sufficient condition (a cruder bound) did: then the needed one may still hold.
   bin/attempts refute ID --statement "THE PRECISE STATEMENT DISPROVED" [--contributed ID,ID]
   bin/attempts dormant ID (--why "REASON" | --stepped-down [--contributed ID,ID])
   bin/attempts revive ID --because "WHAT CHANGED"
@@ -64,6 +67,12 @@ Flags in the summary:
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
 import datetime
 import os
@@ -83,7 +92,7 @@ CITE = re.compile(r"@principle:([a-z0-9-]+)\s+(?:—|--|-)\s*(.*?)\s*$")
 CITE_SKIP = re.compile(r"@principle-skipped:([a-z0-9-]+)\s+(?:—|--|-)\s*(.*?)\s*$")
 PLACEHOLDERS = {"", "n/a", "na", "done", "ok", "-", "—", "tbd", "todo", "<what it produced>"}
 SECTION_ORDER = ("Why it looked promising", "Prediction", "Alternatives not chosen", "Log",
-                 "Where it broke", "What it established", "Revive if", "Refuted statement",
+                 "Where it broke", "What it excludes", "What it established", "Revive if", "Refuted statement",
                  "At close")
 REQUIRED = {"set-aside": ("Where it broke", "Revive if"),
             "refuted": ("Refuted statement",)}
@@ -92,6 +101,8 @@ DEFAULTS = {"dir": "wiki/attempts", "registry": "docs/principles.toml",
             "move_noise": 1.0, "move_miss_penalty": 0.25, "move_half_life_closes": 20,
             "construction_bonus": 0.5}
 SMALL_CASES = ("default", "informative", "not-informative")
+FAILS = {"needed": "the statement the proof needs failed",
+         "sufficient": "only a stronger sufficient condition failed; the needed statement may still hold"}
 EXTENDED = re.compile(r"^budget extended by (\d+):")
 
 
@@ -329,8 +340,10 @@ def obstructions(root: Path, cfg: dict, target: str, out=print) -> int:
             out(f"- {r.id} {approach}: refuted: {stmt}")
         else:
             broke = " ".join(r.sections.get("Where it broke", [])).strip()
+            excl = " ".join(r.sections.get("What it excludes", [])).strip()
             revive = " ".join(r.sections.get("Revive if", [])).strip()
-            out(f"- {r.id} {approach}: broke at {broke}; revive if {revive}")
+            out(f"- {r.id} {approach}: broke at {broke}" + (f"; excludes: {excl}" if excl else "")
+                + f"; revive if {revive}")
     return 0
 
 
@@ -398,6 +411,7 @@ def list_moves(root: Path, cfg: dict, show_scores: bool, seed: str | None, out=p
 
 def check(root: Path, cfg: dict, out=print) -> int:
     problems: list[str] = []
+    notes: list[str] = []
     seen: dict[str, str] = {}
     known = registry_ids(root, cfg)
     moves = move_ids(root, cfg)
@@ -440,8 +454,13 @@ def check(root: Path, cfg: dict, out=print) -> int:
                 if m.group(1) not in known:
                     problems.append(f"{where}: cites unknown principle `{m.group(1)}` "
                                     f"(not in {cfg['registry']})")
+        if r.status == "set-aside" and not "".join(r.sections.get("What it excludes", [])).strip():
+            notes.append(f"{where}: set aside without `## What it excludes` (recorded before it was "
+                         "required; add it when the line is next touched)")
     for p in problems:
         out(p)
+    for n in notes:
+        out(f"note: {n}")
     out(f"attempts check: {len(problems)} problem(s)")
     return 1 if problems else 0
 
@@ -569,6 +588,7 @@ def cmd_update(root: Path, cfg: dict, a, out=print) -> int:
             out(f"{r.id} is {r.status}; only an active line can be set aside")
             return 1
         r.sections["Where it broke"] = [f"{a.broke.strip()} — obstruction is to: {a.kind}"]
+        r.sections["What it excludes"] = [f"{a.excludes.strip()} — {FAILS[a.fails]}"]
         r.sections["What it established"] = [(a.established or "nothing").strip()]
         r.sections["Revive if"] = [a.revive.strip()]
         close_with(r, contributed)
@@ -650,6 +670,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--broke", required=True)
     s.add_argument("--kind", required=True, choices=KINDS)
     s.add_argument("--revive", required=True)
+    s.add_argument("--excludes", required=True)
+    s.add_argument("--fails", required=True, choices=tuple(FAILS))
     s.add_argument("--established")
     s.add_argument("--contributed")
     s = sub.add_parser("refute")
@@ -745,8 +767,12 @@ def selftest() -> int:
             expect("ids are sequential", ids == ["L001", "L002", "L003", "L004"], str(ids))
             rc, txt = go(root, "set-aside", "L001", "--broke", "the k=3 case", "--kind", "method",
                          "--revive", "a bound uniform in k", day="2026-01-05")
+            expect("set-aside without --excludes refused", rc == 2, txt)
+            rc, txt = go(root, "set-aside", "L001", "--broke", "the k=3 case", "--kind", "method",
+                         "--revive", "a bound uniform in k", "--excludes",
+                         "the uniform bound, for all k", "--fails", "sufficient", day="2026-01-05")
             expect("set-aside works", rc == 0 and "1 set-aside" in txt, txt)
-            rc, txt = go(root, "set-aside", "L001", "--broke", "x", "--kind", "method", "--revive", "y")
+            rc, txt = go(root, "set-aside", "L001", "--broke", "x", "--kind", "method", "--revive", "y", "--excludes", "the uniform bound, for all k", "--fails", "sufficient")
             expect("set-aside twice refused", rc == 1, txt)
             go(root, "refute", "L002", "--statement", "f(n) < 2^n for all n", day="2026-01-06")
             rc, txt = go(root, "dormant", "L003", "--stepped-down", day="2026-01-07")
@@ -765,7 +791,8 @@ def selftest() -> int:
             expect("an idle active line is STALE", "STALE: L004" in txt, txt)
             rc, txt = go(root, "--obstructions", "C003")
             expect("obstructions list set-aside and refuted lines",
-                   "broke at the k=3 case" in txt and "refuted: f(n) < 2^n" in txt, txt)
+                   "broke at the k=3 case" in txt and "refuted: f(n) < 2^n" in txt
+                   and "excludes: the uniform bound, for all k — only a stronger sufficient" in txt, txt)
             rc, txt = go(root, "revive", "L001", "--because", "a uniform bound landed", day="2026-01-11")
             expect("revive returns a line to active", rc == 0 and "L001" not in go(root, "--obstructions", "C003")[1], txt)
             rc, txt = go(root, "succeed", "L001", "--recorded-at", "wiki/conjectures/C003-x.md",
@@ -828,7 +855,7 @@ def selftest() -> int:
             lines = [ln for ln in txt.splitlines() if ln.startswith("- ")]
             expect("construction moves start ahead; an off move is hidden",
                    lines and lines[0].startswith("- shapes") and "off-move" not in txt, txt)
-            go(root, "set-aside", "L001", "--broke", "x", "--kind", "method", "--revive", "y",
+            go(root, "set-aside", "L001", "--broke", "x", "--kind", "method", "--revive", "y", "--excludes", "the uniform bound, for all k", "--fails", "sufficient",
                "--contributed", "toy-model", day="2026-01-02")
             for i in (2, 3):
                 go(root, "new", "Q001", f"Toy {i}", "--moves", "toy-model", day=f"2026-01-0{i}")
@@ -839,7 +866,7 @@ def selftest() -> int:
             expect("a move that keeps contributing rises to the top",
                    lines and lines[0].startswith("- toy-model") and "over 3 closed lines" in lines[0], txt)
             go(root, "new", "Q001", "Shapes", "--moves", "shapes", day="2026-01-06")
-            go(root, "set-aside", "L004", "--broke", "x", "--kind", "method", "--revive", "y",
+            go(root, "set-aside", "L004", "--broke", "x", "--kind", "method", "--revive", "y", "--excludes", "the uniform bound, for all k", "--fails", "sufficient",
                day="2026-01-07")
             sc = move_scores(root, load_config(root))
             expect("a chosen move that did not contribute loses move_miss_penalty",

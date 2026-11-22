@@ -39,10 +39,26 @@ class QuestionBankTests(unittest.TestCase):
         """The three optional choices (one active question, run limits, exposition slots)."""
         text = (SKILL / "questions.md").read_text()
         for key in ("seeds.active_question", "experiments.limits", "exposition.prior_work",
-                    "exposition.model_text"):
+                    "exposition.model_text", "seeds.problem_names", "codex.network"):
             with self.subTest(key):
                 self.assertIn(f"`{key}`", text)
         self.assertIn("project.toml", text.split("### Run limits", 1)[1].split("##", 1)[0])
+
+    def test_codex_network_question(self):
+        """Owner decision 7 (2026-11-11): Codex network on by default; the read-back says plainly
+        what that exposes and takes a one-answer no; stored answers without the key get it on."""
+        text = (SKILL / "questions.md").read_text()
+        row = next(ln for ln in text.splitlines() if ln.startswith("| `codex.network` |"))
+        for phrase in ("any website", "only inside the project folder", "no", "`false`"):
+            with self.subTest(phrase):
+                self.assertIn(phrase, row)
+        self.assertIn("commit and network lines", text)
+        from renderer.answers import validate
+        stored = json.loads((FIX / "answers-codex-theory.json").read_text())
+        self.assertNotIn("network", stored.get("codex") or {})
+        self.assertIs(validate(stored)["codex"]["network"], True)
+        stored["codex"] = {"network": False}
+        self.assertIs(validate(stored)["codex"]["network"], False)
 
     def test_skill_frontmatter(self):
         text = (SKILL / "SKILL.md").read_text()
@@ -143,7 +159,8 @@ class InitProjectTests(unittest.TestCase):
         out = json.loads(r.stdout)
         self.assertEqual(out["harness"], "codex")
         self.assertEqual(out["active_question"], "Q001")
-        self.assertEqual(out["seeds"], {"questions": 1, "conjectures": 0, "sources": 0, "moves": 0})
+        self.assertEqual(out["seeds"], {"questions": 1, "conjectures": 0, "sources": 0, "moves": 0,
+                                        "problem_names": 0})
         self.assertIsNone(out["experiment_limits"])  # theory-only: experiments is off
 
     def test_check_answers_reports_error(self):
@@ -163,10 +180,38 @@ class InitProjectTests(unittest.TestCase):
         cfg = self.tmp / "claude"
         (cfg / "plugins").mkdir(parents=True)
         self.assertEqual(init_project.init_math_version(root, cfg), "0.1.0")
+        self.assertEqual(init_project.init_math_version(root, cfg, content_hash="ab" * 32),
+                         "0.1.0 (content abababababab)")
         (cfg / "plugins/installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": {
             "init-math@init-math": [{"installPath": str(root), "version": "0.1.0",
                                      "gitCommitSha": "d2fdfd15e26d3b52dd3b1ce630c19b64d7bb5e49"}]}}))
         self.assertEqual(init_project.init_math_version(root, cfg), "0.1.0 (commit d2fdfd1)")
+        self.assertEqual(init_project.init_math_version(root, cfg, content_hash="ab" * 32),
+                         "0.1.0 (content abababababab, commit d2fdfd1)")
+
+    def test_tarball_install_records_the_content_hash(self):
+        """No .git and no install record (a tarball, or Codex): the version line still names
+        the render source, by the same hash the checkout gives."""
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_render import _copy_tree
+        tree = _copy_tree(self.tmp / "tarball")
+        fx = str(FIX / "answers-codex-theory.json")
+        msgs = {}
+        for name, init in (("tarball", tree / "skills/init-math/scripts/init_project.py"),
+                           ("checkout", INIT)):
+            out = self.tmp / f"out-{name}"
+            r = subprocess.run([sys.executable, str(init), "--answers", fx, "--out", str(out),
+                                "--no-selftest"], capture_output=True, text=True, env=ENV,
+                               timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            msgs[name] = subprocess.run(["git", "-C", str(out), "log", "-1", "--format=%b"],
+                                        capture_output=True, text=True, env=ENV).stdout.strip()
+            if name == "tarball":
+                self.assertRegex(msgs[name], r"^init-math version: \d+\.\d+\.\d+ \(content [0-9a-f]{12}\)$")
+        short = re.search(r"content ([0-9a-f]{12})", msgs["tarball"]).group(1)
+        self.assertIn(f"content {short}", msgs["checkout"])
+        self.assertEqual((self.tmp / "out-tarball/docs/init-report.json").read_bytes(),
+                         (self.tmp / "out-checkout/docs/init-report.json").read_bytes())
 
     def test_create_commits_and_selftests(self):
         for fx in ("answers-claude-lean.json", "answers-codex-theory.json"):
@@ -179,7 +224,10 @@ class InitProjectTests(unittest.TestCase):
                 self.assertTrue(log[0].startswith("init: "), log)
                 body = subprocess.run(["git", "-C", str(out), "log", "-1", "--format=%b"],
                                       capture_output=True, text=True, env=ENV).stdout
-                self.assertRegex(body, r"init-math version: \d+\.\d+\.\d+ \(commit [0-9a-f]+\)")
+                self.assertRegex(body, r"init-math version: \d+\.\d+\.\d+ \(content [0-9a-f]{12}, "
+                                       r"commit [0-9a-f]+\)")
+                rep = json.loads((out / "docs/init-report.json").read_text())
+                self.assertIn(f"content {rep['init_math']['content_hash'][7:19]}", body)
                 st = subprocess.run(["git", "-C", str(out), "status", "--porcelain"],
                                     capture_output=True, text=True, env=ENV).stdout
                 self.assertEqual(st.strip(), "", "the initial commit must include everything")

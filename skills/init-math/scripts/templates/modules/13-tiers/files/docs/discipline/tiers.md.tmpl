@@ -31,8 +31,28 @@ tier executes, checked by that mechanical signal.
 - **Reviewers never run below the tier of the author they review.** Their agent files pin
   them to the strong tier (`tier: strong` in the source, the strong model in
   {{#if harness.is_claude}}`.claude/agents/`{{else}}`.codex/agents/`{{/if}}), so a dispatch cannot lower it. *Why:* the review is the
-  signal everything else trusts; it is cheap per run, so there is nothing to save.
-- **A worker-tier session that meets a design question returns NEED-DIRECTION.** It does not
+  signal everything else trusts; it is cheap per run, so there is nothing to save.{{#if harness.is_claude}}{{#if modules.gates}}
+  The one exception is measured: the `proof-referee`, and the `severity-check` that rules on
+  its failing reviews, run on `sonnet` at high effort (`model@claude` and `effort@claude` in
+  the source). On 37 test proofs with known answers, three runs each, the pair caught planted
+  flaws in 18 of 30 runs, as the strong model did, and passed correct proofs in 45 of 66
+  against 43, at about three fifths of the strong model's cost. One planted flaw that the
+  strong model caught in all three runs, the pair caught in one. Their agent files pin
+  them, so a dispatch cannot change them either. The `claim-auditor` keeps the strong model
+  but runs at medium effort (`effort@claude`): on 45 claims from real projects with known
+  answers, three runs each, it caught 20 of 27 major over-claims against 21 at high effort and
+  all 30 planted ones, passed 45 of 60 sound claims against 37, and used about 29% less of the
+  usage limit per run.{{/if}}{{/if}}
+{{#if harness.is_codex}}- **Reasoning effort is set per agent file.** An agent that sets none inherits the session's
+  effort, and the worker model can refuse the top levels, so `.codex/agents/*.toml` pin
+  `model_reasoning_effort` (Codex's documented key; the file's value wins over the session's):
+  `medium` for workers and the literature search, `high` for the reviewers other than those
+  named next. *Why:* a worker's success signal is mechanical, so it needs no more than a brick
+  takes; a review is the signal everything else trusts. These are starting points, not measured
+  on Codex: a higher level is not known to make a review better, and what costs is the number
+  of reviews.{{#if modules.gates}} The `claim-auditor` and the `proof-referee` carry no pin and
+  inherit the session's effort: start the session at `high` (see OWNER.md, Models).{{/if}}
+{{/if}}- **A worker-tier session that meets a design question returns NEED-DIRECTION.** It does not
   pick a route, even when it feels sure. *Why:* choosing a route is the strong tier's job;
   a cheaper model that picks its own makes exactly the decision the split exists to keep
   from it.

@@ -20,6 +20,7 @@ from pathlib import Path
 from .adapters import ADAPTERS, Agent, HookReg, parse_frontmatter
 from .adapters.base import AUTO_COMPACT_TOKENS
 from .answers import AnswersError, load_answers, read_answers, stored_answers, validate
+from .stamp import content_hash, is_junk, plugin_version
 from .tmpl import TemplateError, render as render_tmpl
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -214,14 +215,9 @@ class Emitter:
             p.chmod(mode)
 
 
-_SKIP_NAMES = {".DS_Store"}
-_SKIP_SUFFIXES = {".pyc", ".pyo"}
-
-
 def _walk(d: Path):
     for p in sorted(d.rglob("*")):
-        if p.is_file() and p.name not in _SKIP_NAMES and p.suffix not in _SKIP_SUFFIXES \
-                and "__pycache__" not in p.parts:
+        if p.is_file() and not is_junk(p.relative_to(d)):
             yield p
 
 
@@ -256,8 +252,26 @@ def _load_agent(path: Path, ctx: dict, origin: str) -> Agent:
     tools = meta.get("tools", [])
     if isinstance(tools, str):
         tools = [t.strip() for t in tools.split(",") if t.strip()]
+    # `model@claude: sonnet`, `effort@claude: high`: one harness's model and effort for this
+    # agent in place of its tier's, where a measurement showed the cheaper setting holds.
+    pinned: dict[str, dict[str, str]] = {}
+    for k, v in meta.items():
+        key, at, h = k.partition("@")
+        if not at:
+            continue
+        if key not in ("model", "effort") or h not in ADAPTERS:
+            raise RenderError(f"{origin}:{path.name}: unknown key {k!r}; use model@<harness> "
+                              f"or effort@<harness>")
+        pinned.setdefault(h, {})[key] = v
+    # `harnesses: [claude]`: an agent measured on one harness only, emitted only there.
+    harnesses = meta.get("harnesses", [])
+    if isinstance(harnesses, str):
+        harnesses = [h.strip() for h in harnesses.split(",") if h.strip()]
+    if any(h not in ADAPTERS for h in harnesses):
+        raise RenderError(f"{origin}:{path.name}: harnesses must be among {sorted(ADAPTERS)}")
     return Agent(name=meta["name"], description=meta["description"], tier=meta["tier"],
-                 body=body, tools=tools, sandbox=meta.get("sandbox", "read-only"))
+                 body=body, tools=tools, sandbox=meta.get("sandbox", "read-only"), pinned=pinned,
+                 harnesses=harnesses)
 
 
 def _fragments(active: list[Module], fname: str, ctx: dict) -> list[str]:
@@ -295,6 +309,7 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
     em = Emitter(out)
     regs: list[HookReg] = []
     agents_emitted: list[str] = []
+    seeded: list[str] = []
     for m in active:
         _emit_tree(m.dir / "files", "", em, ctx, m.id, adapter.name)
         _emit_tree(m.dir / "skills", adapter.skills_dir + "/", em, ctx, m.id, adapter.name)
@@ -303,9 +318,11 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
             for p in sorted(adir.iterdir()):
                 if p.suffix in (".md", ".tmpl") and p.is_file():
                     ag = _load_agent(p, ctx, m.id)
+                    if ag.harnesses and adapter.name not in ag.harnesses:
+                        continue
                     em.write(adapter.agent_path(ag), adapter.render_agent(ag), m.id)
                     agents_emitted.append(ag.name)
-        for item_spec in m.per_item:
+        for item_spec in m.per_item:  # files made from the interview's seeds
             seq = ctx
             for part in item_spec["over"].split("."):
                 seq = seq[part]
@@ -315,6 +332,7 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
                 ictx["item"] = item
                 rel = item_spec["path"].format(**item)
                 em.write(rel, _render_text(tsrc, ictx, f"{m.id}:{item_spec['template']}"), m.id)
+                seeded.append(rel)
         for h in m.hooks:
             # `harnesses` limits a registration to the harnesses it is meant for; elsewhere it
             # is left out by design, not reported as a skipped hook.
@@ -357,6 +375,13 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
     if regs or allow or commands:
         em.write(adapter.hook_config_path(), cfg, "adapter")
 
+    # Each rule file's word count as rendered, so the project's bin/selftest can warn when one
+    # has grown well past it (it cannot read init-math's templates). Derived from the rendered
+    # text only, so it is deterministic.
+    rule_words = {rel: len((out / rel).read_text(encoding="utf-8").split()) for rel in sorted(em.owner)
+                  if rel in ("AGENTS.md", adapter.coordinator_file)
+                  or (rel.startswith("docs/discipline/") and rel.endswith(".md") and rel.count("/") == 2)}
+
     report = {
         "harness": adapter.name,
         "modules_on": [m.id for m in active],
@@ -366,11 +391,17 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
         "hooks_skipped": skipped,
         "capabilities": adapter.CAPS,
         "capabilities_verified": adapter.VERIFIED,
+        "rule_words": rule_words,
+        # Which init-math rendered this: the version, and a hash of the renderer and templates
+        # (the commit id is not here: it depends on how init-math was installed).
+        "init_math": {"version": plugin_version(),
+                      "content_hash": "sha256:" + content_hash(templates)},
     }
     em.write("docs/init-report.json", json.dumps(report, indent=2, sort_keys=True) + "\n", "renderer")
     stored = stored_answers(given, ans) if given is not None else ans
     em.write("docs/init-answers.json", json.dumps(stored, indent=2, sort_keys=True) + "\n", "renderer")
-    return report
+    # Returned, not written: the files made from the seeds (the upgrade leaves them alone).
+    return dict(report, seeded=sorted(seeded))
 
 
 def main(argv: list[str] | None = None) -> int:

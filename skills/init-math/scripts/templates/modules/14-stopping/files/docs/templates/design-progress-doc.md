@@ -22,7 +22,7 @@ latest landed pieces.
      pointers needed. Move history down into the PROGRESS LOG; a long RESUME HERE defeats
      its purpose. -->
 
-- **State:** <what is landed and committed; what the problem has been reduced to so far>
+- **State:** <whether the target has closed; if not, what it now rests on; what is landed and committed>
 - **Next step:** <the precise next brick: target, approach, the lemmas, tools or files it uses>
 - **Gotchas already found:** <false starts and non-obvious constraints, so nobody hits them again>
 
@@ -34,8 +34,8 @@ latest landed pieces.
 
 <!-- The route: the steps, each with its approach, the key facts it relies on, and which
      are landed and which are open. Record CORRECTIONS here when the plan changes, so this
-     stays the source of truth. Carry a hard step as an explicit hypothesis and finish the
-     work around it (reduce before reporting blocked). -->
+     stays the source of truth. Carry a hard step as an explicit hypothesis H and finish the
+     work around it; the target is then "not closed; it now rests on H", not progress. -->
 
 ## Remaining bricks
 

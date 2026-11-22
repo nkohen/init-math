@@ -98,6 +98,43 @@ class ReflectOnFailure(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(self.failures()[-1]["signature"], "run-model-exit-nonzero")
 
+    def codex_post(self, command, response):
+        """A Codex PostToolUse(Bash) payload in the captured shape (tests/payloads/codex/
+        post-bash-in-subagent.json): the response is the command's output text and nothing else."""
+        payload = json.dumps({"cwd": "/tmp/proj", "hook_event_name": "PostToolUse", "model": "m",
+                              "permission_mode": "bypassPermissions", "session_id": "s1",
+                              "tool_input": {"command": command}, "tool_name": "Bash",
+                              "tool_response": response, "tool_use_id": "exec-1",
+                              "transcript_path": "/tmp/codex-sessions/x.jsonl",
+                              "turn_id": "t1"})
+        return subprocess.run([sys.executable, str(HOOK), "--harness", "codex"], input=payload,
+                              capture_output=True, text=True, env=self.env, timeout=30)
+
+    def test_codex_plain_output_payload(self):
+        # A crashed research script on Codex: no exit code anywhere, only the traceback text.
+        tb = ("Traceback (most recent call last):\n  File \"run.py\", line 3, in <module>\n"
+              "    import nothing\nModuleNotFoundError: No module named 'nothing'\n")
+        r = self.codex_post("solver run.py", tb)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))  # first failure of a signature: silent
+        self.assertEqual(self.failures()[-1]["signature"], "python-traceback")
+        self.assertIn("ModuleNotFoundError", self.failures()[-1]["excerpt"])
+        r = self.codex_post("solver run2.py", tb)
+        self.assertEqual(r.returncode, 2)  # the second one nudges
+        self.assertIn("'python-traceback' has failed 2 times", r.stderr)
+        n = len(self.failures())
+        # What is not recognised: a success, a non-research command, and (documented) a plain
+        # error line of a command that is neither Python nor matches a configured signature.
+        self.assertEqual(self.codex_post("solver ok.py", "done: 42\n").returncode, 0)
+        self.assertEqual(self.codex_post("grep x f", tb).returncode, 0)
+        self.assertEqual(self.codex_post("solver nofile", "solver: no such input\n").returncode, 0)
+        self.assertEqual(len(self.failures()), n)
+        # Claude has a failure event of its own: the traceback fallback is not used there.
+        self.assertEqual(self.run_hook(post("solver run3.py", stdout=tb)).returncode, 0)
+        self.assertEqual(len(self.failures()), n)
+        # An `Exit code:` line, where a Codex payload has one, still counts.
+        r = self.codex_post("solver bad", "Exit code: 3\nWall time: 0 seconds\nOutput:\nbad input\n")
+        self.assertEqual(self.failures()[-1]["signature"], "solver-exit-nonzero")
+
     def test_cadence_doubles_then_steps_by_1000(self):
         import importlib.util
         sys.path.insert(0, str(HOOK.parent))

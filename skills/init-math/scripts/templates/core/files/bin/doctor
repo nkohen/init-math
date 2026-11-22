@@ -12,23 +12,46 @@ selftest: yes
 The checks:
   * the session started in this folder (the harness loads a project's skills and settings
     only from there): the working directory is the project root;
-  * hooks ran for this very command: the harness runs the project's hooks before a shell
-    command, and each run stamps logs/state/harness-hooks-seen; a stamp older than a
-    minute or two means no hook ran for this command;
+  * the harness runs this project's hooks: every hook run stamps logs/state/harness-hooks-seen
+    (when, and in which session). A stamp from this very session (the harness's session id in
+    the environment, where it exports one), or from the last hour, passes: a project with no
+    hook on shell commands is only stamped at the end of a turn or an edit, so a stamp older
+    than a few minutes does not mean the hooks are off. With no such stamp the first run only
+    WARNs (a session's first turn can start before the harness has started hooks: run it
+    again after your first reply); a second run within the hour, still with none, FAILs;
   * Codex only: this folder is trusted in Codex's own config (untrusted projects load
     none of .codex/: no settings, no hooks), and the main thread runs on the model
     .codex/config.toml names (Codex reports it to hooks);
   * subagents run as this project's agents: once logs/usage.jsonl records subagents, at
     least one ran as an agent defined in .codex/agents/ or .claude/agents/;
-  * nothing worth keeping lives only in a git-ignored scratch/ folder (a WARN: a manuscript,
-    or a file untouched for a week, is in no commit).
+  * nothing worth keeping lives only in a git-ignored scratch/ folder (a WARN: a .tex or .bib
+    file, or a Markdown file with a proof or theorem in it, is in no commit; briefs never count);
+  * TeX is installed where the agent runs: a Linux (or macOS, or native Windows) TeX on PATH. A WARN when
+    only a Windows TeX is reachable from WSL (it writes to Windows paths); INFO when the project
+    has no .tex files;
+  * no work is left only on a side branch: a WARN when the current branch is not
+    the default one and holds commits, unmerged, from more than a week ago;
+  * no work folder holds more than 150 files (an INFO naming it: split or tidy it when that
+    line of work ends, not in the middle of it);
+  * papers have a home: each writeups/<paper-slug>/ has a README whose `root:` names a file
+    that exists and whose `status:` is draft, release, submitted or superseded; no versioned
+    or dated copy (paper-v3.tex) sits beside a paper; no LaTeX document lies outside
+    writeups/ (a WARN naming them; INFO when the project has no papers yet).
 A check that cannot be decided yet (no subagents so far, a harness that does not report
 its model) says so and does not fail.
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,7 +61,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ALIVE = "harness-hooks-seen"
-FRESH_S = 180
+FRESH_S = 180        # a stamp this young: a hook ran for this very command
+RECENT_S = 3600      # a stamp this young, or from this session: the hooks are running
+SESSION_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
+PENDING = "doctor-hooks-unconfirmed"   # when a run found no stamp (the second such run fails)
 
 Result = tuple[str, str, str]  # (PASS | WARN | FAIL | INFO, check, detail)
 
@@ -59,24 +85,58 @@ def check_folder(root: Path, cwd: Path) -> Result:
             f"hooks and settings from the folder it starts in: start it again there (cd {root})")
 
 
-def check_hooks(root: Path, now: float) -> tuple[Result, dict]:
-    f = root / "logs" / "state" / ALIVE
+def current_session(env=None) -> str:
+    """The harness's id for this session, where it exports one to commands ('' when not)."""
+    env = os.environ if env is None else env
+    return next((str(env[k]) for k in SESSION_ENV if env.get(k)), "")
+
+
+def check_hooks(root: Path, now: float, session: str = "", harness: str = "") -> tuple[Result, dict]:
+    name = "hooks are running"
+    state = root / "logs" / "state"
     try:
-        rec = json.loads(f.read_text())
+        rec = json.loads((state / ALIVE).read_text())
+        age = now - float(rec.get("epoch") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        rec, age = {}, None
+    mine = bool(session) and session in (rec.get("session"), rec.get("main_session"))
+    if rec and age is not None and (age <= RECENT_S or mine):
+        try:
+            (state / PENDING).unlink()
+        except OSError:
+            pass
+        how = ("a hook ran for this command" if age <= FRESH_S else
+               "a hook ran in this session" if mine else f"the last hook ran {int(age // 60)} min ago")
+        return (("PASS", name, f"{rec.get('harness', '?')} hooks are live ({how})"), rec)
+    # No hook seen in this session or the last hour. The first run only warns: the session may
+    # not have started its hooks yet. A second run within the hour, still none, fails.
+    try:
+        first = float((state / PENDING).read_text().strip())
     except (OSError, ValueError):
-        return (("FAIL", "hooks ran for this command",
-                 "no hook of this project has ever run in this copy: the session was started "
-                 "outside this folder, or (Codex) its hooks are not trusted: type /hooks and "
-                 "trust them. If you ran bin/doctor yourself in a terminal, this check does not "
-                 "apply: ask the agent to run it"), {})
-    age = now - float(rec.get("epoch") or 0)
-    if age > FRESH_S:
-        return (("FAIL", "hooks ran for this command",
-                 f"the last hook ran {int(age // 60)} min ago, none for this command: this "
-                 "session is not running the project's hooks (started elsewhere, or untrusted "
-                 "hooks; on Codex type /hooks). If you ran bin/doctor yourself in a terminal, "
-                 "this check does not apply"), rec)
-    return (("PASS", "hooks ran for this command", f"{rec.get('harness', '?')} hooks are live"), rec)
+        first = None
+    again = first is not None and 0 <= now - first <= RECENT_S
+    if not again:
+        try:
+            state.mkdir(parents=True, exist_ok=True)
+            (state / PENDING).write_text(f"{now}\n")
+        except OSError:
+            pass
+    codex = harness != "claude"   # the Codex-only advice is also shown when the harness is unknown
+    earlier = "" if age is None else f" (the last one ran {int(age // 3600)} h ago, in an earlier session)"
+    if not again:
+        return (("WARN", name,
+                 f"Can't tell yet whether the project's hooks (its automatic checks) are running: "
+                 f"none has fired in this session{earlier}. If you ran bin/doctor yourself in a "
+                 "terminal, ignore this line and ask the agent to run it for you. If an agent "
+                 "ran it, run it again after its next reply; if this line is still here then, the "
+                 "agent was started outside this project's folder"
+                 + (" or (Codex) its hooks are not trusted: type /hooks and trust them" if codex else "")), rec)
+    return (("FAIL", name,
+             f"The project's hooks (its automatic checks) are not running: none has fired in this "
+             f"session{earlier}, on a second run. If you ran bin/doctor yourself in a terminal, "
+             "ignore this line and ask the agent to run it for you. Otherwise start the agent "
+             "again from this project's folder"
+             + ("; on Codex also type /hooks and trust the hooks" if codex else "")), rec)
 
 
 def check_codex_trust(root: Path, codex_home: Path) -> Result:
@@ -96,7 +156,8 @@ def check_codex_trust(root: Path, codex_home: Path) -> Result:
             return ("PASS", "Codex trusts this folder", "")
     return ("FAIL", "Codex trusts this folder",
             f"{root} is not trusted in {cfg}, so Codex skips the project's .codex/ settings and "
-            "hooks. Start codex in this folder and accept the trust prompt")
+            "hooks. Start codex in this folder and accept the trust prompt. If no prompt appears, add "
+            f'[projects."{root}"] with trust_level = "trusted" to {cfg}')
 
 
 def check_model(root: Path, rec: dict) -> Result:
@@ -140,49 +201,267 @@ def check_agents(root: Path) -> Result:
             "reviewers and workers run as generic agents on whatever model the coordinator picks")
 
 
-def scratch_at_risk(root: Path, now: float, stale_days: int = 7) -> list[str]:
-    """Files in git-ignored scratch/ folders that look worth keeping: a manuscript (.tex,
-    .bib) or anything untouched for a week. git ignores scratch/, so they are in no commit
-    (a trial run kept every paper draft there)."""
+# SCRATCH-RULE: the same text sits in bin/doctor and .githooks/pre-commit (a test compares them).
+# A file in a git-ignored scratch/ folder looks worth keeping when it is a manuscript source
+# (.tex, .bib) or a Markdown file that states or proves a result. A brief or task note never
+# counts: briefs live in scratch/ by design, so counting them only grows the warning.
+_BRIEF_NAME = re.compile(r"(?:^|[-_.])(?:brief|task)(?:[-_.]|$)", re.I)
+_PROOF_LIKE = re.compile(
+    r"^\s*#{1,6}\s+(?:\*{1,2}|_{1,2})?(?:Proof|Theorem|Lemma|Proposition|Corollary)\b"
+    r"|^\s*(?:\*{1,2}|_{1,2})?(?:Proof|Theorem|Lemma|Proposition|Corollary)\b"
+    r"(?:\s+[\w.\-]+|\s+of\s+(?:the\s+)?[\w.\-]+(?:\s+[\w.\-]+){0,3})?"
+    r"(?:\s*\([^)\n]{0,60}\))?(?:\*{1,2}|_{1,2})?\s*[.:]"
+    r"|\\begin\{(?:proof|theorem|lemma|proposition|corollary)\}|^\s*[∎□]\s*$", re.M)
+
+
+def scratch_worth_keeping(root: Path, rel: str) -> bool:
+    p = Path(rel)
+    if "briefs" in p.parts[:-1] or (p.suffix == ".md" and _BRIEF_NAME.search(p.stem)):
+        return False
+    if p.suffix in (".tex", ".bib"):
+        return True
+    if p.suffix != ".md":
+        return False
+    try:
+        with open(root / rel, encoding="utf-8", errors="replace") as fh:
+            return bool(_PROOF_LIKE.search(fh.read(200_000)))
+    except OSError:
+        return False
+
+
+def scratch_at_risk(root: Path) -> list[str]:
+    """Files in git-ignored scratch/ folders that look worth keeping (see SCRATCH-RULE).
+    git ignores scratch/, so they are in no commit (a trial kept every paper draft there)."""
     try:
         r = subprocess.run(["git", "-C", str(root), "ls-files", "--others", "--ignored",
                             "--exclude-standard", "-z"], capture_output=True, text=True,
                            timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return []
-    out = []
-    for rel in sorted(p for p in r.stdout.split("\0") if p and "scratch" in Path(p).parts):
-        f = root / rel
-        try:
-            old = now - f.stat().st_mtime > stale_days * 86400
-        except OSError:
-            continue
-        if f.suffix in (".tex", ".bib") or old:
-            out.append(rel)
-    return out
+    return [rel for rel in sorted(p for p in r.stdout.split("\0") if p and "scratch" in Path(p).parts)
+            if scratch_worth_keeping(root, rel)]
 
 
-def check_scratch(root: Path, now: float) -> Result:
-    risky = scratch_at_risk(root, now)
+def check_scratch(root: Path) -> Result:
+    risky = scratch_at_risk(root)
     if not risky:
         return ("PASS", "nothing worth keeping only in scratch/", "")
     shown = ", ".join(risky[:5]) + (f" and {len(risky) - 5} more" if len(risky) > 5 else "")
     return ("WARN", "nothing worth keeping only in scratch/",
             f"{len(risky)} file(s) in git-ignored scratch/ folders look worth keeping and are in "
-            f"no commit: {shown}. Move a manuscript to writeups/ or its work folder, a check "
-            "to the work folder's checks/; delete what is truly throwaway")
+            f"no commit: {shown}. Move a paper to writeups/<paper-slug>/, other work to its work "
+            "folder, a check to the work folder's checks/; delete what is truly throwaway")
 
 
-def run_checks(root: Path, cwd: Path, now: float, codex_home: Path) -> list[Result]:
+TEX_TOOLS = ("pdflatex", "latexmk", "lualatex", "xelatex")
+BRANCH_DAYS = 7
+WORK_FOLDER_MAX = 150
+
+
+def _has_tex_files(root: Path) -> bool:
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
+        if any(f.endswith(".tex") for f in files):
+            return True
+    return False
+
+
+def _is_wsl() -> bool:
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        return "microsoft" in Path("/proc/version").read_text().lower()
+    except OSError:
+        return False
+
+
+def check_tex(root: Path, path: str | None = None, wsl: bool | None = None,
+              mnt: Path = Path("/mnt/c")) -> Result:
+    name = "TeX is installed where the agent runs"
+    here = [t for t in TEX_TOOLS
+            if (w := shutil.which(t, path=path)) and not w.startswith("/mnt/")]
+    if here:
+        return ("PASS", name, here[0])
+    if not _has_tex_files(root):
+        return ("INFO", name, "the project has no .tex files")
+    windows = [f"{t}.exe" for t in TEX_TOOLS if shutil.which(f"{t}.exe", path=path)]
+    if not windows and mnt.is_dir():
+        for pat in ("Program Files/MiKTeX*/miktex/bin/x64", "texlive/*/bin/windows",
+                    "texlive/*/bin/win64", "Users/*/AppData/Local/Programs/MiKTeX/miktex/bin/x64"):
+            windows += [str(m) for m in sorted(mnt.glob(pat + "/pdflatex.exe"))]
+    wsl = _is_wsl() if wsl is None else wsl
+    if windows or wsl:
+        seen = (f"only a Windows TeX is reachable ({windows[0]})" if windows
+                else "no TeX is installed in this Linux")
+        return ("WARN", name,
+                f"{seen}. WSL is Windows' Linux layer, and a Windows TeX reached from it (through "
+                "/mnt/c) makes manuscript builds fail or run very slowly. Install TeX inside "
+                "Linux (for Debian or Ubuntu: sudo apt install latexmk "
+                "texlive-latex-recommended texlive-latex-extra texlive-science), then build from "
+                "there")
+    return ("INFO", name, "no TeX on PATH (pdflatex, latexmk, lualatex, xelatex): install one "
+            "before building a manuscript")
+
+
+def _git_out(root: Path, *args: str) -> tuple[int, str]:
+    try:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                           errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return r.returncode, r.stdout
+
+
+def check_branch(root: Path, now: float) -> Result:
+    name = "no work left only on a side branch"
+    rc, cur = _git_out(root, "symbolic-ref", "--short", "-q", "HEAD")
+    cur = cur.strip()
+    if rc != 0 or not cur:
+        return ("INFO", name, "not on a branch (no git repository, or a detached HEAD)")
+    names = ["main", "master"]
+    rc, head = _git_out(root, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
+    if rc == 0 and head.strip():
+        names.insert(0, head.strip().removeprefix("origin/"))
+    rc, cfg = _git_out(root, "config", "--get", "init.defaultBranch")
+    if rc == 0 and cfg.strip():
+        names.append(cfg.strip())
+    if cur in names:
+        return ("PASS", name, f"on the default branch ({cur})")
+    base = next((r for n in names for r in (n, f"origin/{n}")
+                 if _git_out(root, "rev-parse", "--verify", "-q", r + "^" + "{commit}")[0] == 0), "")
+    if not base:
+        return ("INFO", name, f"on {cur}; no default branch (main or master) to compare it with")
+    rc, out = _git_out(root, "log", "--format=%ct", f"{base}..HEAD")
+    stamps = sorted(int(x) for x in out.split() if x.isdigit())
+    if rc != 0 or not stamps:
+        return ("PASS", name, f"{cur} holds nothing that {base} lacks")
+    days = int((now - stamps[0]) // 86400)
+    if days <= BRANCH_DAYS:
+        return ("PASS", name, f"{cur}: {len(stamps)} commit(s) not in {base}, the oldest {days} day(s) old")
+    return ("WARN", name,
+            f"The work from {len(stamps)} saved change(s) (the oldest {days} days old) is only on "
+            f"the side branch '{cur}', not on the main line of the project's history ('{base}'). "
+            f"Anyone who starts from '{base}' does not see it, and it is lost if the branch is "
+            f"deleted. Ask an agent to bring it onto {base}, or to note in the work folder's "
+            "README why it stays separate")
+
+
+def work_root(root: Path) -> str:
+    w = _toml(root / "project.toml").get("work")
+    return str(w.get("dir") if isinstance(w, dict) and w.get("dir") else "work").strip("/")
+
+
+def check_work_size(root: Path) -> Result:
+    name = f"no work folder over {WORK_FOLDER_MAX} files"
+    wr = work_root(root)
+    rc, out = _git_out(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", wr)
+    files = [f for f in out.split("\0") if f] if rc == 0 else [
+        str(p.relative_to(root)) for p in (root / wr).rglob("*") if p.is_file()]
+    counts: dict[str, int] = {}
+    for f in files:
+        parts = Path(f).relative_to(wr).parts if f.startswith(wr + "/") else ()
+        if len(parts) > 1:
+            counts[parts[0]] = counts.get(parts[0], 0) + 1
+    big = sorted((d, n) for d, n in counts.items() if n > WORK_FOLDER_MAX)
+    if not big:
+        return ("PASS", name, "")
+    named = ", ".join(f"{wr}/{d} ({n} files)" for d, n in big)
+    # INFO, not WARN: an upgraded project's folders are often this size already, and a WARN
+    # sends an agent to reorganise work in progress (owner's projects: 195 to 773 files).
+    return ("INFO", name,
+            f"{named}. A folder this size is hard to resume and to review. When a line of work in "
+            "it ends, split it into lines of work of their own, close what is done, delete what is "
+            "throwaway and move generated output out of it; do not reorganise work in progress for "
+            "this (see docs/discipline/work-folders.md)")
+
+
+WRITEUP_STATUSES = ("draft", "release", "submitted", "superseded")
+# the same pattern as hooks/file-home-nudge.py: paper-v3.tex, intro_old.tex, baseline-2026-11-10.tex
+COPY_RE = re.compile(r"(?:^|[-_. ])(?:v\d+|rev\d+|old|copy|backup|bak|baseline|orig|\d{4}-?\d{2}-?\d{2})"
+                     r"(?=$|[-_. ])", re.I)
+DOCCLASS_RE = re.compile(r"^\s*\\documentclass(?:\[[^\]]*\])?\{(?!standalone\})", re.M)
+
+
+def _front(text: str, key: str) -> str:
+    if not text.startswith("---"):
+        return ""
+    end = text.find("\n---", 3)
+    m = re.search(rf"^{key}:[ \t]*([^#\n]*)", text[: end if end > 0 else len(text)], re.M)
+    return m.group(1).strip() if m else ""
+
+
+def check_writeups(root: Path) -> Result:
+    name = "papers have a home in writeups/"
+    rc, out = _git_out(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    files = sorted(f for f in out.split("\0") if f) if rc == 0 else []
+    found: list[str] = []
+    loose, copies = [], []
+    for f in files:
+        parts = Path(f).parts
+        if parts[0] == "writeups":
+            if len(parts) >= 3 and parts[1] != "TEMPLATE" and parts[2] not in ("cut", "build") \
+                    and Path(f).suffix in (".tex", ".md", ".pdf") and COPY_RE.search(Path(f).stem):
+                copies.append(f)
+            continue
+        if f.endswith(".tex") and not any(x in ("TEMPLATE", "scratch") for x in parts):
+            try:
+                with open(root / f, encoding="utf-8", errors="replace") as fh:
+                    if DOCCLASS_RE.search(fh.read(20_000)):
+                        loose.append(f)
+            except OSError:
+                pass
+    papers = sorted(d for d in (root / "writeups").iterdir()
+                    if d.is_dir() and not d.name.startswith(("_", ".")) and d.name != "TEMPLATE") \
+        if (root / "writeups").is_dir() else []
+    for d in papers:
+        rel = f"writeups/{d.name}"
+        try:
+            text = (d / "README.md").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            found.append(f"{rel} has no README.md (copy writeups/TEMPLATE/README.md)")
+            continue
+        st, rootf = _front(text, "status"), _front(text, "root")
+        if st not in WRITEUP_STATUSES:
+            found.append(f"{rel}/README.md: status is '{st or 'missing'}', not one of "
+                         f"{', '.join(WRITEUP_STATUSES)}")
+        if not rootf or not (d / rootf).is_file():
+            found.append(f"{rel}/README.md: its root: line ('{rootf or 'missing'}') does not name "
+                         "the file to compile")
+    if copies:
+        shown = ", ".join(copies[:5]) + (f" and {len(copies) - 5} more" if len(copies) > 5 else "")
+        found.append(f"versioned or dated copies beside a paper ({shown}): git already keeps every "
+                     "earlier version; delete the copies once the paper's own file is committed")
+    note = ""
+    if loose:
+        # INFO, not WARN: a project made before writeups/ existed keeps its papers in work/
+        shown = ", ".join(loose[:5]) + (f" and {len(loose) - 5} more" if len(loose) > 5 else "")
+        note = (f"LaTeX documents outside writeups/ ({shown}): when one of them becomes a paper, "
+                "give it its own folder, writeups/<paper-slug>/, so readers find the current one; "
+                "a draft in a work folder can stay where it is")
+    if found:
+        return ("WARN", name, "; ".join(found + ([note] if note else [])) + ". Ask an agent to fix "
+                "these (docs/discipline/writeups.md)")
+    if note:
+        return ("INFO", name, note)
+    if not papers:
+        return ("INFO", name, "no papers yet")
+    return ("PASS", name, f"{len(papers)} paper(s)")
+
+
+def run_checks(root: Path, cwd: Path, now: float, codex_home: Path, session: str = "") -> list[Result]:
     harness = str(_toml(root / "project.toml").get("project", {}).get("harness", ""))
     out = [check_folder(root, cwd)]
-    hooks, rec = check_hooks(root, now)
+    hooks, rec = check_hooks(root, now, session, harness)
     out.append(hooks)
     if harness == "codex":
         out.append(check_codex_trust(root, codex_home))
         out.append(check_model(root, rec))
     out.append(check_agents(root))
-    out.append(check_scratch(root, now))
+    out.append(check_scratch(root))
+    out.append(check_tex(root))
+    out.append(check_branch(root, now))
+    out.append(check_work_size(root))
+    out.append(check_writeups(root))
     return out
 
 
@@ -192,9 +471,166 @@ def report(results: list[Result]) -> int:
         print(f"{status:4}  {name:<{width}}" + (f"  {detail}" if detail else ""))
     fails = sum(1 for s, _, _ in results if s == "FAIL")
     print(f"\n{len(results)} checks, {fails} failed" + (
-        "\nSomething this project relies on is not loaded. Tell the owner what failed and how "
-        "to fix it before doing research work." if fails else ""))
+        "\nSomething this project relies on is not loaded: fix the FAIL lines above (an agent "
+        "running this should tell the owner what failed and how to fix it before doing research "
+        "work)." if fails else ""))
     return 1 if fails else 0
+
+
+def selftest_tex(tmp: Path) -> list[str]:
+    bad: list[str] = []
+    proj, fake, mnt = tmp / "tex-proj", tmp / "tex-bin", tmp / "tex-mnt"
+    proj.mkdir()
+    fake.mkdir()
+    (proj / "paper.tex").write_text("x")
+    for exe in ("pdflatex", "pdflatex.exe"):
+        (fake / exe).write_text("#!/bin/sh\n")
+        (fake / exe).chmod(0o755)
+    empty = tmp / "tex-empty"
+    empty.mkdir()
+    st = lambda **kw: check_tex(proj, **kw)[0]  # noqa: E731
+    if st(path=str(fake), wsl=True) != "PASS":
+        bad.append("TeX on PATH must pass")
+    (fake / "pdflatex").unlink()
+    if st(path=str(fake), wsl=True) != "WARN" or "Windows" not in check_tex(proj, path=str(fake), wsl=True)[2]:
+        bad.append("only pdflatex.exe on PATH must warn, naming Windows TeX")
+    (fake / "pdflatex.exe").unlink()
+    if st(path=str(empty), wsl=True, mnt=mnt) != "WARN":
+        bad.append("WSL with no TeX at all must warn")
+    pdir = mnt / "Program Files" / "MiKTeX" / "miktex" / "bin" / "x64"
+    pdir.mkdir(parents=True)
+    (pdir / "pdflatex.exe").write_text("")
+    r = check_tex(proj, path=str(empty), wsl=False, mnt=mnt)
+    if r[0] != "WARN" or "Install TeX inside Linux" not in r[2]:
+        bad.append(f"a TeX under /mnt/c must warn with the install advice: {r}")
+    if st(path=str(empty), wsl=False, mnt=tmp / "none") != "INFO":
+        bad.append("no TeX anywhere and not WSL is INFO, not a warning")
+    (proj / "paper.tex").unlink()
+    if check_tex(proj, path=str(empty), wsl=True, mnt=mnt)[0] != "INFO":
+        bad.append("a project with no .tex files must be INFO")
+    return bad
+
+
+def selftest_branch(tmp: Path, now: float) -> list[str]:
+    bad: list[str] = []
+    if not shutil.which("git"):
+        return bad
+    proj = tmp / "branch-proj"
+    proj.mkdir()
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    base_env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def git(*a, when=None):
+        env = dict(base_env)
+        if when is not None:
+            env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{int(when)} +0000"
+        subprocess.run(["git", "-C", str(proj), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, env=env)
+
+    git("init", "-q", "-b", "main")
+    (proj / "a").write_text("1")
+    git("add", "a")
+    git("commit", "-qm", "one", when=now - 40 * 86400)
+    if check_branch(proj, now)[0] != "PASS":
+        bad.append("the default branch is fine")
+    git("checkout", "-qb", "side")
+    if check_branch(proj, now)[0] != "PASS":
+        bad.append("a side branch with nothing unmerged is fine")
+    (proj / "b").write_text("2")
+    git("add", "b")
+    git("commit", "-qm", "two", when=now - 2 * 86400)
+    if check_branch(proj, now)[0] != "PASS":
+        bad.append("a side branch with only recent unmerged work is fine")
+    (proj / "c").write_text("3")
+    git("add", "c")
+    git("commit", "-qm", "three", when=now - 20 * 86400)
+    r = check_branch(proj, now)
+    if r[0] != "WARN" or "side" not in r[2] or "2 saved change" not in r[2] or "bring it onto" not in r[2]:
+        bad.append(f"a side branch with unmerged commits older than a week must warn: {r}")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "side")
+    git("checkout", "-q", "side")
+    if check_branch(proj, now)[0] != "PASS":
+        bad.append("a merged side branch is fine")
+    return bad
+
+
+def selftest_work_size(tmp: Path) -> list[str]:
+    bad: list[str] = []
+    if not shutil.which("git"):
+        return bad
+    proj = tmp / "work-proj"
+    (proj / "work" / "big").mkdir(parents=True)
+    (proj / "work" / "small").mkdir()
+    subprocess.run(["git", "-C", str(proj), "init", "-q"], check=True, capture_output=True)
+    (proj / ".gitignore").write_text("scratch/\n")
+    (proj / "project.toml").write_text('[project]\nharness = "claude"\n')
+    for i in range(WORK_FOLDER_MAX):
+        (proj / "work" / "big" / f"f{i}.md").write_text("x")
+    (proj / "work" / "small" / "a.md").write_text("x")
+    if check_work_size(proj)[0] != "PASS":
+        bad.append("exactly 150 files in a work folder is fine")
+    (proj / "work" / "big" / "one-more.md").write_text("x")
+    r = check_work_size(proj)
+    if r[0] != "INFO" or "work/big (151 files)" not in r[2] or "work/small" in r[2]:
+        bad.append(f"a work folder over 150 files must be named (INFO), and only it: {r}")
+    (proj / "work" / "big" / "scratch").mkdir()
+    for i in range(300):
+        (proj / "work" / "big" / "scratch" / f"s{i}.md").write_text("x")
+    if "151 files" not in check_work_size(proj)[2]:
+        bad.append("git-ignored files must not count")
+    (proj / "work" / "other" / "deep" / "er").mkdir(parents=True)
+    for i in range(151):
+        (proj / "work" / "other" / "deep" / "er" / f"d{i}.md").write_text("x")
+    if "work/other (151 files)" not in check_work_size(proj)[2]:
+        bad.append("nested files count toward their top work folder")
+    (proj / "project.toml").write_text('[work]\ndir = "lines"\n')
+    if check_work_size(proj)[0] != "PASS":
+        bad.append("the work root comes from project.toml [work] dir")
+    return bad
+
+
+def selftest_writeups(tmp: Path) -> list[str]:
+    bad: list[str] = []
+    if not shutil.which("git"):
+        return bad
+    proj = tmp / "writeups-proj"
+    (proj / "writeups" / "TEMPLATE").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(proj), "init", "-q"], check=True, capture_output=True)
+    (proj / ".gitignore").write_text("writeups/*/build/\n")
+    (proj / "writeups" / "TEMPLATE" / "README.md").write_text("---\nstatus: draft\nroot: paper.tex\n---\n")
+    if check_writeups(proj)[0] != "INFO":
+        bad.append("no papers yet is INFO")
+    p = proj / "writeups" / "flows"
+    (p / "cut").mkdir(parents=True)
+    (p / "build").mkdir()
+    (p / "README.md").write_text("---\nstatus: draft     # draft | release\nroot: paper.tex\n---\n# F\n")
+    (p / "paper.tex").write_text("\\documentclass{article}\n")
+    (p / "cut" / "lemma-v2.tex").write_text("x")
+    (p / "build" / "flows-v1.pdf").write_text("x")
+    (proj / "figure.tex").write_text("\\documentclass{standalone}\n")
+    r = check_writeups(proj)
+    if r[0] != "PASS":
+        bad.append(f"a paper with its README, cut/ and build/ passes: {r}")
+    (proj / "work" / "old").mkdir(parents=True)
+    (proj / "work" / "old" / "note.tex").write_text("\\documentclass{amsart}\n")
+    r = check_writeups(proj)
+    if r[0] != "INFO" or "work/old/note.tex" not in r[2]:
+        bad.append(f"LaTeX outside writeups/ alone is INFO, naming it: {r}")
+    (proj / "work" / "old" / "note.tex").unlink()
+    (p / "paper-v3.tex").write_text("x")
+    (p / "README.md").write_text("---\nstatus: finished\nroot: main.tex\n---\n")
+    (proj / "work" / "a").mkdir(parents=True)
+    (proj / "work" / "a" / "draft.tex").write_text("% a draft\n\\documentclass[11pt]{amsart}\n")
+    (proj / "writeups" / "loose").mkdir()
+    r = check_writeups(proj)
+    for want in ("paper-v3.tex", "status is 'finished'", "('main.tex')", "work/a/draft.tex",
+                 "writeups/loose has no README.md"):
+        if r[0] != "WARN" or want not in r[2]:
+            bad.append(f"writeups check must warn about {want}: {r}")
+    if "figure.tex" in r[2] or "lemma-v2" in r[2] or "flows-v1" in r[2]:
+        bad.append(f"standalone figures, cut/ and build/ never count: {r}")
+    return bad
 
 
 def selftest() -> int:
@@ -210,13 +646,21 @@ def selftest() -> int:
         (root / ".codex" / "agents" / "claim-auditor.toml").write_text('name = "claim-auditor"\n')
         now = time.time()
 
-        def statuses(cwd=root, at=now):
-            return {n: s for s, n, _ in run_checks(root, cwd, at, home)}
+        H = "hooks are running"
 
-        s = statuses(cwd=Path(t))  # wrong folder, no hooks ever, no trust record
-        if s["session started in this folder"] != "FAIL" or s["hooks ran for this command"] != "FAIL" \
+        def statuses(cwd=root, at=now, session=""):
+            return {n: s for s, n, _ in run_checks(root, cwd, at, home, session)}
+
+        pending = root / "logs" / "state" / PENDING
+        s = statuses(cwd=Path(t))  # wrong folder, no hooks yet, no trust record
+        if s["session started in this folder"] != "FAIL" or s[H] != "WARN" \
                 or s["Codex trusts this folder"] != "WARN":
-            bad.append(f"bare project: {s}")
+            bad.append(f"bare project, first run (a warning, not yet a failure): {s}")
+        if statuses(at=now + 60)[H] != "FAIL":
+            bad.append("no hook seen on a second run within the hour must fail")
+        if statuses(at=now + 2 * RECENT_S)[H] != "WARN":
+            bad.append("a second run long after the first starts over with a warning")
+        pending.unlink()
         (root / "logs" / "state" / ALIVE).write_text(json.dumps(
             {"harness": "codex", "epoch": now - 5, "main_model": "big"}))
         (home / "config.toml").write_text(f'[projects."{Path(t).resolve()}"]\ntrust_level = "trusted"\n')
@@ -224,8 +668,27 @@ def selftest() -> int:
         if any(v == "FAIL" for v in s.values()) \
                 or s["subagents run as this project's agents"] != "INFO":
             bad.append(f"healthy project: {s}")
-        if statuses(at=now + 3600)["hooks ran for this command"] != "FAIL":
-            bad.append("a stale hook stamp must fail")
+        # A hook ran 8 minutes ago (only a Stop hook stamps in a project with no shell hook):
+        # the hooks are running, not "never run" and not "none for this command"
+        if statuses(at=now + 480)[H] != "PASS":
+            bad.append("a hook stamp from 8 minutes ago must pass")
+        if statuses(at=now + RECENT_S + 60)[H] != "WARN":
+            bad.append("a stamp older than the recent window, from no known session, warns first")
+        if statuses(at=now + RECENT_S + 90)[H] != "FAIL":
+            bad.append("a stale stamp on a second run must fail")
+        pending.unlink(missing_ok=True)
+        (root / "logs" / "state" / ALIVE).write_text(json.dumps(
+            {"harness": "codex", "epoch": now - 5, "main_model": "big", "session": "sub-9",
+             "main_session": "main-1"}))
+        if statuses(at=now + 5 * RECENT_S, session="main-1")[H] != "PASS":
+            bad.append("a hook that ran in this very session must pass however long ago")
+        if statuses(at=now + 5 * RECENT_S, session="other")[H] == "PASS":
+            bad.append("another session's old stamp must not pass")
+        pending.unlink(missing_ok=True)
+        if current_session({"CODEX_THREAD_ID": "t-1"}) != "t-1" or current_session({}) != "":
+            bad.append("the session id comes from the harness's environment")
+        (root / "logs" / "state" / ALIVE).write_text(json.dumps(
+            {"harness": "codex", "epoch": now - 5, "main_model": "big"}))
         (root / "logs" / "state" / ALIVE).write_text(json.dumps(
             {"harness": "codex", "epoch": now, "main_model": "small"}))
         if statuses()["main thread on the configured model"] != "FAIL":
@@ -250,14 +713,42 @@ def selftest() -> int:
         (root / "work" / "a" / "scratch" / "brief.md").write_text("x")
         if statuses()["nothing worth keeping only in scratch/"] != "PASS":
             bad.append("a fresh throwaway file in scratch/ is fine")
-        (root / "work" / "a" / "scratch" / "paper.tex").write_text("x")
-        old = root / "work" / "a" / "scratch" / "old.py"
+        sc = root / "work" / "a" / "scratch"
+        (sc / "paper.tex").write_text("x")
+        old = sc / "old.py"
         old.write_text("x")
         os.utime(old, (now - 30 * 86400, now - 30 * 86400))
+        (sc / "lemma-notes.md").write_text("# Notes\n\nLemma 1. Every x has a y.\n\nProof. Take z. \u220e\n")
+        (sc / "plain-notes.md").write_text("Nothing to see: the proof is left open here.\n")
         s = {n: (st, d) for st, n, d in run_checks(root, root, now, home)}
         st, d = s["nothing worth keeping only in scratch/"]
-        if st != "WARN" or "paper.tex" not in d or "old.py" not in d or "brief.md" in d:
-            bad.append(f"a manuscript and an old file in scratch/ must warn: {st} {d}")
+        if st != "WARN" or "paper.tex" not in d or "lemma-notes.md" not in d or "2 file(s)" not in d \
+                or any(x in d for x in ("old.py", "brief.md", "plain-notes.md")):
+            bad.append(f"a manuscript and a proof note in scratch/ must warn, nothing else: {st} {d}")
+        # briefs never count, however many: 40 briefs and one stray .tex give a count of 1
+        for f in sc.glob("*"):
+            f.unlink()
+        (sc / "briefs").mkdir()
+        for i in range(40):
+            (sc / "briefs" / f"b{i}.md").write_text("Lemma 1. Prove it.\n\nProof. Do the work.\n")
+            (sc / f"worker-{i}-brief.md").write_text("Theorem 2. Prove it.\n")
+            (sc / f"w{i}-task.md").write_text("Proof. Do it.\n")
+        (sc / "stray.tex").write_text("\\documentclass{article}\n")
+        got = scratch_at_risk(root)
+        if got != ["work/a/scratch/stray.tex"]:
+            bad.append(f"40 briefs and one stray .tex in scratch/: expected only the .tex, got {len(got)}")
+        for pat, want in (("Proof.", 1), ("**Proof of Lemma 3.**", 1), ("## Proof", 1),
+                          ("Theorem 4. Let n be even.", 1), ("\\begin{lemma}", 1),
+                          ("Proof that X is open remains.", 0), ("Proofreading is next.", 0),
+                          ("a theorem is stated elsewhere", 0)):
+            (sc / "x.md").write_text(f"intro\n\n{pat}\n")
+            if len(scratch_at_risk(root)) - 1 != want:
+                bad.append(f"proof-like rule on {pat!r}: expected {want}")
+        # the other new checks, on their own fixtures
+        bad += selftest_tex(Path(t))
+        bad += selftest_branch(Path(t), now)
+        bad += selftest_work_size(Path(t))
+        bad += selftest_writeups(Path(t))
         (root / "project.toml").write_text('[project]\nharness = "claude"\n')
         if "Codex trusts this folder" in statuses():
             bad.append("the Codex checks must not run on Claude Code")
@@ -274,7 +765,7 @@ def main(argv: list[str]) -> int:
     if "--selftest" in argv:
         return selftest()
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    return report(run_checks(ROOT, Path.cwd(), time.time(), codex_home))
+    return report(run_checks(ROOT, Path.cwd(), time.time(), codex_home, current_session()))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,11 @@ each file's current content, in `.gates/dispatches.jsonl`:
 
     {"id": ..., "ts": ..., "gate": "claim-auditor", "path": "wiki/x.md", "blob": "<git blob sha1>", "via": "agent_type"}
 
+For a reviewer keyed to the statements and proofs ([gates.proof] keyed: the proof-referee) the
+row also carries "pkey", the hash of the file's stated results and proof blocks, computed by
+the commit gate's own code (.githooks/pre-commit), so an edit to the header or prose after the
+dispatch still matches.
+
 `bin/gate-stamp` refuses to record a verdict for a (gate, file, content) that was never
 dispatched, and the pre-commit check (.githooks/pre-commit) wants both. The point: a
 verdict is recorded against evidence that the reviewer was actually sent the text being
@@ -27,17 +32,19 @@ out of order; readers de-duplicate by `id` and never rely on order.
 Explained in docs/discipline/commit-gate.md. Bypass: none needed (it only records).
 """
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import re
 import subprocess
 import sys
 import time
-import tomllib
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _payload  # noqa: E402
+import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "gate-dispatch-log"
 DEFAULT_REVIEWERS = ["claim-auditor", "proof-referee", "red-team", "cold-reader", "expositor",
@@ -67,6 +74,17 @@ def blob_of(root: Path, rel: str) -> str:
         pass
     data = (root / rel).read_bytes()
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def statement_key(root: Path, gate: str, rel: str):
+    """The commit gate's statement key for a keyed reviewer, or None (whole-file rows)."""
+    try:
+        loader = importlib.machinery.SourceFileLoader("_commit_gate", str(root / ".githooks" / "pre-commit"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        return mod.dispatch_key(root, gate, rel)
+    except Exception:  # noqa: BLE001 - no key: the row matches its blob only
+        return None
 
 
 def named_files(prompt: str, root: Path) -> list[str]:
@@ -112,8 +130,12 @@ def main(ev):
         return
     rows = []
     for rel in files:
-        rows.append({"id": uuid.uuid4().hex[:16], "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                     "gate": gate, "path": rel, "blob": blob_of(root, rel), "via": via})
+        row = {"id": uuid.uuid4().hex[:16], "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               "gate": gate, "path": rel, "blob": blob_of(root, rel), "via": via}
+        key = statement_key(root, gate, rel)
+        if key:
+            row["pkey"] = key
+        rows.append(row)
     if not rows:
         return
     d = root / ".gates"

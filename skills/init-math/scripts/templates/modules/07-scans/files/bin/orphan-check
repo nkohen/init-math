@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """orphan-check: find artifacts on disk that no index points to.
 
-The other direction from link-check: a question, conjecture, known result, experiment or
-work folder whose directory index (_index.md) never mentions it is invisible to the next agent. For
+The other direction from link-check: a question, conjecture, known result, experiment,
+work folder or paper (writeups/<paper-slug>/) whose directory index (_index.md) never mentions it is invisible to the next agent. For
 each store that exists, every artifact must be named in the store's _index.md (by its file
 stem / directory name, or by its id such as C004). Files and directories starting with "_"
 or ".", TEMPLATE* and README* are skipped. Intentional orphans go in .orphanignore at the
@@ -15,6 +15,12 @@ selftest: yes
 usage: bin/orphan-check [store ...] [--porcelain]   |   --list   |   --selftest
 """
 from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
 
 import argparse
 import re
@@ -30,6 +36,7 @@ STORES = {  # name -> (directory, artifact kind)
     "known-results": ("wiki/known-results", "file"),
     "experiments": ("experiments", "dir"),
     "work": ("work", "dir"),
+    "writeups": ("writeups", "dir"),
 }
 ID_RE = re.compile(r"^([CQ]\d{3})-")
 
@@ -107,8 +114,12 @@ def selftest() -> int:
         (e / "TEMPLATE").mkdir()
         (e / "_index.md").write_text("- sweep-small: done\n")
         (root / ".orphanignore").write_text("# intentional\nexperiments:sweep-big\n")
+        w = root / "writeups"
+        for n in ("flows", "waves", "TEMPLATE"):
+            (w / n).mkdir(parents=True)
+        (w / "_index.md").write_text("| [flows](flows/README.md) | draft |\n")
         got = orphans(root, list(STORES))
-        if got != [("conjectures", "wiki/conjectures/C003-c.md")]:
+        if got != [("conjectures", "wiki/conjectures/C003-c.md"), ("writeups", "writeups/waves")]:
             print(f"selftest FAIL: {got}")
             return 1
         # a store relocated in project.toml is read from its configured directory

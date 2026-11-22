@@ -11,17 +11,40 @@ requires:
     e.g. `unless = "^settled-by:"` for a proof that is not just a cited result;
     a rule with no `status` fires on any staged change to a matching file; a rule's
     optional `last_look` lists reviewers whose last look (a stamp of kind `last-look`) is
-    needed too;
+    needed too; a rule with `require_on = "<key>"` requires its reviews not on the matching
+    file but on the file that file's frontmatter `<key>:` line names (relative to its
+    folder), at that file's staged content: a paper's README set to `status: release`
+    needs the reader reviewers on the paper's root file (`require_on = "root"`);
   * [gates.proof]: a changed line (added or removed) inside a proof block in a matching
-    file: `\\begin{proof}`…`\\end{proof}`, or a line starting "Proof." up to an
-    end-of-proof mark or the next heading.
+    file: `\\begin{proof}`…`\\end{proof}`, or a line that opens with a proof marker
+    ("Proof.", "Proof:", "Proof of Lemma 3."; a Markdown heading that starts with "Proof"; an
+    emphasised label such as "**Proof of the main bound.**"; prose that merely starts with the
+    word is not one) up to an end-of-proof mark or the next heading. A Markdown file is
+    checked only if it states a theorem, proposition, lemma or corollary (a heading or label
+    such as "**Lemma 2.**", or `\\begin{lemma}`): a note that merely holds a proof-shaped
+    paragraph, a sketch or a quoted proof, is not gated. `.tex` files are always checked.
+    A changed line of a stated result (statement marker up to its proof, the next heading or
+    its \\end{lemma}) counts too, in a file that holds a proof. A file with a `role: main`
+    line (a main theorem) also needs `main_gates` (the red-team). Working documents (a work
+    folder's README, plans, checkpoints, briefs, summaries, scratch/, notes/) are in the
+    default exclude list. A literature record under wiki/raw/ is outside this check; the
+    project's rule for those records asks for one transcription review per record version
+    instead.
+
+A staged binary file (a PDF) that a rule with `status` covers is refused with a message: the
+status is read from the text's frontmatter, which a binary has none of. A binary under no
+status rule is not read at all.
 
 A file moved with its content unchanged (git rename, 100% similar) requires no reviewer.
 
 Each required reviewer needs, for the STAGED content of the file (its git blob id):
 a row in .gates/dispatches.jsonl (the reviewer was sent this text) and a passing stamp in
-.gates/stamps.jsonl (bin/gate-stamp). A last-look stamp answers one question and never
-counts as the reviewer's review; a review or an exchange does. Otherwise the commit is refused, naming each
+.gates/stamps.jsonl (bin/gate-stamp). For a reviewer in `[gates.proof] keyed` (the
+proof-referee) the same statement key (`statement_key`: the stated results and proof blocks)
+is enough, so header and prose edits leave its stamp current; rows from before the key
+existed match their blob only. A last-look stamp answers one question and never
+counts as the reviewer's review; a review or an exchange does. A reviewer's failing review
+counts as passed when a reviewer that rules on it ([gates.overrules]) passed the same content. Otherwise the commit is refused, naming each
 missing, stale, or stamp-without-dispatch case and what to do.
 
 `refuse = "always"` (default) refuses every time; `"once"` refuses once per distinct set
@@ -35,8 +58,8 @@ skips all hooks and is likewise the owner's.
 
 It also warns (never refuses) when the agent harness has never run the project's hooks in
 this copy (a sign the agent is started outside this folder or its hooks are untrusted), and
-when a git-ignored scratch/ folder holds a manuscript or a week-old file, which no commit
-saves.
+when a git-ignored scratch/ folder holds a manuscript source or a Markdown file with a proof or
+theorem in it (never a brief), which no commit saves; that warning shows once per session.
 
 If this script itself crashes, it lets the commit through (fails open) with a WARNING and
 a traceback in logs/state/hook-errors.log. Explained in docs/discipline/commit-gate.md.
@@ -46,6 +69,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -53,25 +77,103 @@ import time
 import traceback
 from pathlib import Path
 
+
+def _reexec_modern() -> None:
+    """The gate needs Python >= 3.11 (tomllib). git starts it with the first `python3` on the
+    path, which can be older (macOS's /usr/bin/python3 is 3.8 or 3.9), and the gate would then
+    skip itself and let the commit through unchecked. Re-run it, with the same arguments, under
+    the newest Python >= 3.11 found (the same search as hooks/_payload.py and bin/_py311.py);
+    with none found, the version check at the bottom warns and skips as before."""
+    if sys.version_info >= (3, 11):
+        os.environ.pop("HOOK_PY_REEXEC", None)  # so a script the gate starts can re-run too
+        return
+    if os.environ.get("HOOK_PY_REEXEC"):
+        return
+    import shutil
+    names = ("python3.13", "python3.12", "python3.11")
+    cands = [os.environ.get("HOOK_PYTHON", "")] + [shutil.which(n) or "" for n in names]
+    cands += [f"{d}/{n}" for d in ("/opt/homebrew/bin", "/usr/local/bin") for n in names]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            os.environ["HOOK_PY_REEXEC"] = "1"
+            os.execv(c, [c, sys.argv[0]] + sys.argv[1:])
+
+
+if __name__ == "__main__":
+    _reexec_modern()
+
 DEFAULT_VERDICTS = {
     "claim-auditor": ["SOUND"], "proof-referee": ["CLEAN", "CLEAN-MINOR"], "red-team": ["SURVIVED"],
     "cold-reader": ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"], "expositor": ["READER-READY"],
     "provenance": ["ATTRIBUTION-CLEAN"],
 }
+# A prose line that merely starts with the word ("Proofreading is next.", "Proof that X is open
+# remains...") is not a proof block. A marker is the label alone, with or without emphasis,
+# a trailing "." or ":" (or the end of the line): "Proof.", "Proof:", "*Proof.*", "**Proof.**",
+# "Proof (sketch).", "Proof of Lemma 3.", "**Proof of the Main Theorem.**", "Proof of C004:".
+_REF = (r"(?i:C\d{3}\b|(?:the\s+)?(?:main\s+|key\s+)?(?:Lemma|Lem|Theorem|Thm|Proposition|Prop|"
+        r"Corollary|Cor|Claim|Conjecture|Conj|Fact|Observation|Step|Case|Part)\b\.?"
+        r"(?:\s+[\w.\-\\{}:]+)?)")
+PROOF_MARKER = (r"^\s*(?:\*{1,2}|_{1,2}|\\(?:textit|emph|textbf)\{)?Proof(?:\s+of\s+" + _REF
+                + r")?(?:\s*\([^)\n]{1,60}\))?(?:\*{1,2}|_{1,2}|\})?(?:\s*[.:]|\s*$)")
+# Two wider forms, because a missed proof commits unreviewed: a Markdown heading whose text
+# starts with "Proof" ("## Proof", "### Proof of the density estimate"), and an emphasised label
+# whatever it says, closed on the same line ("**Proof of the main bound.** Let x...",
+# "*Proof.*", "_Proof (sketch)_", "\\textit{Proof of the key inequality.}").
+PROOF_HEADING = r"^\s*#{1,6}\s+(?:\*{1,2}|_{1,2})?Proof(?![\w-])"
+PROOF_EMPHASISED = (r"^\s*(?:\*{1,2}Proof(?![\w-])[^*\n]*\*{1,2}|_{1,2}Proof(?![\w-])[^_\n]*_{1,2}"
+                    r"|\\(?:textit|emph|textbf)\{Proof(?![\w-])[^}\n]*\})")
+# A Markdown file is checked for proof edits only if it states a result: a heading, an emphasised
+# label or a line-leading label ("Lemma 2.", "**Theorem (Hall).**", "## Proposition 4"), or a
+# \begin{theorem|proposition|lemma|corollary}. "Proof of Lemma 3." and prose that merely mentions a
+# lemma ("Lemma 3 shows that...") do not state one.
+_STATEMENT_WORD = r"(?:Theorem|Proposition|Lemma|Corollary)"
+STATEMENT_MARKERS = [
+    rf"^\s*#{{1,6}}\s+(?:\*{{1,2}}|_{{1,2}})?{_STATEMENT_WORD}\b",
+    rf"^\s*(?:[-*>]\s+)?(?:\*{{1,2}}{_STATEMENT_WORD}\b[^*\n]*\*{{1,2}}|_{{1,2}}{_STATEMENT_WORD}\b[^_\n]*_{{1,2}})",
+    rf"^\s*(?:[-*>]\s+)?{_STATEMENT_WORD}(?:\s+[\w.\-]*\w)?(?:\s*\([^)\n]{{0,80}}\))?\s*[.:]",
+    r"\\begin\{(?:theorem|proposition|lemma|corollary)\*?\}",
+]
+# Working documents that record no result: a work folder's README (its plan, RESUME HERE and
+# progress log) and index, plans, checkpoints, briefs, summaries written for the owner, scratch/
+# and the standing notes. They need no claim-auditor and no referee; a result is reviewed in the
+# file that records it.
+WORKING_DOCS = ["work/_index.md", "work/*/README.md", "**/plan.md", "**/*-plan.md",
+                "**/checkpoint.md", "**/*-checkpoint.md", "**/*-brief.md", "**/briefs/**",
+                "**/*-summary.md", "**/scratch/**", "notes/**"]
 DEFAULT_PROOF = {
     "paths": ["**/*.md", "**/*.tex"],
     "exclude": ["docs/**", "logs/**", ".claude/**", ".codex/**", ".agents/**", ".gates/**",
-                "**/TEMPLATE*", "AGENTS.md", "COORDINATOR.md", "GLOSSARY.md"],
-    "start": [r"\\begin\{proof\}", r"^\s*(?:\*\*|_|\\textit\{|\\emph\{)?Proof\b"],
+                "**/TEMPLATE*", "AGENTS.md", "COORDINATOR.md", "GLOSSARY.md", "writeups/*/cut/**",
+                "wiki/raw/**", *WORKING_DOCS],
+    "statement": STATEMENT_MARKERS,
+    "start": [r"\\begin\{proof\}", PROOF_MARKER, PROOF_HEADING, PROOF_EMPHASISED],
     "end": [r"\\end\{proof\}", "∎", "□", r"\\qed\b", r"\\qedhere\b", r"\\square\b", r"^\s*#",
             r"\\(?:sub)*section\b"],
     "gates": ["proof-referee", "claim-auditor"],
+    # A file that holds a main theorem (a `role: main` line: in the frontmatter of a .md file, as
+    # a `% role: main` comment in a .tex file) also needs these when its proof check fires.
+    "main": [r"^(?:%\s*)?role:\s*main\b"],
+    "main_gates": ["red-team"],
+    # These reviewers' stamps are keyed to the file's statements and proofs (statement_key), not
+    # to the whole file: an edit to the header or the prose leaves them current.
+    "keyed": ["proof-referee"],
 }
 STATUS_RE = re.compile(r"^status:\s*([A-Za-z-]+)", re.M)
 
 
+def frontmatter_value(text: str | None, key: str) -> str:
+    """The value of a frontmatter `key:` line, without a trailing `# comment` ('' if none)."""
+    if not text or not text.startswith("---"):
+        return ""
+    end = text.find("\n---", 3)
+    m = re.search(rf"^{re.escape(key)}:[ \t]*([^#\n]*)", text[: end if end > 0 else len(text)], re.M)
+    return m.group(1).strip() if m else ""
+
+
 def git(*args: str, check: bool = False) -> tuple[int, str]:
-    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    # errors="replace": a staged binary (a PDF) must not crash the gate with a decode error
+    r = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.returncode, r.stdout
@@ -129,6 +231,86 @@ def proof_lines(text: str, start, end) -> set[int]:
                 continue
             out.add(n)
     return out
+
+
+def states_result(path: str, text: str, statement) -> bool:
+    """Whether `path`'s text may hold a proof worth gating: a Markdown file must state a
+    theorem, proposition, lemma or corollary (`statement` regexes; an empty list asks for none);
+    any other file type (.tex) always may."""
+    if not path.lower().endswith(".md") or not statement:
+        return True
+    return any(re.search(p, text, re.M) for p in statement)
+
+
+# A stated result runs from its statement marker to the next proof, heading or \section; a
+# \begin{lemma}...\end{lemma} environment ends at its \end line.
+STATEMENT_STOP = [r"^\s*#", r"\\(?:sub)*section\b"]
+STATEMENT_ENV_END = r"\\end\{(?:theorem|proposition|lemma|corollary)\*?\}"
+
+
+def statement_lines(text: str, statement, proofs: set[int]) -> set[int]:
+    """1-based line numbers of the stated results: each from a line matching a `statement`
+    marker up to the next proof block (`proofs`), heading or \\section, or to the \\end of its
+    environment. A marker inside a proof is part of the proof."""
+    sre = [re.compile(p) for p in statement or []]
+    stop = [re.compile(p) for p in STATEMENT_STOP]
+    env_end = re.compile(STATEMENT_ENV_END)
+    inside, out = False, set()
+    for n, line in enumerate(text.splitlines(), 1):
+        if n in proofs:
+            inside = False
+            continue
+        if any(r.search(line) for r in sre):
+            out.add(n)
+            inside = not env_end.search(line)
+            continue
+        if inside:
+            if any(r.search(line) for r in stop):
+                inside = False
+                continue
+            out.add(n)
+            if env_end.search(line):
+                inside = False
+    return out
+
+
+def statement_key(text: str | None, conf_proof: dict) -> str | None:
+    """A hash of the file's stated results and proof blocks, in order, blank lines dropped and
+    trailing spaces stripped: what a keyed reviewer (`keyed`, the proof-referee) is stamped on.
+    None when the file has no stated result or no proof (its stamps are then on the whole file)."""
+    if not text:
+        return None
+    proofs = proof_lines(text, conf_proof["start"], conf_proof["end"])
+    stated = statement_lines(text, conf_proof.get("statement") or [], proofs)
+    if not proofs or not stated:
+        return None
+    lines = text.splitlines()
+    body = "\n".join(lines[n - 1].rstrip() for n in sorted(proofs | stated) if lines[n - 1].strip())
+    return "sp1-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:40]
+
+
+def proof_config(root: Path) -> dict:
+    """[gates.proof] from project.toml over DEFAULT_PROOF (what this check uses)."""
+    import tomllib
+    try:
+        with open(root / "project.toml", "rb") as f:
+            cfg = tomllib.load(f)
+    except FileNotFoundError:
+        cfg = {}
+    return {**DEFAULT_PROOF, **(cfg.get("gates", {}).get("proof") or {})}
+
+
+def dispatch_key(root: Path, gate: str, rel: str) -> str | None:
+    """The statement key of `rel` as it is on disk now, if `gate` is keyed to it; else None.
+    bin/gate-stamp and hooks/gate-dispatch-log.py call this, so all three agree."""
+    conf = proof_config(root)
+    if gate not in (conf.get("keyed") or []) or not matches(rel, conf.get("paths")):
+        return None
+    try:
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return statement_key(text, conf)
 
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
@@ -196,11 +378,57 @@ def pure_renames() -> set[str]:
     return {parts[i + 2] for i in range(0, len(parts) - 2, 3) if parts[i] == "R100"}
 
 
+def binary_under_status_rule(cfg: dict) -> list[str]:
+    """Staged binary files (git's numstat shows `-` for them) that a rule with `status` covers.
+
+    A status rule reads the staged text's frontmatter, which a binary has none of, so the gate
+    cannot tell whether the change needs review. Refused with a message, not skipped silently
+    (the gate's fail-open policy is for the gate's own crashes, not for files it cannot read)."""
+    _, out = git("diff", "--cached", "--numstat", "--no-renames", "--diff-filter=ACMR", "-z")
+    binary = [e.split("\t", 2)[2] for e in out.split("\0")
+              if e.count("\t") >= 2 and e.startswith("-\t-\t")]
+    moved = pure_renames()
+    msgs = []
+    for path in sorted(p for p in binary if p not in moved):
+        for rule in cfg.get("rules", []) or []:
+            if rule.get("status") and matches(path, rule.get("paths")) \
+                    and not matches(path, rule.get("exclude")):
+                msgs.append(f"Refused: {path} is a PDF or other non-text file in a folder where "
+                            f"changes need review (rule paths "
+                            f"{', '.join(map(str, rule.get('paths') or []))}; status "
+                            f"{', '.join(map(str, rule['status']))}). The review check reads each "
+                            f"file's `status:` line, which such a file does not have, so it cannot "
+                            f"tell whether this one needs review. Ask an agent to move it to a "
+                            f"folder the rule does not cover, add it to the rule's `exclude` in "
+                            f"project.toml (`[[gates.rules]]`), or keep it out of git "
+                            f"(.gitignore) and commit its source text instead.")
+                break
+    return msgs
+
+
 LAST = "@last-look"  # a required gate name with this suffix wants that reviewer's last look
 
 
-def requirements(cfg: dict, conf_proof: dict) -> dict[str, dict[str, list[str]]]:
-    """{path: {gate: [reasons]}} for the staged changes."""
+def named_target(path: str, staged: str, key: str, errors: list[str]) -> str | None:
+    """The file a `require_on` rule points at: the `key:` line of the staged file's
+    frontmatter, relative to its folder, which must be in git (staged or committed)."""
+    name = frontmatter_value(staged, key)
+    if not name:
+        errors.append(f"{path}: its status needs reviews on the file its `{key}:` line names, "
+                      f"and it has no `{key}:` line. Add one (the file, relative to this folder).")
+        return None
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
+    if target.startswith("../") or not git("ls-files", "--", target)[1].strip():
+        errors.append(f"{path}: `{key}: {name}` names {target}, which is not in git. Fix the "
+                      f"line, or add the file (git add {target}).")
+        return None
+    return target
+
+
+def requirements(cfg: dict, conf_proof: dict, errors: list[str] | None = None) -> dict[str, dict[str, list[str]]]:
+    """{path: {gate: [reasons]}} for the staged changes. Problems that no review can fix (a
+    `require_on` line naming no file) go to `errors`."""
+    errors = [] if errors is None else errors
     _, names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z", check=True)
     moved = pure_renames()
     need: dict[str, dict[str, list[str]]] = {}
@@ -216,23 +444,47 @@ def requirements(cfg: dict, conf_proof: dict) -> dict[str, dict[str, list[str]]]
                 continue
             want = rule.get("status")
             if not want:
+                if rule.get("when") or rule.get("unless"):
+                    staged = staged if staged is not None else (show(f":{path}") or "")
+                    if not line_conditions(rule, staged):
+                        continue
                 add(path, rule.get("gates", []), "changed")
                 continue
             staged = staged if staged is not None else (show(f":{path}") or "")
             new = frontmatter_status(staged)
             old = frontmatter_status(show(f"HEAD:{path}"))
             if new and new != old and new in want and line_conditions(rule, staged):
-                add(path, rule.get("gates", []), f"status {old or '(new)'} -> {new}")
-                add(path, [g + LAST for g in rule.get("last_look", [])], f"status {old or '(new)'} -> {new}")
+                why = f"status {old or '(new)'} -> {new}"
+                target = path
+                if rule.get("require_on"):
+                    target = named_target(path, staged, str(rule["require_on"]), errors)
+                    if target is None:
+                        continue
+                    why = f"{path} {why}"
+                add(target, rule.get("gates", []), why)
+                add(target, [g + LAST for g in rule.get("last_look", [])], why)
         if conf_proof.get("enabled", True) and matches(path, conf_proof["paths"]) \
                 and not matches(path, conf_proof["exclude"]):
             old_lines, new_lines = changed_lines(path)
             staged = staged if staged is not None else (show(f":{path}") or "")
             head = show(f"HEAD:{path}") or ""
-            hit = (new_lines & proof_lines(staged, conf_proof["start"], conf_proof["end"])) or \
-                  (old_lines & proof_lines(head, conf_proof["start"], conf_proof["end"]))
+            statement = conf_proof.get("statement") or []
+
+            def edited(text: str, lines: set[int]) -> tuple[set[int], set[int]]:
+                """(changed proof lines, changed statement lines) of a file that has a proof."""
+                if not states_result(path, text, statement):
+                    return set(), set()
+                proofs = proof_lines(text, conf_proof["start"], conf_proof["end"])
+                stated = statement_lines(text, statement, proofs) if proofs else set()
+                return lines & proofs, lines & stated
+            p_new, s_new = edited(staged, new_lines)
+            p_old, s_old = edited(head, old_lines)
+            hit, what = (p_new or p_old, "proof") if (p_new or p_old) else (s_new or s_old, "statement")
             if hit:
-                add(path, conf_proof["gates"], f"proof edited (line {min(hit)})")
+                why = f"{what} edited (line {min(hit)})"
+                add(path, conf_proof["gates"], why)
+                if any(re.search(p, staged or head, re.M) for p in conf_proof.get("main") or []):
+                    add(path, conf_proof.get("main_gates") or [], f"main theorem: {why}")
     return need
 
 
@@ -280,34 +532,61 @@ def argued_cap(conj_dir: str) -> list[str]:
     return out
 
 
-def problems(root: Path, need, verdicts) -> list[str]:
+def overruled(gate: str, path: str, blob: str, stamps, sent, verdicts, overrules) -> bool:
+    """A failing review by `gate` of this content, and a passing stamp on the same content from
+    a reviewer that rules on its failing reviews ([gates.overrules]), each with its dispatch:
+    together they count as the gate's pass."""
+    def on(g: str, ok: bool) -> bool:
+        return (any(s.get("gate") == g and s.get("path") == path and s.get("blob") == blob
+                    and (str(s.get("verdict", "")).upper() in verdicts.get(g, [])) == ok
+                    and s.get("kind", "review") not in ("last-look", "interrupted") for s in stamps)
+                and any(d.get("gate") == g and d.get("path") == path and d.get("blob") == blob
+                        for d in sent))
+    return on(gate, False) and any(on(c, True) for c, of in overrules.items() if of == gate)
+
+
+def problems(root: Path, need, verdicts, overrules=None, conf_proof=None) -> list[str]:
     gdir = root / ".gates"
     stamps = read_rows(gdir / "stamps.jsonl")
     sent = read_rows(gdir / "dispatches.jsonl")
+    conf_proof = conf_proof or DEFAULT_PROOF
     out = []
     for path, gates in sorted(need.items()):
         _, ls = git("ls-files", "-s", "--", path)
         blob = ls.split()[1] if ls.strip() else blob_hash((root / path).read_bytes())
+        skey = None
         for need_gate, why in sorted(gates.items()):
             last = need_gate.endswith(LAST)
             gate = need_gate.removesuffix(LAST)
+            keyed = gate in (conf_proof.get("keyed") or []) and matches(path, conf_proof.get("paths"))
+            if keyed and skey is None:
+                skey = statement_key(show(f":{path}"), conf_proof) or ""
+            key = skey if keyed else ""
+
+            def same(row: dict) -> bool:
+                """The row is for this content: the same blob, or, for a reviewer keyed to the
+                statements and proofs, the same statement key (rows written before the key
+                existed have none, and match only their blob)."""
+                return row.get("blob") == blob or bool(key and row.get("pkey") == key)
             passing = verdicts.get(gate, [])
             mine = [s for s in stamps if s.get("gate") == gate and s.get("path") == path
                     and str(s.get("verdict", "")).upper() in passing
                     and (s.get("kind", "review") == "last-look") == last]
-            here = [s for s in mine if s.get("blob") == blob]
-            was_sent = any(d.get("gate") == gate and d.get("path") == path
-                           and d.get("blob") == blob for d in sent)
+            here = [s for s in mine if same(s)]
+            was_sent = any(d.get("gate") == gate and d.get("path") == path and same(d) for d in sent)
             reason = "; ".join(sorted(set(why)))
             if here and was_sent:
+                continue
+            if not last and overruled(gate, path, blob, stamps, sent, verdicts, overrules or {}):
                 continue
             if here:
                 out.append(f"{path}: {gate} stamp has no matching dispatch ({reason}). "
                            f"Dispatch {gate} on the staged text, then re-stamp.")
             elif mine:
                 what = "last look" if last else "stamp"
-                out.append(f"{path}: {gate} {what} is stale: the file changed after review "
-                           f"({reason}). Re-dispatch {gate} on the staged text, then stamp.")
+                changed = "a statement or proof" if key else "the file"
+                out.append(f"{path}: {gate} {what} is stale ({reason}): {changed} changed after "
+                           f"review. Re-dispatch {gate} on the staged text, then stamp.")
             elif last:
                 out.append(f"{path}: needs a passing {gate} last look ({reason}): a fresh brief "
                            f"that opens LAST LOOK and names {path} (the gate-chain skill), then "
@@ -355,34 +634,64 @@ def hooks_never_ran(root: Path, min_commits: int) -> str | None:
             return None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    return ("the agent harness has never run this project's hooks in this copy, although work "
-            "has been committed. The agent is probably being started outside this folder (a "
-            "folder above it, the Windows side, a chat that was already open), or Codex's hooks "
-            "are not trusted (type /hooks in Codex). Until then the project's skills, automatic "
-            f"checks, reviewers and model settings are not in effect. Restart the agent here "
-            f"(cd {root}, then start it) and have it run bin/doctor.")
+    return ("the agent has never run this project's hooks (its automatic checks) in this copy, "
+            "although work has been committed. It was probably started outside this folder: in "
+            "a folder above it, in Windows outside Linux, or in a session that was already "
+            "running before this project existed; or Codex's hooks are not trusted (type /hooks "
+            "in Codex). Until then the project's skills, automatic checks, reviewers and model "
+            f"settings are not in effect. Start the agent again here (cd {root}, then start it) "
+            "and ask it to run bin/doctor.")
 
 
-def scratch_at_risk(root: Path, now: float, stale_days: int = 7) -> list[str]:
-    """Files in git-ignored scratch/ folders that look worth keeping: a manuscript (.tex,
-    .bib) or anything untouched for a week. git ignores scratch/, so they are in no commit
-    (a trial run kept every paper draft there)."""
+SESSION_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
+
+
+def scratch_warning_scope() -> str:
+    """What "once" is keyed on: the harness's session id from the environment (the same
+    variables bin/doctor reads), else the day when there is none (at most once a day)."""
+    sid = next((os.environ[k] for k in SESSION_ENV if os.environ.get(k)), "")
+    return f"session:{sid}" if sid else "day:" + time.strftime("%Y-%m-%d")
+
+
+# SCRATCH-RULE: the same text sits in bin/doctor and .githooks/pre-commit (a test compares them).
+# A file in a git-ignored scratch/ folder looks worth keeping when it is a manuscript source
+# (.tex, .bib) or a Markdown file that states or proves a result. A brief or task note never
+# counts: briefs live in scratch/ by design, so counting them only grows the warning.
+_BRIEF_NAME = re.compile(r"(?:^|[-_.])(?:brief|task)(?:[-_.]|$)", re.I)
+_PROOF_LIKE = re.compile(
+    r"^\s*#{1,6}\s+(?:\*{1,2}|_{1,2})?(?:Proof|Theorem|Lemma|Proposition|Corollary)\b"
+    r"|^\s*(?:\*{1,2}|_{1,2})?(?:Proof|Theorem|Lemma|Proposition|Corollary)\b"
+    r"(?:\s+[\w.\-]+|\s+of\s+(?:the\s+)?[\w.\-]+(?:\s+[\w.\-]+){0,3})?"
+    r"(?:\s*\([^)\n]{0,60}\))?(?:\*{1,2}|_{1,2})?\s*[.:]"
+    r"|\\begin\{(?:proof|theorem|lemma|proposition|corollary)\}|^\s*[∎□]\s*$", re.M)
+
+
+def scratch_worth_keeping(root: Path, rel: str) -> bool:
+    p = Path(rel)
+    if "briefs" in p.parts[:-1] or (p.suffix == ".md" and _BRIEF_NAME.search(p.stem)):
+        return False
+    if p.suffix in (".tex", ".bib"):
+        return True
+    if p.suffix != ".md":
+        return False
+    try:
+        with open(root / rel, encoding="utf-8", errors="replace") as fh:
+            return bool(_PROOF_LIKE.search(fh.read(200_000)))
+    except OSError:
+        return False
+
+
+def scratch_at_risk(root: Path) -> list[str]:
+    """Files in git-ignored scratch/ folders that look worth keeping (see SCRATCH-RULE).
+    git ignores scratch/, so they are in no commit (a trial kept every paper draft there)."""
     try:
         r = subprocess.run(["git", "-C", str(root), "ls-files", "--others", "--ignored",
                             "--exclude-standard", "-z"], capture_output=True, text=True,
                            timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return []
-    out = []
-    for rel in sorted(p for p in r.stdout.split("\0") if p and "scratch" in Path(p).parts):
-        f = root / rel
-        try:
-            old = now - f.stat().st_mtime > stale_days * 86400
-        except OSError:
-            continue
-        if f.suffix in (".tex", ".bib") or old:
-            out.append(rel)
-    return out
+    return [rel for rel in sorted(p for p in r.stdout.split("\0") if p and "scratch" in Path(p).parts)
+            if scratch_worth_keeping(root, rel)]
 
 
 def main() -> int:
@@ -392,12 +701,15 @@ def main() -> int:
     never = hooks_never_ran(root, 1)  # runs before the commit; the first one is never gated
     if never:
         print(f"WARNING (commit gate): {never}", file=sys.stderr)
-    risky = scratch_at_risk(root, time.time())
-    if risky:
+    risky = scratch_at_risk(root)
+    # Shown once per session (the first commit of a session that finds any): a warning shown
+    # on every commit was never acted on, it only grew. `bin/doctor` shows it on demand.
+    if risky and not seen_once(root, "scratch-warning|" + scratch_warning_scope()):
         shown = ", ".join(risky[:5]) + (f" and {len(risky) - 5} more" if len(risky) > 5 else "")
         print(f"WARNING (commit gate): {len(risky)} file(s) in git-ignored scratch/ folders look "
-              f"worth keeping and are in no commit: {shown}. Move a manuscript to writeups/ or "
-              "its work folder; delete what is truly throwaway.", file=sys.stderr)
+              f"worth keeping and are in no commit: {shown}. Move a paper to "
+              "writeups/<paper-slug>/, other work to its work folder; delete what is truly throwaway. (Shown once per session; "
+              "bin/doctor shows it again.)", file=sys.stderr)
     try:
         with open(root / "project.toml", "rb") as f:
             full = tomllib.load(f)
@@ -409,7 +721,10 @@ def main() -> int:
     verdicts = {k: [str(x).upper() for x in v] for k, v in (cfg.get("verdicts") or {}).items()}
     verdicts = verdicts or DEFAULT_VERDICTS
     proof = {**DEFAULT_PROOF, **(cfg.get("proof") or {})}
-    found = problems(root, requirements(cfg, proof), verdicts)
+    overrules = {k: str(v) for k, v in (cfg.get("overrules") or {}).items()}
+    errors: list[str] = []
+    found = problems(root, requirements(cfg, proof, errors), verdicts, overrules, proof) + errors
+    found += binary_under_status_rule(cfg)
     found += argued_cap(str(full.get("conjectures", {}).get("dir", "wiki/conjectures")))
 
     qc = root / "bin" / "question-check"
@@ -464,7 +779,8 @@ def main() -> int:
 
 if __name__ == "__main__":
     if sys.version_info < (3, 11):
-        print("WARNING: commit gate needs Python >= 3.11; skipped.", file=sys.stderr)
+        print("WARNING: commit gate needs Python >= 3.11 and none was found (set HOOK_PYTHON "
+              "to one); skipped, so this commit was not checked.", file=sys.stderr)
         sys.exit(0)
     try:
         sys.exit(main())

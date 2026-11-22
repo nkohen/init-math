@@ -11,3 +11,7 @@
 - **correction marker**: a sign that a line is a corrected form (the warning sign, REFUTED, CORRECTED, SUPERSEDED, a strikethrough).
 - **setting hygiene**: using a fact or language valid in one setting in another (analytic language for formal power series, a finite-dimensional fact in infinite dimension).
 - **field rules**: this project's own proof conventions, in `project.toml` `[hygiene] rules`.
+- **term scan**: `bin/term-scan <manuscript or reply>`, which lists the terms in it that the owner never used, that GLOSSARY.md does not define and that are not common words, with counts and first places. A hit is replaced by the owner's word or plain words, glossed once, or (a recurring term with no plain equivalent) defined in GLOSSARY.md.
+- **owner's own words**: what the term scan treats as the owner's vocabulary: the verbatim feedback lines in `logs/feedback.jsonl`, the question and conjecture files, and a paper README's Goals and Motivation.
+- **notation register**: `bin/notation-register <manuscript>`, a table of the symbols a manuscript defines, where each is first defined, how often it is used, and which are defined twice or differently in an appendix. A working file for a notation pass; it never goes into the paper.
+- **paper scan**: `bin/hedge-scan --paper <manuscript>`, which flags phrases that concede more about novelty than the facts support, citations in the abstract, a symbol table, project ids and paths, and sentences that report a review.

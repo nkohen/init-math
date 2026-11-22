@@ -16,6 +16,9 @@ caveat_phrases = ['sketch(ed)?', 'not (yet )?(verified|certified|checked|proved)
 claim-auditor = ["SOUND"]
 proof-referee = ["CLEAN", "CLEAN-MINOR"]
 red-team = ["SURVIVED"]
+{{#if harness.is_claude}}
+severity-check = ["NO-MAJOR"]
+{{/if}}
 {{#if modules.readers}}
 cold-reader = ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"]
 expositor = ["READER-READY"]
@@ -27,20 +30,54 @@ provenance = ["ATTRIBUTION-CLEAN"]
 claim-auditor = ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"]
 proof-referee = ["NEEDS-WORK"]
 red-team = ["REFUTED", "NARROWED", "INCONCLUSIVE"]
+{{#if harness.is_claude}}
+severity-check = ["MAJOR-STANDS"]
+{{/if}}
 {{#if modules.readers}}
 cold-reader = ["NEEDS-CONTEXT"]
 expositor = ["NEEDS-WORK"]
 provenance = ["NEEDS-CITATIONS"]
 {{/if}}
+{{#if harness.is_claude}}
+
+[gates.overrules]
+# Reviewer = the reviewer whose failing reviews it rules on. Its passing stamp, on the content
+# that reviewer failed, counts as that reviewer's pass (the gate-chain skill: the severity check).
+severity-check = "proof-referee"
+{{/if}}
 
 [gates.proof]
-# A changed line inside a proof block (\begin{proof}...\end{proof}, or a line starting
-# "Proof." up to an end-of-proof mark or the next heading) in these files needs these
-# reviews. Optional keys `start` and `end` (lists of regexes) override the block markers;
-# `enabled = false` switches this proof check off.
+# A changed line inside a proof block (\begin{proof}...\end{proof}, or a line that opens with a
+# proof marker ("Proof.", "Proof of Lemma 3.", a heading starting with "Proof", an emphasised
+# "**Proof of ...**" label; not prose that merely starts with the word), up to an end-of-proof mark or the next heading) in these files needs these
+# reviews; so does a changed line of a stated result in a file that holds a proof (from the
+# statement to its proof, the next heading, or \end{lemma}). A .md file counts only if it states a theorem, proposition, lemma or corollary (a
+# heading or label such as "**Lemma 2.**", or \begin{lemma}); a note that merely holds a proof-shaped
+# paragraph is not gated. .tex files always count. Optional keys: `start` and `end` (lists of
+# regexes) override the block markers; `statement` (a list of regexes) overrides what states a
+# result, and an empty list asks for none; `enabled = false` switches this proof check off.
+# writeups/*/cut/ keeps text the owner asked to remove from a paper: kept, not a finding.
+{{#if modules.literature}}
+# wiki/raw/ records are checked by the transcription rule below instead.
+{{/if}}
+# Working documents record no result, so they need neither reviewer: a work folder's README (its
+# plan, RESUME HERE, progress log) and work/_index.md; plan.md, <topic>-plan.md; checkpoint.md,
+# <topic>-checkpoint.md; <topic>-brief.md and briefs/; a summary written for the owner,
+# <topic>-summary.md; anything in scratch/; notes/.
 paths = ["**/*.md", "**/*.tex"]
-exclude = ["docs/**", "logs/**", {{#if harness.is_claude}}".claude/**", {{/if}}{{#if harness.is_codex}}".codex/**", ".agents/**", {{/if}}".gates/**", "**/TEMPLATE*", "AGENTS.md", {{#if harness.coordinator_file}}"{{harness.coordinator_file}}", {{/if}}"GLOSSARY.md"{{#if modules.attempts}}, "wiki/attempts/**"{{/if}}]
+exclude = ["docs/**", "logs/**", {{#if harness.is_claude}}".claude/**", {{/if}}{{#if harness.is_codex}}".codex/**", ".agents/**", {{/if}}".gates/**", "**/TEMPLATE*", "AGENTS.md", {{#if harness.coordinator_file}}"{{harness.coordinator_file}}", {{/if}}"GLOSSARY.md", "writeups/*/cut/**"{{#if modules.attempts}}, "wiki/attempts/**"{{/if}}{{#if modules.literature}}, "wiki/raw/**"{{/if}},
+           "work/_index.md", "work/*/README.md", "**/plan.md", "**/*-plan.md", "**/checkpoint.md", "**/*-checkpoint.md",
+           "**/*-brief.md", "**/briefs/**", "**/*-summary.md", "**/scratch/**", "notes/**"]
 gates = ["proof-referee", "claim-auditor"]
+# A main theorem (a `role: main` line in a .md file's frontmatter, or `% role: main` in a .tex
+# file) also needs the red-team when this check fires on it. Elsewhere the red-team is asked
+# for only at a promotion{{#if modules.conjectures}} (the conjecture rules below){{/if}}: a supporting lemma does not need it.
+main = ['^(?:%\s*)?role:\s*main\b']
+main_gates = ["red-team"]
+# The proof-referee's stamp is keyed to the file's stated results and proof blocks, not the
+# whole file: an edit to the header or the prose leaves it current; an edit to a statement or a
+# proof does not. The other reviewers' stamps are on the whole file.
+keyed = ["proof-referee"]
 {{#if modules.conjectures}}
 
 # A conjecture whose frontmatter `status:` changes to one of these needs these reviews.
@@ -73,8 +110,25 @@ gates = ["claim-auditor"]
 {{/if}}
 {{#if modules.readers}}
 
-# Example, off by default: require the reader reviewers on any change to a write-up.
-# [[gates.rules]]
-# paths = ["writeups/**"]
-# gates = ["provenance", "expositor", "cold-reader"]
+# A paper's README (writeups/<paper-slug>/README.md) set to `status: release` or `submitted`
+# needs the reader reviewers on the paper's root file (the README's `root:` line), at its
+# current content. Drafts do not. See docs/discipline/writeups.md.
+[[gates.rules]]
+paths = ["writeups/*/README.md"]
+status = ["release", "submitted"]
+require_on = "root"
+gates = ["provenance", "expositor", "cold-reader"]
+{{/if}}
+{{#if modules.literature}}
+
+# A literature record is a source's statements copied into the project, and a copy can be wrong
+# (a reversed sign, a lost square). Each new or changed record under wiki/raw/ needs one
+# claim-auditor review, briefed to check the transcription of its quoted statements against the
+# source, at that content: once per record version. A full-text copy (`kind: text`) is
+# extracted by a tool, not transcribed, and is not reviewed. See docs/discipline/commit-gate.md.
+[[gates.rules]]
+paths = ["wiki/raw/**"]
+exclude = ["wiki/raw/_index.md", "wiki/raw/local/**"]
+unless = '^kind:\s*text\b'
+gates = ["claim-auditor"]
 {{/if}}

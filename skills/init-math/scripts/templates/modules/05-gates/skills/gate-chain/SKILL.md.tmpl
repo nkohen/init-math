@@ -20,7 +20,7 @@ durable: a status change, a result or attribution written into a durable documen
 A single fact settled by one deterministic computation (a gcd, one coefficient, one table
 entry) gets one check, not the chain: re-run it, or confirm it a second independent way,
 and record the command. Add the `claim-auditor` only if the fact changes a status or the
-claim of a durable document; `red-team` only for a strong positive claim or a promotion;
+claim of a durable document; `red-team` only for a main theorem (`role: main`) or a promotion;
 `proof-referee` only where there is a proof. Sending several reviewers a one-line arithmetic fact spends their cost without
 buying anything a recomputation does not.
 
@@ -32,7 +32,10 @@ Each reviewer's passing verdict word is in the table in `docs/discipline/gate-ch
 |---|---|---|
 | `claim-auditor` | Does each conclusion follow from its cited evidence, at the stated scope? | every recorded finding |
 | `proof-referee` | Is the proof rigorous and well written? Is the load-bearing step right? | anything with theorems or proofs |
-| `red-team` | Is it true? | a strong positive claim; every promotion |
+| `red-team` | Is it true? | a main theorem (`role: main`); every promotion |
+{{#if harness.is_claude}}
+| `severity-check` | Does each objection the referee rated major need a reviewed fix? | a `proof-referee` `NEEDS-WORK` (below) |
+{{/if}}
 {{#if modules.readers}}
 | `cold-reader` | Can a stranger with zero project context follow it? | documents read outside the project |
 | `expositor` | Can a mathematician learn from and reuse it? | reader-facing write-ups |
@@ -41,18 +44,21 @@ Each reviewer's passing verdict word is in the table in `docs/discipline/gate-ch
 
 ## The order (cheapest first; run a stage, apply its fixes, then dispatch the next)
 
-- **Finding, no proof**: `bin/hedge-scan` + `bin/define-check` → `claim-auditor` →
+- **Finding, no proof**: `bin/check-changed` → `claim-auditor` →
   `red-team` (for a strong positive claim or any promotion) → record.
-- **Proof-bearing document**: `bin/math-hygiene-scan` → the author check (below) → `proof-referee` → `claim-auditor` →
-  `red-team`{{#if modules.readers}} → `cold-reader` (only if read outside the project){{/if}} → record.
+- **Proof-bearing document**: `bin/check-changed` → the author check (below) → `proof-referee` → `claim-auditor` →
+  `red-team` (only for a main theorem, marked `role: main`, or a promotion; not a supporting lemma){{#if modules.readers}} → `cold-reader` (only if read outside the project){{/if}} → record.
 {{#if modules.readers}}
-- **Reader-facing write-up** (drafted from an internal staging document): `bin/math-hygiene-scan`
+- **Reader-facing write-up** (drafted from an internal staging document; run when its README
+  in `writeups/` is set to `status: release`, not on each draft edit): `bin/check-changed`
   → `proof-referee` → `provenance` → `expositor` → the fidelity check, by a fresh
   `claim-auditor` given the write-up and the staging document{{#if modules.attempts}} (and the attempt record){{/if}}: does
   the write-up state anything more strongly than the staging document records? →
   `cold-reader` → present. Keep the staging document (the honesty record) separate
   from the write-up, so the write-up is not bent to survive the auditor at the reader's
-  expense. Charter: `docs/discipline/exposition.md`.
+  expense. Charter: `docs/discipline/exposition.md`; the paper's home, Goals and length:
+  `docs/discipline/writeups.md`.
+- **Whole paper**, when {{owner}} asks for an audit or before submission: the `manuscript-audit` skill.
 {{/if}}
 
 - **Argued claim used as support** (an argument that convinces but is not a proof):
@@ -117,7 +123,8 @@ CHANGED: <on a re-review: what changed, and where>
   When the source is out of reach, quote it from two independent restatements and name them
   (a corroborated reading); the citation stays the original source.
   The proof-referee reads only what it is given; a relied-on citation with no statement
-  supplied is listed `not checked: statement not supplied` and the verdict is `NEEDS-WORK`.
+  supplied is listed `not checked: statement not supplied` and the verdict is `NEEDS-WORK`,
+  unless the referee checks the fact itself: then a missing source alone is a minor point.
 {{#if modules.lean}}
 - For a Lean proof, give the `claim-auditor` the line-by-line comparison of the formal
   statement with the informal claim (`docs/discipline/lean.md`).
@@ -126,10 +133,37 @@ CHANGED: <on a re-review: what changed, and where>
 - A hook (`brief-leak-nudge`) refuses once a reviewer brief that carries a verdict word, a
   credence line or an "already checked" phrase. If the line is needed (a quoted evidence
   entry), send the same brief again.
+- A brief kept in a file counts as the brief: the dispatch hooks read the file the prompt
+  names (`brief: <path>`, or a file called `brief-<name>.md`), and take the `FILE:` line as
+  the document under review; other paths in the brief are cited evidence.
 {{else}}
 - No hook can see a brief on this harness: this section is yours to follow.
 {{/if}}
 
+{{#if harness.is_claude}}
+## When the proof-referee returns NEEDS-WORK: the severity check
+
+{{#if modules.commit_gate}}Stamp the referee's verdict as always. {{/if}}Then, before relaying anything, dispatch the
+`severity-check` once with a brief that holds `FILE:` and `CLAIM:` as the referee's brief gave
+them, the same `CITED:` lines, and `OBJECTIONS:`, each issue the referee rated major, numbered,
+pasted whole and word for word (its line and the lines under it). Nothing else: not the
+verdict, not the minor points, not the predicted hardest step.
+
+- An objection ruled `MINOR` or `REJECTED` is relayed as a minor point with the ruling's
+  sentence beside it; one ruled `MAJOR`, or left without a ruling, stays major.
+- `Verdict: NO-MAJOR`: the review counts as the referee's `CLEAN-MINOR`: the author applies
+  the points without another review, and the chain moves on.
+- `Verdict: MAJOR-STANDS`: the review stays `NEEDS-WORK`; relay the major points as usual.
+
+The referee rates severity unevenly: it fails correct proofs over points whose fix needs no
+review. The severity check cuts those, at a small cost: it can also clear a proof whose real
+flaw the referee missed and failed on other grounds. It runs once per referee review and does
+not count toward the re-review limit.{{#if modules.commit_gate}} Stamp it:
+`bin/gate-stamp severity-check <path> <NO-MAJOR|MAJOR-STANDS> -`. A `NO-MAJOR` stamp on the
+same content as the referee's `NEEDS-WORK` stamp satisfies the commit gate in place of a
+passing referee stamp.{{/if}}
+
+{{/if}}
 ## The last look before a proof is proposed
 
 Before {{#if modules.conjectures}}proposing a status change to `proved`{{else}}reporting a result to {{owner}} as a complete proof{{/if}}, dispatch the
@@ -141,6 +175,47 @@ toward the re-review limit{{#if modules.commit_gate}}; name the file in the brie
 for a `Reviewed: <path>` first line (so the dispatch is recorded), tell the auditor to answer
 from the pasted text alone, and stamp it with `--kind last-look`. A last-look stamp never stands in for the full review{{#if modules.conjectures}}, and the
 commit gate wants one before a conjecture is set to `proved` by our own proof{{/if}}{{/if}}.
+
+## A re-review goes to a fresh reviewer
+
+After a failing verdict and the author's fixes, the re-review is a **new dispatch** of that
+reviewer: a fresh agent, given the full brief (above) with `CHANGED:` filled in, on the
+revised text. Never a follow-up message to the agent that returned the failing verdict.
+**Why:** a reviewer asked to re-check its own objection tends to accept the author's answer
+to it and pass the text.
+
+- The brief is the usual one. `CHANGED:` says what changed and where; it does not say which
+  objection a change answers, and the earlier verdict and its objections stay out (withheld,
+  as above). The fresh reviewer reads the whole text and raises its own objections.
+- A fresh agent is still the same reviewer for the re-review limit (below): the count goes on.
+- **The exception:** a pure clarification question to the agent that failed it ("which line
+  does your second issue mean?"). Its answer changes no verdict and is not a review{{#if modules.commit_gate}}, so
+  nothing from it is stamped{{/if}}. If the answer shows the objection was wrong, that is a
+  disagreement (rule 9), not a pass.
+{{#if harness.cap.resume_subagent}}
+{{#if harness.is_claude}}
+- On this harness: a new `Agent` call with the reviewer's `subagent_type`, not `SendMessage`
+  to the agent that failed it.
+{{/if}}
+{{#if harness.is_codex}}
+- On this harness: a new `spawn_agent` with the reviewer's `agent_type`, not `followup_task`
+  or `send_message` to the reviewer that failed it.
+{{/if}}
+  A worker is the opposite case: answer a worker by message, since it needs the context it
+  has; a reviewer's earlier context is what a re-review must not have.
+{{/if}}
+{{#if modules.commit_gate}}
+{{#if harness.cap.spawn_brief_visible}}
+- Only a new dispatch is recorded in `.gates/dispatches.jsonl`, so `bin/gate-stamp` refuses
+  a verdict on revised text that came back by message ("dispatched on an earlier version"),
+  and a passing stamp on unchanged text after that gate's failing one when no newer dispatch
+  exists.
+  A verdict you only report, never stamp, is not checked: this rule still holds there.
+{{else}}
+- No hook on this harness tells a follow-up message from a new dispatch (the dispatch is
+  recorded when the reviewer finishes, either way), so this rule is yours to follow.
+{{/if}}
+{{/if}}
 
 ## The re-review limit
 
@@ -161,16 +236,20 @@ why is still listed.
 1. **One gate at a time per document.** Two gates on the same file in parallel means the
    later one reviews text the first one's fixes have already changed. Gates on different
    files may run in parallel.
-2. **Headlines first.** Before the claim-auditor, run `bin/hedge-scan <draft>` and make each
-   headline, bold lead and summary line carry the same qualifier as the most hedged body
-   claim it summarizes. Otherwise the gate fails on an over-read header while the body is
-   honest.
+2. **Headlines first.** Run `bin/check-changed` once before the first reviewer (it picks the
+   scans for each changed file; never run them file by file before each stamp), and make each
+   headline, bold lead and summary line its hedge-scan lists carry the same qualifier as the
+   most hedged body claim it summarizes. Otherwise the gate fails on an over-read header while
+   the body is honest.
 3. **Gate the one canonical draft before copying it anywhere.** The moment you are about to
    write the same claim into a second durable file, check that the draft is green first.
 4. **Large documents** (about 400 lines or more): give the gate the new section plus a
    short preamble of the definitions and already-reviewed results it leans on, marked
    "assume correct, do not re-review". A small document, or one that is entirely the
-   finding, goes whole.
+   finding, goes whole.{{#if modules.readers}} So does the expositor's whole-document notation pass, whose
+   brief says `whole-document notation pass`{{#if harness.cap.spawn_brief_visible}} (the large-document hook lets that brief through){{/if}}:
+   duplicated and drifting notation shows only across the whole text
+   (`docs/discipline/exposition.md`).{{/if}}
 5. **Relay findings in full.** Paste each issue line to the author as the reviewer wrote
    it (location, defect, why, fix, major or minor), never a bare item code. Before relaying
    an issue, open its location and check the text is there; an issue that points at nothing
@@ -227,11 +306,20 @@ why is still listed.
     the claim serves (`- <example> — broke <claim id> (<date>)`){{else}} in the claim's own file{{/if}}{{#if modules.attempts}}; and in the attempt ledger,
     `bin/attempts refute <id> --statement "<what was disproved>"` for the line that relied on
     the claim (or `bin/attempts log` when the line itself survives){{/if}}.
-14. **A miss: a claim that passed a gate is later refuted, narrowed or retracted.** In the
-    claim's file, write one line per gate that passed it{{#if modules.commit_gate}} (`bin/gate-stamp --list <path>`
-    names them){{/if}}: `review-miss: <gate> passed <claim> on <date>; it saw: "<the sentence it
-    passed>"; missed: <what>`. Tell {{owner}} in the same report, in one line.{{#if modules.attempts}} Also
-    `bin/attempts log` the miss on the attempt that relied on the claim.{{/if}}
+14. **A miss: text that passed a gate has a defect.** Two triggers: a claim that passed is
+    later refuted, narrowed or retracted; or {{owner}} points out a mathematical or expository
+    defect (a hidden dependence, a missing credit, too much notation, a gap) in text that a
+    reviewer passed. In the second case write the line **before you fix the text**: the fix
+    changes the file, and the line must record what was passed. For each gate that passed
+    the text{{#if modules.commit_gate}} (`bin/gate-stamp --list <path>` names them, with the date, the verdict and the
+    content hash; a `stale` stamp is the text as reviewed, which is what to cite){{/if}}, write one line:
+    `review-miss: <gate> passed <path> on <date> ({{#if modules.commit_gate}}<verdict>, hash <hash>{{else}}<verdict>{{/if}}); it saw: "<the sentence it
+    passed>"; missed: <what>; caught by: <owner|refutation>` (the words `owner` or `refutation`). A reader reviewer's pass
+    counts like any other ({{#if modules.readers}}`cold-reader`, `expositor`, `provenance`{{else}}any gate that ran{{/if}}). Where it goes: the claim's file; for a
+    reader-facing write-up, the staging document, never the write-up. Text with no passing
+    stamp is not a miss; say so in the report. Tell {{owner}} in the same report, in one line.{{#if modules.attempts}} Also
+    `bin/attempts log` the miss on the attempt that relied on the claim.{{/if}}{{#if modules.program_review}}
+    Program review tallies these lines by reviewer.{{/if}}
 
 ## Promotion is two steps, in order, and {{owner}} promotes
 
@@ -264,4 +352,10 @@ A passing stamp is refused when the reply holds a caveat phrase ("sketched", "no
 verified"); if the line does not apply, pass `--caveat-ok "<the line, word for word> — <why>"`.
 The pre-commit check refuses a finding-bearing commit whose staged file has no passing stamp
 for its current content. Details: `docs/discipline/commit-gate.md`.
+
+A review cut off before its verdict (a usage limit, a tool or transport failure, a session
+that ended) is not an objection: record it with `bin/gate-stamp --interrupted <gate> <path>
+"<cause>"`. It is neither a pass nor a fail and does not count toward the re-review limit;
+`bin/gate-stamp --list` shows it until a verdict follows, so a resumed session re-runs exactly
+the interrupted reviews.
 {{/if}}

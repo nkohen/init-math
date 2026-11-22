@@ -15,6 +15,8 @@ A task (an experiment README, a worker brief, a dispatch, a work item in a plan)
     - if <failure outcome> → <what changes>
     bridge: if <result on A> then <step of B> because <mechanism>     (transfer only)
     consumer: C003 @residue | experiments/<slug>                       (instruments only)
+    why-specific: <why a result on this one example or family is a step of the answer>
+                                                  (a task about one example, profile or family)
 
 An exploratory task (kind explore) has no outcome map: it names the question (an answer
 shape is optional, `via` too), a `cap:` on its compute, and `looking-for:`. Its follow-ups
@@ -43,6 +45,11 @@ FAIL (exit 1):
      or an experiments/<slug>/README.md that itself passes)
   T9 kind explore without `looking-for:`, or without a `cap:` written as a time ("10 minutes")
      at most project.toml [questions] explore_cap_minutes (default 10)
+  T10 an outcome or `target:` about one example, profile, instance or family ("a specific
+     family", "a single profile", "one example", "the model case", "a special case") without
+     a `why-specific:` line saying why that case is a step of the answer shape (the base
+     case of an induction, an extremal case that bounds the rest). A result on one family is
+     not the general answer
 WARN (exit 0):
   W1 no failure or negative outcome    W2 vague phrase next to a concrete verb
   W3 `via` not checked: no conjecture ledger in this project
@@ -56,6 +63,12 @@ Usage:
                                fixtures in docs/discipline/question-ties.md
 """
 from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
 
 import json
 import re
@@ -82,6 +95,14 @@ NEGATIVE = re.compile(
     r"can't|false|violat\w*|mismatch\w*|disagree\w*|absent|timeout|inconclusive)\b|≠|!=", re.I)
 BRIDGE = re.compile(r"\bif\b.*\bthen\b.*\b(because|since)\b", re.I | re.S)
 ARROW = re.compile(r"^\s*[-*]?\s*(?:\*\*)?if\b(.*?)(?:→|->|⟹|=>)(.*)$", re.I)
+# A target about one example, profile or family (T10). Only explicit single-case wording
+# counts: "the family F" or "a named family" alone does not.
+SINGLE = re.compile(
+    r"\b(?:a|an|one|this|that)\s+(?:single|specific|particular|explicit|chosen|concrete|lone)"
+    r"\s+(?:[\w-]+\s+){0,2}?(?:examples?|profiles?|famil(?:y|ies)|instances?|cases?|solutions?|"
+    r"configurations?|data|datum|objects?|constructions?)\b"
+    r"|\b(?:single|one)\s+(?:examples?|profiles?|famil(?:y|ies)|instances?)\b"
+    r"|\b(?:special|model|toy)\s+case\b|\btoy\s+model\b", re.I)
 IF_LINE = re.compile(r"^\s*[-*]\s*(?:\*\*)?if\b", re.I)
 FIELD = re.compile(r"^\s*(?:[-*]\s*)?\*{0,2}([a-z][a-z -]*?)\*{0,2}\s*:\s*\*{0,2}\s*(.*)$", re.I)
 HEAD = re.compile(r"^#{1,6}\s*Question tie\b.*$", re.I | re.M)
@@ -267,6 +288,15 @@ def check_block(proj: Project, fields: dict, outcomes: list, malformed: list,
                 fails.append(f"T6 vague-only relation (`{VAGUE.search(t).group(0)}`) in `{t[:70]}`: "
                              "say what is settled, eliminated, bounded or produced")
 
+    if not fields.get("why specific"):
+        for t in [f"{a} → {b}" for a, b in outcomes] + [fields.get("target", "")]:
+            m = SINGLE.search(t) if t else None
+            if m:
+                fails.append(f"T10 `{m.group(0)}` in `{t[:70]}`: a task about one example, profile "
+                             "or family needs `why-specific:` (why that case is a step of the answer "
+                             "shape); a result on one family is not the general answer")
+                break
+
     if kind == "transfer" or implicit_transfer:
         why = "kind is transfer" if kind == "transfer" else (
             f"{vm.group(1)} is not linked to {qm.group(1)}, so this is a transfer")
@@ -422,6 +452,34 @@ question: Q005
 kind: explore
 cap: 5 minutes
 looking-for: small graphs of girth 5 that are not 3-choosable
+"""),
+    # One example as the target: needs why-specific (T10), and passes with it.
+    ("BAD", "T10", """## Question tie
+question: Q002 / A2
+via: C002
+kind: decides
+outcomes:
+- if a single explicit cap in F_3^8 beats the product construction → C002 is refuted and the cap is a witness for A2
+- if that one example does not → C002 is confirmed on that example only
+"""),
+    ("BAD", "T10", """## Question tie
+question: Q001 / A1
+via: C001
+kind: decides
+target: the congruence for one specific family of eigenforms
+outcomes:
+- if the congruence holds for every form in it → C001 is confirmed on that family
+- if it fails for one → C001 is refuted and the form is a witness for A1
+"""),
+    ("GOOD", "", """## Question tie
+question: Q001 / A1
+via: C001
+kind: decides
+target: the congruence for one specific family of eigenforms
+why-specific: every eigenform of level one and weight at most 40 is congruent to a member of this family mod l, so the family case is the whole range of C001's claim
+outcomes:
+- if the congruence holds for every form in it → C001 is confirmed up to weight 40
+- if it fails for one → C001 is refuted and the form is a witness for A1
 """),
     ("BAD", "T1", "# A plan\n\n## Goal\nMeasure something.\n"),
     ("BAD", "T2", """## Question tie

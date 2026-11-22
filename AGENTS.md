@@ -26,6 +26,9 @@ writes an AI-agent research project. Read this before changing anything.
   reads, no randomness, sorted walks.
 - **Stdlib Python ≥ 3.11** for the renderer and for everything emitted.
 - Run `bin/test` before every commit; keep it green.
+- **Generated Claude projects run with the advisor off** (`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`
+  in `.claude/settings.json`). Any test or probe of coordination runs that way; one that wants
+  the advisor turns it back on explicitly and says so. See [docs/TESTING.md](docs/TESTING.md).
 - **A reviewer change is measured.** A change to a reviewer's prompt, report form or brief
   ships with a reviewer-bench run (`tests/bench/`) before and after, reported with its minimum
   detectable effect; what the bench does not cover ships through behaviour scenarios.

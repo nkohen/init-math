@@ -1,0 +1,4 @@
+{"timestamp": "2026-01-05T13:00:00.000Z", "type": "session_meta", "payload": {"id": "0c000000-0000-7000-8000-00000000000c", "timestamp": "2026-01-05T13:00:00.000Z", "cwd": "/srv/lab/colouring", "thread_source": "user"}}
+{"timestamp": "2026-01-05T13:00:00.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}
+{"timestamp": "2026-01-05T13:00:00.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Has something stalled?\n"}]}}
+{"timestamp": "2026-01-05T13:01:00.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1", "last_agent_message": "No.", "duration_ms": 60000}}

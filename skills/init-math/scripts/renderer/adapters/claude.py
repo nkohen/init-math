@@ -11,6 +11,7 @@ class ClaudeAdapter(Adapter):
         "resume_subagent": True,      # SendMessage to a finished agent
         "schedule_wakeup": True,      # ScheduleWakeup / loops
         "ask_tool": True,             # AskUserQuestion
+        "ask_async": False,           # AskUserQuestion waits for the answer
         "transcripts": True,          # session JSONL under ~/.claude/projects
         "hook_spawn": True,           # PreToolUse on Agent|Task
         "spawn_brief_visible": True,  # tool_input.prompt is plain text
@@ -42,6 +43,11 @@ class ClaudeAdapter(Adapter):
     # Token count, 100k-1M, allowed in project settings (code.claude.com settings reference,
     # read 2026-10-22).
     SETTINGS_AUTO_COMPACT = "autoCompactWindow"
+    # The advisor tool off (a second, stronger model consulted mid-turn). Subagents inherit it
+    # from the user's settings and no per-agent switch exists (CLI 2.1.288); on the proof-referee
+    # it gave no detectable gain at 2.5x the cost (tier pilot, 2026-11-09). Process-wide, so the
+    # coordinator loses it too. Owner decision, 2026-11-09.
+    SETTINGS_ENV = {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
     skills_dir = ".claude/skills"
     context_files = ("AGENTS.md", "CLAUDE.md")
     # A subagent gets CLAUDE.md (and so AGENTS.md) but not a SessionStart hook's added context
@@ -57,7 +63,9 @@ class ClaudeAdapter(Adapter):
         lines = ["---", f"name: {agent.name}", f"description: {_one_line(agent.description)}"]
         if agent.tools:
             lines.append(f"tools: {', '.join(agent.tools)}")
-        lines.append(f"model: {self.model_for(agent.tier)}")
+        lines.append(f"model: {self.agent_model(agent)}")
+        if "effort" in agent.pinned.get(self.name, {}):
+            lines.append(f"effort: {agent.pinned[self.name]['effort']}")
         lines.append("---")
         return "\n".join(lines) + "\n" + agent.body.lstrip("\n")
 

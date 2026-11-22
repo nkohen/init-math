@@ -21,9 +21,44 @@ exists to make skipping a review a deliberate act rather than an oversight.
 Set in `project.toml` under `[gates]`:
 
 - **Proof edits** (`[gates.proof]`): any added or removed line inside a proof block —
-  `\begin{proof}`…`\end{proof}`, or a line starting "Proof." up to an end-of-proof mark
-  (∎, □, `\qed`) or the next heading — in a matching `.md` or `.tex` file. Default
-  reviewers: `proof-referee` and `claim-auditor`.
+  `\begin{proof}`…`\end{proof}`, or a line that opens with a proof marker (`Proof.`, `Proof:`,
+  `Proof of Lemma 3.`; a Markdown heading that starts with "Proof"; an emphasised label such
+  as `**Proof of the main bound.**`; prose that merely starts with the word is not one), up to an end-of-proof mark
+  (∎, □, `\qed`) or the next heading — in a matching `.md` or `.tex` file. A `.md` file counts
+  only if it states a theorem, proposition, lemma or corollary (a heading or label such as
+  `**Lemma 2.**`, `Theorem 3.1.`, `## Proposition 4`, or `\begin{lemma}`), so a note that
+  merely holds a proof-shaped paragraph, a sketch or a quoted proof is not gated; a `.tex` file
+  always counts. `[gates.proof] statement` (a list of regexes) overrides what states a result.
+  An edit to a stated result (from its statement to its proof, the next heading, or the
+  `\end{lemma}`) counts too, in a file that holds a proof: the proof may no longer prove it.
+  Default reviewers: `proof-referee` and `claim-auditor`.
+  - **Working documents are outside it**: a work folder's `README.md` (its plan, RESUME HERE
+    and progress log) and `work/_index.md`; `plan.md` and `<topic>-plan.md`; `checkpoint.md`
+    and `<topic>-checkpoint.md`; `<topic>-brief.md` and `briefs/`; a summary written for
+    {{owner}}, `<topic>-summary.md`; anything in `scratch/`; `notes/`. They record no result,
+    so neither reviewer is required there (a sketch in a plan is reviewed when it becomes a
+    result, in the file that records it). Name such files this way; the list is the
+    `exclude` of `[gates.proof]`.
+  - **A main theorem** also needs the `red-team`: a file with a `role: main` line in its
+    frontmatter (in a `.tex` file, a `% role: main` comment), when this check fires on it
+    (`[gates.proof] main` and `main_gates`). A supporting lemma does not; elsewhere the
+    red-team is required only at a promotion{{#if modules.conjectures}} (below){{/if}}. Mark the
+    project's headline results, not every theorem.
+{{#if modules.literature}}
+- **Literature records** (`wiki/raw/**`). A record quotes a source's statements and, for a
+  pointer, may quote its proofs; re-proving them is not the project's work, so the proof check
+  skips `wiki/raw/**`. A copy can still be wrong (a reversed sign, a lost square, a dropped
+  hypothesis), and a reviewer reading the record against its source catches that. So a rule on `wiki/raw/**` asks for **one `claim-auditor` review per record version**: a new
+  record, or a changed one, needs a passing stamp at its staged content; an unchanged record, a
+  moved one (a pure rename), the folder's `_index.md` and `wiki/raw/local/` need none, and
+  neither does a full-text copy (`kind: text`, extracted by a tool, not transcribed). Brief the
+  reviewer, naming the record's path: *check the transcription of each quoted statement against
+  the source (the file in `wiki/raw/local/`, or the cited version): hypotheses, signs,
+  exponents, indices, theorem numbers. Do not re-derive any proof.* The brief is yours; the
+  reviewer's own protocol is unchanged. Why this rule and not a proof review: the question is
+  fidelity to a source, one reviewer answers it, and a record is never edited afterwards
+  (a bad extraction is ingested again as a new file), so it costs one review per source.
+{{/if}}
 {{#if modules.conjectures}}
 - **Conjecture status changes** (`[[gates.rules]]` with `status`). Who may set each status
   is in the status-authority table in
@@ -35,17 +70,34 @@ Set in `project.toml` under `[gates]`:
   with a `settled-by: <source>` line (a result settled by a cited proof) needs only the
   `claim-auditor`; that exception is the `when` / `unless` regex on the two `proved` rules.
 {{/if}}
+{{#if modules.readers}}
+- **A paper set to `release` or `submitted`** (its README, `writeups/<paper-slug>/README.md`,
+  changes its `status:` line). The reader reviewers (`provenance`, `expositor`,
+  `cold-reader`) are then required on the paper's root file, the one the README's `root:`
+  line names, at its staged content; not on the README, and not on edits to a draft. The
+  rule's `require_on = "root"` key does this. See [writeups.md](writeups.md).
+{{/if}}
 - **Any rule you add**: `[[gates.rules]]` with `paths` (globs), `gates`, and optionally
   `status` (without it, any change to a matching file triggers the rule), `exclude` (globs
-  to skip), `when` / `unless` (a regex the staged file must or must not contain), and
-  `last_look` (reviewers whose last look is needed too). Every
+  to skip), `when` / `unless` (a regex the staged file must or must not contain; also on a rule with no
+  `status`), and
+  `last_look` (reviewers whose last look is needed too), and `require_on` (a frontmatter
+  key: the reviews are required on the file that line names, relative to the matching
+  file's folder, instead of on the matching file). Every
   name in `gates` must be a key of `[gates.verdicts]`: `bin/gate-stamp` refuses any other
   name, so a rule naming one could never be satisfied. `[gates.proof] enabled = false`
-  switches off the proof-block check.
+  switches off the proof-block check. A staged binary file (a PDF) that a rule with `status`
+  covers is refused: the status is read from the text's frontmatter, which a binary has
+  none of. Move it out of the rule's paths (or into its `exclude`), or commit its source text
+  instead. A binary under no status rule is not read.
 
 Every other commit passes the review check untouched{{#if modules.questions}}; `bin/question-check` still runs (see Owner levers){{/if}}.
 
 ## The flow
+
+Before step 1, run `bin/check-changed` once over everything staged or changed (the mechanical
+scans, one report by file), not each scan before each stamp; a reviewer then sees text the scans
+have already cleaned.
 
 1. Dispatch the reviewer with the **target file's path named in its brief**. The hook
    `hooks/gate-dispatch-log.py` records `{gate, path, content hash}` in
@@ -53,16 +105,20 @@ Every other commit passes the review check untouched{{#if modules.questions}}; `
 {{#if harness.cap.spawn_brief_visible}}
    It fires when a new reviewer agent is spawned (the agent
    type names the gate; failing that, exactly one reviewer name must appear in the brief),
-   and it records each existing project file the brief names.
+   and it records each existing project file the brief names. A follow-up message to a
+   reviewer that is already running is **not** a dispatch and is not recorded: spawn the
+   reviewer again on the new text.
 {{else}}
    This harness hides a spawned agent's brief from hooks, so the record is made when the
    reviewer **finishes**: from the `Reviewed: <path>` first line of its reply (every
    reviewer is instructed to write one), with the hash of the file at that moment. If the
    reviewer leaves that line out, every project file its reply names is recorded instead.
+   Every reply is recorded, a follow-up's reply included, so the log cannot tell a follow-up
+   message to a reused reviewer from a new dispatch. That is a limit of the log on this
+   harness, not permission: a re-review goes to a fresh reviewer (the gate-chain skill), and
+   the gate cannot check that rule here.
 {{/if}}
-   A follow-up message to a
-   reviewer that is already running is **not** a dispatch and is not recorded: spawn the
-   reviewer again on the new text. If you give the reviewer a section extract, still name
+   If you give the reviewer a section extract, still name
    the target file in the brief, so the dispatch is recorded against it.
 2. When it returns, run `bin/gate-stamp <gate> <path> <VERDICT> -` with
    the reviewer's full reply, word for word, on standard input, whatever the verdict:
@@ -79,7 +135,12 @@ Every other commit passes the review check untouched{{#if modules.questions}}; `
    `bin/gate-stamp --list <path>` shows every review of the file, and a dispatch with no
    verdict recorded shows as a hole. It refuses if that gate was never dispatched on the
    file's current content, if the word is neither passing nor failing for that gate (a
-   typo), or if a passing excerpt holds a caveat phrase (below).
+   typo), if a passing excerpt holds a caveat phrase (below), or if the same gate already
+   failed this content and no dispatch of it is recorded since the failing stamp: a pass on
+   text a reviewer failed comes from a fresh reviewer.{{#if harness.cap.spawn_brief_visible}} Only spawning a reviewer writes a
+   dispatch row, so a verdict that came back by follow-up message to the reviewer that failed
+   the text is refused, even when the text did not change.{{else}} On this harness a follow-up's
+   reply writes a dispatch row too, so this does not catch a reused reviewer.{{/if}}
 3. Stage and commit. The pre-commit check hashes the **staged** content of each file that
    needs review and wants a dispatch and a passing stamp for that exact content.
 
@@ -103,11 +164,20 @@ review. A last look answers one question, so it never stands in for the reviewer
 it satisfies only a `last_look` requirement. `bin/gate-stamp --new-cycle <path> "<what is new>"` starts a new count for a file:
 run it when you record the claim at the end of a cycle, or when new evidence or a new proof
 arrives. `--list <path>` prints each gate's reviews this cycle.
+`--interrupted <gate> <path> "<cause>"` records a review cut off before its verdict (a usage
+limit, a tool failure): neither a pass nor a fail (a later verdict needs no new dispatch, no
+failing review is overruled by it, the limit ignores it), and `--list` shows it until a
+verdict follows.
 
 If you edit the file after the review, the stamp is stale and the commit is refused: the
 reviewer has not seen what you are committing. Re-dispatch on the new text. This is the
 mechanical form of the rule "never write a verdict label until the reviewer re-ran on the
-revised text".
+revised text". One exception: the `proof-referee`'s dispatch and stamp are keyed to the
+file's stated results and proof blocks (`[gates.proof] keyed`), so an edit to the header or
+the prose leaves its stamp current, and an edit to a statement or a proof makes it stale.
+The other reviewers read the whole file, and their stamps are on the whole file. A stamp
+recorded before keys existed has none: it holds for the exact content it names, and the
+first edit after it asks for one new referee review.
 
 When refused, the message names each file, the missing or stale review, and what to do.
 `refuse = "always"` (the default) refuses every time; `refuse = "once"` lets an identical
@@ -171,3 +241,9 @@ It lets the commit through (fails open) and prints a WARNING, with the traceback
 `logs/state/hook-errors.log`. A gate that wedges every commit would be switched off; a gate
 that fails silently would be trusted when it should not be. Fix the cause and re-run
 `bin/selftest`.
+
+The check needs Python 3.11 or newer. git starts it with the first `python3` on the path,
+which can be older (macOS's own is 3.8 or 3.9); the check then re-runs itself under the
+newest Python 3.11+ it finds (`HOOK_PYTHON`, `python3.1x` on the path, `/opt/homebrew/bin`,
+`/usr/local/bin`), as the hooks and the `bin/` scripts do. With none found it warns that the
+commit was not checked.

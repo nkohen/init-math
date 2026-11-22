@@ -14,7 +14,7 @@ harness = "{{harness.name}}"
 [tiers]
 # Which model plays each role. Reviewers must never run on a weaker model than the author
 # of what they review. Recorded at init: the main thread's model ({{#if harness.is_claude}}`.claude/settings.json`{{else}}`.codex/config.toml`{{/if}}) and
-# each agent file's model were set from these, and
+# each agent file's model were set from these{{#if harness.is_claude}}{{#if modules.gates}} (except the proof-referee's and the severity-check's, pinned to sonnet at high effort){{/if}}{{/if}}, and
 # {{#if modules.usage}}only bin/usage-report reads this table later (to label models by tier){{else}}nothing reads this table later{{/if}}. To change a model, edit those files ({{#if harness.is_claude}}`.claude/agents/*.md`, `model:`{{else}}`.codex/agents/*.toml`, `model =`{{/if}}).
 strong = {{toml.tiers.strong}}
 worker = {{toml.tiers.worker}}

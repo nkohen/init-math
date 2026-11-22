@@ -14,6 +14,11 @@ commit, when to stop, what is the owner's) live in COORDINATOR.md, which no disp
 needs. A SessionStart hook's added context reaches the main session only (probe 2026-10-31:
 a subagent saw AGENTS.md but not this text), so this hook prints COORDINATOR.md there.
 
+Registered once more with `--procedures`: it then prints the owner's standing procedures
+(notes/procedures.md: the sections that hold at least one procedure line), so the answers and
+corrections the owner has made standing are in the coordinator's context from the start
+rather than read when someone remembers to. With no procedure lines yet it prints nothing.
+
 Not a nudge: HOOKS_QUIET=1 does not silence it, since without it the coordinator would work
 without its rules. If COORDINATOR.md is missing, it says so instead. Fails open, loudly
 (hooks/_payload.py); AGENTS.md then tells the coordinator to read the file itself.
@@ -27,6 +32,7 @@ import _payload  # noqa: E402
 
 HOOK = "coordinator-context"
 FILE = "COORDINATOR.md"
+PROCEDURES = "notes/procedures.md"
 PARTS = 3      # registrations in core/module.toml; bin/selftest checks the file fits
 LIMIT = 9000   # characters per part, header included, under the harness's ~10,000
 
@@ -79,6 +85,31 @@ def context(root: str, k: int) -> str | None:
     return head + ps[k - 1] + tail
 
 
+def procedures(root: str, limit: int = LIMIT) -> str | None:
+    """The procedure sections of notes/procedures.md (a `## ` heading with at least one `- `
+    line under it), with a header; None when there are none or the file is missing."""
+    try:
+        text = (Path(root) / PROCEDURES).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    keep, head, body = [], None, []
+    for line in text.splitlines() + ["## "]:
+        if line.startswith("## "):
+            if head is not None and any(b.lstrip().startswith(("- ", "* ")) for b in body):
+                keep.append("\n".join([head, *body]).rstrip())
+            head, body = line, []
+        elif head is not None:
+            body.append(line)
+    if not keep:
+        return None
+    out = (f"[{HOOK}] The owner's standing procedures, from {PROCEDURES} (take each answer they "
+           "give; only the owner edits that file):\n\n" + "\n\n".join(keep))
+    if len(out) > limit:
+        cut = out.rfind("\n", 0, limit - 200)
+        out = out[:cut] + f"\n\n[{HOOK}] {PROCEDURES} continues: read the rest of it now."
+    return out
+
+
 def part_arg(argv: list[str]) -> int:
     for i, a in enumerate(argv):
         if a == "--part" and i + 1 < len(argv):
@@ -89,7 +120,10 @@ def part_arg(argv: list[str]) -> int:
 def main(ev):
     if ev.agent_type:
         return  # a subagent's session: the coordinator's rules are not its own
-    text = context(ev.root, part_arg(sys.argv))
+    if "--procedures" in sys.argv:
+        text = procedures(ev.root)
+    else:
+        text = context(ev.root, part_arg(sys.argv))
     if text:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                                  "additionalContext": text}}))

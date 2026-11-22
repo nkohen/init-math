@@ -20,6 +20,12 @@ environment variable says otherwise.
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
 import datetime as _dt
 import json
@@ -239,6 +245,21 @@ def selftest() -> int:
         checks.append(("miss exits 1", rc == 1))
         rc, out = run("coverage")
         checks.append(("coverage counts objects", rc == 0 and "1 distinct objects" in out))
+        rc, out = run("append", "cache/results/neg.tsv", "5", "6", "slope", "-3/5", "hand")
+        checks.append(("a value like -3/5 is a value, not an option", rc == 0 and "appended" in out))
+        rc, out = run("append", "cache/results/neg.tsv", "7", "8", "slope", "-0.5", "hand")
+        rc2, out2 = run("append", "cache/results/neg.tsv", "7", "9", "slope", "-1e-3", "hand")
+        checks.append(("-0.5 and -1e-3 are accepted as values", rc == 0 and rc2 == 0))
+        rc, out = run("append", "cache/results/neg.tsv", "-2", "4", "slope", "-inf", "hand", "--force")
+        checks.append(("a key starting with - is accepted, with --force after it", rc == 0))
+        rc, out = run("lookup", "5", "6", "--quantity", "slope")
+        checks.append(("the stored negative value reads back", rc == 0 and "slope\t-3/5" in out))
+        rc, out = run("lookup", "-2", "4")
+        checks.append(("lookup with a negative key", rc == 0 and "-inf" in out))
+        rc, out = run("lookup", "5", "6", "--quantity", "-3/5")
+        checks.append(("--quantity takes a dash-led value (a miss, exit 1, not a usage error)", rc == 1))
+        rc, out = run("lookup", "--help")
+        checks.append(("--help still prints usage", rc == 0 and "usage" in out.lower()))
         (root / "project.toml").write_text('[cache]\nkey_columns = ["a", "b"]\ncanonicalizer = "exit 5"\n')
         rc, out = run("lookup", "1", "3")
         checks.append(("a failing canonicalizer exits 4, not 1", rc == 4 and "canonicalizer failed" in out))
@@ -248,9 +269,31 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+_VAL = "\x1f"  # marks an argument that looks like an option but is a value
+
+
+def protect_values(argv: list[str]) -> list[str]:
+    """Let values that start with `-` (-3, -0.5, -3/5, -1e-3, -inf) through argparse, which takes
+    anything dash-led but a bare number for an option. A single-dash token is a value unless it is
+    -h; a `--word` stays an option. (argparse reads `--` as "all the rest are positional", too.)"""
+    return [_VAL + a if len(a) > 1 and a[0] == "-" and a[1] != "-" and a != "-h" else a for a in argv]
+
+
+def unprotect(args) -> None:
+    def fix(v):
+        if isinstance(v, str):
+            return v[1:] if v.startswith(_VAL) else v
+        if isinstance(v, list):
+            return [fix(x) for x in v]
+        return v
+    for k, v in vars(args).items():
+        setattr(args, k, fix(v))
+
+
 def main(argv: list[str]) -> int:
     if "--selftest" in argv:
         return selftest()
+    argv = protect_values(argv)
     ap = argparse.ArgumentParser(prog="cache", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
@@ -265,6 +308,7 @@ def main(argv: list[str]) -> int:
     apd.add_argument("--force", action="store_true", help="replace a conflicting row in TABLE")
     sub.add_parser("coverage", help="rows and distinct objects per table")
     args = ap.parse_args(argv)
+    unprotect(args)
     root = project_root(args.root)
     return {"lookup": cmd_lookup, "append": cmd_append, "coverage": cmd_coverage}[args.cmd](root, args)
 

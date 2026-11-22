@@ -74,6 +74,8 @@ _MOVE_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The kinds of support an argued claim may name (docs/discipline/informal-arguments.md); a
 # project adds its own through `arguments.labels`.
 DEFAULT_LABELS = ("heuristic", "moral", "conditional", "model-only", "analogy")
+# How a name in SEARCH-ALIASES.md's "Problem names" table relates to the project's problem.
+PROBLEM_RELATIONS = ("same problem", "special case", "more general", "different problem")
 # The kinds of example a question's examples bank keeps (its `## Examples` lines).
 EXAMPLE_KINDS = ("simplest", "structured", "breakers", "outside")
 # The moves the attempts module registers itself; a seeded project move may not reuse an id.
@@ -190,7 +192,13 @@ def validate(a: dict) -> dict:
     gc = cx.get("git_commits", True)
     if not isinstance(gc, bool):
         raise AnswersError("codex.git_commits must be true or false")
-    out["codex"] = {"git_commits": gc}
+    # Codex only: may agents' commands reach the network (to fetch papers)? Default True
+    # (owner decision 2026-11-11): a domain allowlist cannot cover the pages that host papers.
+    # Stored answers from before the question get the default.
+    net = cx.get("network", True)
+    if not isinstance(net, bool):
+        raise AnswersError("codex.network must be true or false")
+    out["codex"] = {"git_commits": gc, "network": net}
 
     s = a.get("stack") or {}
     pa = s.get("proof_assistant", "none")
@@ -350,8 +358,28 @@ def validate(a: dict) -> dict:
         moves.append({"id": mid, "says": says, "when": str(mv.get("when", "")).strip(),
                       "example": str(mv.get("example", "")).strip(),
                       "construction": mv.get("construction") is True})
+    # Names the project's problem goes by, and near-names that are different problems
+    # (SEARCH-ALIASES.md, "Problem names"); offered in the interview when the owner names it.
+    pnames = []
+    given_names = seeds.get("problem_names") or []
+    if not isinstance(given_names, list):
+        raise AnswersError("seeds.problem_names must be a list of {name, relation, note}")
+    for i, pn in enumerate(given_names):
+        if not isinstance(pn, dict):
+            raise AnswersError(f"seeds.problem_names[{i}]: an object with name, relation, note")
+        nm = " ".join(str(pn.get("name", "")).split())
+        rel = " ".join(str(pn.get("relation", "")).split()).lower()
+        note = " ".join(str(pn.get("note", "")).split())
+        if not nm:
+            raise AnswersError(f"seeds.problem_names[{i}]: 'name' is required")
+        if rel not in PROBLEM_RELATIONS:
+            raise AnswersError(f"seeds.problem_names[{i}] ({nm}): 'relation' must be one of "
+                               f"{list(PROBLEM_RELATIONS)}")
+        if "|" in nm + note:
+            raise AnswersError(f"seeds.problem_names[{i}] ({nm}): no '|' (it becomes a table row)")
+        pnames.append({"name": nm, "relation": rel, "note": note})
     out["seeds"] = {"questions": qs, "conjectures": cs, "sources": srcs, "active_question": aq,
-                    "moves": moves}
+                    "moves": moves, "problem_names": pnames}
 
     fp = a.get("field_profile") or {}
     if not isinstance(fp, dict) or set(fp) - {"small_cases_informative", "construction"}:

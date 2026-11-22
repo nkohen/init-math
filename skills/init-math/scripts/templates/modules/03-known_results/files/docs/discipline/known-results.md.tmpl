@@ -47,6 +47,16 @@ never covered.
 *Anti-scope:* you may restate it in the project's notation, as long as the content is
 unchanged.
 
+**Identify the problem by its defining conditions, not its name.** The `scope:` line states
+the class of objects and the conditions that define the problem the source solves. When the
+source calls the project's problem by another name, or uses one of the project's names for a
+different problem, the scope line says so, and the name goes in the "Problem names" table of
+`SEARCH-ALIASES.md` (same problem, special case, more general, or different problem).
+*Why:* one problem often has several names, and similar names often belong to different
+problems. A search by name misses the paper that already proves the result, and finds papers
+that are about something else.
+*Anti-scope:* a name the literature uses consistently for one problem needs no note.
+
 **A claim with no source you have read is a seed to verify, not a fact.** Catalog comments
 and formulas with no reference, a remark in a talk, a sentence in a survey, and a search
 agent's summary of a paper all go under "Seeds to verify", with where each was seen. Move
@@ -90,11 +100,25 @@ one family is a reason to expect something in another, not evidence for it.
 
 **Look here before testing, proving, or claiming novelty.**{{#if modules.attempts}} (principle: known-results-first){{/if}} Search the catalog for the
 object and for the property before designing a check, and before writing that a result
-is new.{{#if modules.literature}} A general lemma, inequality or method has no object, so it is not here: search
+is new, under every name in the "Problem names" table.{{#if modules.literature}} A general lemma, inequality or method has no object, so it is not here: search
 the literature articles in `wiki/concepts/` for the statement or method too.{{/if}} If the catalog has nothing, that is not proof the result is unknown: it means the
 literature search has not been done yet.
 *Why:* re-deriving a known theorem costs a session, and calling it new costs credibility.
 *Anti-scope:* a quick sanity computation (seconds) does not need a catalog search first.
+
+**Every worker or proof brief records the check: `Known-results checked:`.** List the records
+consulted, or write "none relevant". A record whose result covers the task (the same
+statement, or a more general one of which the task is a special case) goes in as "cite,
+don't re-prove: <record, result>"; re-proving it needs a stated reason (a different method
+is the point, the source's proof has a gap, the owner asked for the project's own proof).
+{{#if modules.tiers}}
+Where the harness lets hooks read a brief, the `agent-brief-lint` hook asks for the line when
+a worker or proof brief lacks it, and for "cite" or a reason when it names a record. A worker
+whose brief has no such line does the lookup itself and reports it.
+{{/if}}
+*Why:* a rule to look first is easy to skip under the pressure of a dispatch; a field in the
+brief makes the lookup visible, and a matching record stops a proof attempt before it starts.
+*Anti-scope:* briefs for reviews, searches and write-ups that prove nothing.
 
 {{#if modules.attempts}}
 **When a result lands, sweep it across the dead lines and the open questions.** Run

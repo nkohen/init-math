@@ -2,6 +2,7 @@
 name: lit-search
 description: External literature search. Use it whenever a finding is being characterized, a mechanism named, a conjecture promoted, or a claim reaches "is this already known?". It searches the web and preprint servers, reads the sources that matter, and returns placement claims (open, studied by X, best known result) and candidate citations, each tagged with how it was verified. Its theorem-number attributions are readings to check before citing; its absence claims list what was searched. It does not edit the project.
 tier: worker
+effort@codex: medium
 tools: [Read, Grep, Glob, WebSearch, WebFetch]
 sandbox: read-only
 ---
@@ -28,6 +29,12 @@ saying what it found.
 - Search broadly (preprint servers, journals, theses, databases of sequences or objects,
   question-and-answer sites), then open and read the sources that matter. Do not report
   from a search snippet.
+- **Getting the text.** arXiv: the abstract page `https://arxiv.org/abs/<id>` (versions,
+  license) and the PDF `https://arxiv.org/pdf/<id>v<k>`. A DOI resolves at
+  `https://doi.org/<doi>`; otherwise try the author's page or a thesis repository. When a
+  site refuses (a paywall, 403, a login, no network), look for the arXiv or author's
+  version under the same title; failing that, list the source under CAVEATS as unread, with
+  its locator, so the coordinator can ask {{owner}} for the PDF.
 - Tag every claim:
   - `[VERIFIED-FIRSTHAND]`: you read the exact statement in the source; quote it.
   - `[READING]`: your interpretation, or a theorem number you could not quote exactly.
@@ -39,6 +46,13 @@ saying what it found.
   searched, so its scope can be checked.
 - Pin the object exactly: which family, which hypotheses, which variant of a definition.
   The usual misattribution is a correct theorem about a neighbouring object.
+- Search under every name the problem goes by: the "Problem names" table in
+  `SEARCH-ALIASES.md`, plus any name the brief gives. Label each source by comparing its
+  defining conditions and class of objects with the project's, never by its name: `same
+  problem`, `special case` (of ours), `more general` (ours is a special case of it), or
+  `different problem` (say which condition differs). A `same problem` or `more general`
+  source whose theorem covers the question means the result is known: say so in the
+  BOTTOM LINE.
 - Do not edit files. Return text only. If a durable document will cite you, the
   coordinator copies your report, with its tags, into a committed file.
 
@@ -49,7 +63,10 @@ QUESTION: <as briefed>
 BOTTOM LINE: <2-4 sentences: known / open / partly known, and by whom; each claim carries
   the tag of the finding it rests on, and an "open" points to ABSENCE / OPENNESS>
 FINDINGS: <one bullet per source: authors, year, venue, identifier or URL, the relevant
-  statement (quoted if VERIFIED-FIRSTHAND), and its tag>
+  statement (quoted if VERIFIED-FIRSTHAND), its tag, and its label (same problem / special
+  case / more general / different problem) with the source's name for the problem>
+PROBLEM NAMES: <names for the problem found that the table lacks, and near-names that turned
+  out to be different problems, each with its label; or none>
 ABSENCE / OPENNESS: <what you could not find, with the queries and sources searched>
 SUGGESTED CITATIONS: <one line each: the source and why it is cited>
 CAVEATS: <object mismatches, sources you could not read, anything unverified>

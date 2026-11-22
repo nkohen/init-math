@@ -7,8 +7,8 @@ interview are in the [README](../README.md).
 
 The interview writes a new folder: plain text files in a git repository on your machine,
 with no remote. It is yours: you can read and edit every file, and init-math plays no part
-afterwards. The agents keep everything that matters in these files, so a new session picks
-up where the last one stopped.
+afterwards unless you upgrade the project (below). The agents keep everything that matters
+in these files, so a new session picks up where the last one stopped.
 
 The project has two layers. **The core** is always there. **Modules**, 21 of them, add
 one mechanism each, such as the question registry, the reviewers or the reflection loop.
@@ -26,9 +26,11 @@ under `docs/discipline/`, scripts in `bin/`, automatic checks, skills or reviewe
   the mechanical scans and the reflection loop. Some modules need others: the conjecture
   ledger needs the question registry; lines of attack need the question registry and the
   model tiers.
-- **Later.** init-math never updates a project after creating it. To add a module you left
-  out, ask an agent to apply it by hand from init-math's source; your project's
-  `docs/OWNER.md` ("Turning a module on later") says how.
+- **Later.** A newer init-math can upgrade a project: it renders the project's stored
+  answers again and merges the result in with git, keeping your changes and listing the
+  files where yours and the new version collide (SETUP-GUIDE.md, "Upgrading a project made
+  with an older init-math"). The same route adds a module you left out: switch it on in
+  `docs/init-answers.json`, commit, and upgrade.
 
 A few automatic checks exist only on Claude Code, because Codex hides from hooks what they
 need to see; this page notes them.
@@ -88,6 +90,16 @@ one for good.
   Throwaway files go in its `scratch/`, which git ignores; a manuscript never does. A
   nudge fires when an agent first drops a working file into `notes/` (for standing notes
   only).
+- **`writeups/<paper-slug>/`**, one folder per paper: its source, and a README with its
+  status (`draft`, `release`, `submitted`, `superseded`), page count, target length, and its
+  Goals and Motivation in your own words. Text you asked to remove goes to `cut/`;
+  `writeups/_index.md` says which papers are current. There are no versioned copies: git
+  keeps the versions. `bin/build-paper` builds the PDF and writes the page count into the
+  README.
+- **`notes/procedures.md`**, your standing answers to questions an agent would otherwise
+  ask (how large a first run should be, how you want proofs written). Only you edit it; a
+  correction you give twice comes back as a proposed line. The main session reads it at
+  its start.
 - **`bin/selftest`** checks the setup's files: hooks compile and pass their tests, scripts
   pass theirs. Run it after changing a hook, a script or `project.toml`.
 - **`bin/doctor`** checks the live session: the agent started in this folder, hooks run,
@@ -95,7 +107,10 @@ one for good.
 - **The `getting-started` skill** walks you through your first session.
 
 On Claude Code, scripts in `bin/` that only check or record are pre-approved, so agents
-run them without asking you.
+run them without asking you. `bin/replace` makes an exact-text edit and reads it back, for
+edits a patch tool gets wrong (LaTeX, long lines); the Codex guide names it. On Codex,
+agents' commands may reach the network, to fetch papers, unless you said no in the
+interview.
 
 ## Direction
 
@@ -156,7 +171,11 @@ anything: it may be settled. Each entry records source, section or theorem numbe
 accessed, and whether it was read firsthand or from a summary. A claim nobody has read a
 source for stays a *seed to verify*. Only a firsthand reading may settle a conjecture. An
 entry can say it `settles:` or `suggests:` a conjecture; the scans check the conjecture links
-back.
+back. Each entry states its problem by the class of objects and the defining conditions,
+and the "Problem names" table in `SEARCH-ALIASES.md` lists other names for the same problem
+(and the same name used for a different one), which the literature search searches too. A
+brief for a worker or a proof says which entries it checked (`Known-results checked:`), so
+a known result is cited rather than proved again.
 
 ### Literature wiki
 
@@ -193,10 +212,21 @@ How it runs:
   goes to the proof-referee first. Each reviewer's fixes are applied before the next one.
 - Each reviewer ends with a one-word verdict; only the passing word lets work go on. A
   report lists each problem with its fix, marked major or minor. The proof-referee passes a
-  proof whose points are all minor; you apply them without another review.
+  proof whose points are all minor; you apply them without another review. On Claude Code,
+  when the proof-referee fails a proof, a `severity-check` agent rules on each point it
+  rated major; if none stays major, the review counts as passed with minor points.
 - Review scales to the claim: one computed fact gets a recheck, not the chain. After three
   reviews of one document by one reviewer, the claim is recorded at the strength the last
   review supports, with its open issues listed.
+- What needs review: the proof-referee's pass covers the stated results and their proofs,
+  so editing a header or the surrounding prose does not call for a new review. Working
+  documents (plans, checkpoints, briefs, `scratch/`, `notes/`) need none, and a new or
+  changed literature record gets one check of its quoted statements. The red-team is
+  required on promotions and on main theorems (`role: main`), not on supporting lemmas.
+- A re-review after a fail goes to a new reviewer with the full brief, never as a follow-up
+  to the one that failed it (on Claude Code the commit gate enforces it).
+- When you find an error in text a reviewer passed, a `review-miss:` line records it, and
+  the program review counts misses per reviewer.
 - An argument that convinces but is not a proof is recorded as an *argued claim*: labelled,
   usable as evidence, never as a result.
 - Nudges: when a reviewer gets a whole document over 400 lines (send a section); on Claude
@@ -210,10 +240,23 @@ Asks of you: decide the promotions agents propose.
 Three more reviewers, for a write-up people outside the project will read. The write-up is
 a separate document, drafted from the internal record once its findings are settled.
 
-- `provenance` marks each result and technique as new, your prior work, or classical, and
-  recommends citations.
+- `provenance` marks each result and technique as new, your prior work, or classical,
+  recommends citations, and checks the stated relation to prior work in both directions:
+  under-crediting or overstating it fails the write-up.
 - `expositor` reads as a mathematician who wants to learn from and reuse the work.
 - `cold-reader` reads with no project context and lists what a stranger cannot follow.
+- The `manuscript-audit` skill, when you ask for an audit of a whole paper: correctness of
+  every result first (proof-referees one group of statements at a time, stress tests, repairs
+  attempted before reporting), then novelty (does a result follow from a cited theorem?),
+  the literature, completeness, strength, simplification, notation, the paper's Goals and
+  each section's length. It ends with a report of issues rated Critical, Major, Moderate or
+  Minor, an overall assessment, a dependency map and a numbered list of decisions for you.
+  Its first step, `bin/statement-inventory`, lists the paper's numbered statements, what
+  each uses, and any reference to a statement that does not exist or proofs that rely on
+  each other in a circle.
+
+They run when a paper's README turns to `release` or `submitted`, not on every edit of a
+draft.
 
 Asks of you, optionally: in `docs/discipline/exposition.md`, list your published papers (so
 write-ups cite rather than re-derive them) and name a paper whose writing you want
@@ -226,6 +269,13 @@ spends effort. Always on; most only report.
 
 - `bin/hedge-scan`: does each headline carry the qualifiers of the body beneath it?
 - `bin/define-check`: invented codes and notation used without a definition.
+- `bin/term-scan`: terms in a manuscript or long reply that the owner never used, the
+  glossary does not define and common English does not cover.
+- `bin/notation-register`: lists the symbols a manuscript defines, where, and any defined
+  twice or differently in an appendix; the register is a working file, never part of the paper.
+- `bin/hedge-scan --paper`: flags, as a problem, each phrase in a manuscript that concedes
+  more about its novelty than the facts support, each citation in the abstract and each symbol
+  table.
 - `bin/math-hygiene-scan`: proof hygiene, such as analytic language in a formal or finite
   setting or one symbol defined twice, plus rules for your field in `project.toml`.
 - `bin/stale-status-scan`: after a claim changes, the places still stating the old one.
@@ -233,6 +283,9 @@ spends effort. Always on; most only report.
   and need backing by a real search or attempt.
 - `bin/link-check`, `bin/orphan-check`, `bin/backlink-check`: broken links, files no index
   lists, and one-way links between known results and conjectures.
+- `bin/check-changed`: runs each scan that fits once over the changed files and prints one
+  report by file (every problem; the advisories that matter first, the rest counted, `--all`
+  for all); agents run it before the first reviewer and before committing.
 
 At commit time, nudges fire on undefined codes in shared indexes, unindexed files and
 one-way links.
@@ -250,6 +303,8 @@ Editing after review means reviewing again.
   records a verdict in the reviewer's own words. A passing stamp whose text says
   "sketched" or "not yet verified" is refused unless the caveat is acknowledged.
 - `[gates]` in `project.toml` says which changes need which reviewers; you can add rules.
+  When a paper's README turns to `release` or `submitted`, the reader reviewers' passes are
+  required on its root file.
 
 Asks of you: run `bin/setup-hooks` once in any new clone (done for this copy).
 `GATE_OK=1 git commit …` commits past the gate when no review is needed; agents may not use
@@ -359,19 +414,25 @@ author it reviews.
 - On Claude Code, a nudge before the agent asks you to pick among three or more options:
   independent, cheap options it should simply do.
 
-Your manual ("Models") says how to change the models.
+On Codex each agent file also sets its reasoning effort (`medium` for workers, `high` for
+most reviewers). Your manual ("Models") says how to change the models.
 
 ### When to stop
 
 Without a "continue" from you, an agent finishes the task it was given, including the cheap
-threads inside it, and reports; it asks before starting a new direction. With one, it does
+threads inside it, and reports; it asks before starting a new direction. A report opens with
+whether the target was reached and, if not, what it now rests on; reviewers' verdicts come
+last. With one, it does
 each concrete next step and never ends on "is this a good checkpoint?". Before calling work
 "deep" or "multi-session", it lists numbered bricks, cheapest first, and tries the cheapest.
 Blocked on a hard step, it states the step as an explicit hypothesis and finishes everything
 around it. Multi-step work keeps a RESUME HERE on disk.
 
 A nudge fires when your last message was a bare "continue" and the agent is about to stop:
-it is asked once to carry on if a next step exists. `CONTINUE_NUDGE_OFF=1` switches it off.
+it is asked once to carry on if a next step exists. It also fires on a standing mandate in
+your last message ("complete X", "finish X", "stop only at a theorem or an obstruction"),
+asking the agent to carry on until X is done or it can name an obstruction.
+`CONTINUE_NUDGE_OFF=1` switches it off.
 
 ### Lines of attack
 
@@ -425,8 +486,11 @@ tested fixes to the setup. Always on.
   permission, adds a blocking or automatic check, or encodes your taste waits for your yes
   (rules in `notes/reflect-autonomy-heuristics.md`).
 - Hooks: a suggestion to run a pass when the same kind of failure keeps recurring; every
-  few turns, a question about friction not yet logged; and proposals waiting for you,
-  listed and numbered at the end of a reply.
+  few turns, a question about friction not yet logged; and a proposal an agent just made,
+  listed below its answer in the session that made it.
+- A correction you give twice becomes a proposed line in `notes/procedures.md`. The render
+  records each rule file's word count; `bin/selftest --budget` warns when one has grown more
+  than 15%, and the next pass proposes a consolidation.
 
 Asks of you: answer proposals ("yes to 1, no to 2"); "continue" leaves them waiting. Run
 the `reflect` skill now and then, or when an agent suggests it.

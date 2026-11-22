@@ -45,6 +45,33 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
+
+def _reexec_modern() -> None:
+    """Hooks need Python >= 3.11 (tomllib). A harness starts them with the first `python3` on
+    the path, which can be older (macOS's /usr/bin/python3 is 3.8 or 3.9), and every hook that
+    reads project.toml would crash before its fail-open wrapper ran. Re-run the same hook, with
+    the same arguments and the unread stdin, under the newest Python >= 3.11 found (the same
+    search as bin/_py311.py); with none found, say so on stderr and carry on."""
+    if sys.version_info >= (3, 11):
+        os.environ.pop("HOOK_PY_REEXEC", None)  # so a hook or script this one starts can re-run too
+        return
+    if os.environ.get("HOOK_PY_REEXEC"):
+        return
+    import shutil
+    names = ("python3.13", "python3.12", "python3.11")
+    cands = [os.environ.get("HOOK_PYTHON", "")] + [shutil.which(n) or "" for n in names]
+    cands += [f"{d}/{n}" for d in ("/opt/homebrew/bin", "/usr/local/bin") for n in names]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            os.environ["HOOK_PY_REEXEC"] = "1"
+            os.execv(c, [c, sys.argv[0]] + sys.argv[1:])
+    print(f"WARNING: hook {sys.argv[0]} runs under Python {sys.version.split()[0]} and no "
+          "Python >= 3.11 was found (set HOOK_PYTHON); hooks that read project.toml will "
+          "crash and be skipped", file=sys.stderr)
+
+
+_reexec_modern()
+
 # Harness tool names -> semantic action.
 _ACTIONS = {
     "Bash": "shell", "shell": "shell", "exec_command": "shell", "local_shell": "shell",
@@ -164,6 +191,68 @@ def read_event(argv: list[str] | None = None, stdin=None) -> Event:
     return normalize(payload, _harness_from_argv(argv))
 
 
+# --- briefs kept in a file ---------------------------------------------------
+# A dispatch prompt often points at its brief instead of holding it ("brief: work/x/scratch/
+# brief.md", "Read and follow scratch/brief-review.md"). The dispatch hooks read that file as
+# part of the brief, so a tie block, a scoping line or a target line written there counts.
+# A brief file is one the prompt names after "brief:", or a .md/.txt path named like a brief
+# (brief*, *-task*, a briefs/ folder: the names bin/doctor's scratch rule treats as briefs).
+# One outside the project is read only when named like a brief (agents keep briefs in a
+# scratchpad). At most three files, about 200 KB each.
+_BRIEF_NAMED = re.compile(r"\bbrief(?: file)?\s*(?::|is in|at)\s*`?([A-Za-z0-9_./~-]+\.(?:md|txt))", re.I)
+_PATHISH = re.compile(r"(?<![\w/.~-])[A-Za-z0-9_./~-]*[A-Za-z0-9_-]\.(?:md|txt)\b")
+_BRIEF_STEM = re.compile(r"(?:^|[-_.])(?:brief|task)(?:[-_.]|$)", re.I)
+BRIEF_CAP = 200_000
+# A reviewer brief names its target on a line of its own ("Reviewed: <path>", the gate-chain
+# brief form; FILE: and Target: also count). Other paths in it are cited evidence.
+TARGET_LINE = re.compile(r"^\s*(?:Reviewed|Target|FILE):(.*)$", re.M)
+_NEGATED = re.compile(r"\b(?:do not|don't|never)\s+(?:open|edit|read|review)\b", re.I)
+
+
+def brief_files(prompt: str, root: str) -> list[Path]:
+    base = Path(root).resolve()
+    named = [m.group(1) for m in _BRIEF_NAMED.finditer(prompt)]
+    out: list[Path] = []
+    for tok in named + [m.group(0) for m in _PATHISH.finditer(prompt)]:
+        p = Path(tok).expanduser()
+        try:
+            p = (p if p.is_absolute() else base / p).resolve()
+        except (OSError, RuntimeError):
+            continue
+        briefish = bool(_BRIEF_STEM.search(p.stem)) or "briefs" in p.parts[:-1]
+        inside = base in p.parents
+        if not ((tok in named and inside) or briefish) or p in out or not p.is_file():
+            continue
+        out.append(p)
+        if len(out) == 3:
+            break
+    return out
+
+
+def brief_text(prompt: str, root: str) -> str:
+    """The prompt plus the text of the brief files it points to."""
+    text = prompt
+    for p in brief_files(prompt, root):
+        try:
+            with open(p, "rb") as fh:
+                text += "\n" + fh.read(BRIEF_CAP).decode("utf-8", "replace")
+        except OSError:
+            continue
+    return text
+
+
+def target_text(text: str) -> str:
+    """The brief's target lines when it has any, else the whole text."""
+    lines = TARGET_LINE.findall(text)
+    return "\n".join(lines) if lines else text
+
+
+def negated(text: str, start: int) -> bool:
+    """Whether the mention at `start` sits in a "do not open/edit/read/review" clause."""
+    clause = max(text.rfind("\n", 0, start), text.rfind(";", 0, start), text.rfind(". ", 0, start)) + 1
+    return bool(_NEGATED.search(text[clause:start]))
+
+
 # --- responses -------------------------------------------------------------
 
 def allow() -> None:
@@ -219,11 +308,19 @@ def stop_continue(ev: Event, hook: str, key: str, message: str) -> None:
     block(f"[{hook}] {message}")
 
 
+# The session of the event being handled (set by run()): rows a hook logs record the chat
+# they came from, as bin/journal's rows do.
+_SESSION = ""
+
+
 def log(root: str, name: str, record: dict) -> None:
-    """Append one JSON line to logs/<name>.jsonl (append-only)."""
+    """Append one JSON line to logs/<name>.jsonl (append-only), tagged with the payload's
+    session id when there is one."""
     d = Path(root) / "logs"
     d.mkdir(parents=True, exist_ok=True)
     rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
+    if _SESSION and "session" not in rec:
+        rec.update(session=_SESSION, session_src="payload")
     with open(d / f"{name}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
 
@@ -263,6 +360,8 @@ def run(main, hook: str) -> None:
         _fail(hook, project_root(os.getcwd()))
         return
     mark_alive(ev)
+    global _SESSION
+    _SESSION = ev.session_id
     try:
         main(ev)
     except SystemExit:

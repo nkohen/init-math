@@ -1,0 +1,143 @@
+\documentclass{amsart}
+\usepackage{amsmath,amssymb,amsthm}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+
+\title{Three colours for graphs of maximum degree three}
+
+\begin{document}
+
+\begin{abstract}
+We prove that every connected graph of maximum degree at most three, other than the
+complete graph on four vertices, has a proper colouring with three colours. The proof
+refines the greedy ordering argument of~\cite{Lo75}.
+\end{abstract}
+
+\maketitle
+
+\section*{Notation}
+
+\begin{tabular}{ll}
+$G$ & a finite simple graph \\
+$\Delta(G)$ & the maximum degree of $G$ \\
+$\chi(G)$ & the chromatic number of $G$ \\
+$K_4$ & the complete graph on four vertices \\
+\end{tabular}
+
+\section{Introduction}
+
+Graphs are finite and simple. A \emph{proper colouring} of a graph with $k$ colours gives
+each vertex one of $k$ colours so that adjacent vertices receive different colours; the
+chromatic number $\chi(G)$ of a graph $G$ is the least $k$ for which such a colouring exists,
+and we write $\Delta(G)$ for the maximum degree of a vertex of $G$.
+
+\begin{theorem}\label{thm:main}
+If $G$ is a connected graph with $\Delta(G) \le 3$ and $G$ is not $K_4$, then
+$\chi(G) \le 3$.
+\end{theorem}
+
+The complete graph $K_4$ is a genuine exception: its four vertices are pairwise adjacent,
+so $\chi(K_4) = 4$. For graphs of larger maximum degree the classical bound is the
+following.
+
+\begin{theorem}[Brooks~\cite{Br41}]\label{thm:brooks}
+If $G$ is a connected graph that is neither a complete graph nor a cycle of odd length,
+then $\chi(G) \le \Delta(G)$.
+\end{theorem}
+
+Our argument for Theorem~\ref{thm:main} is direct and uses only orderings of the vertices.
+To our knowledge, Theorem~\ref{thm:main} is new. Section~\ref{sec:order} treats graphs with
+a vertex of small degree or a cut vertex, Section~\ref{sec:two} the remaining case, and
+Section~\ref{sec:proof} assembles the proof.
+
+\section{Orderings}\label{sec:order}
+
+Let $\Delta(G)$ denote the largest degree of a vertex of $G$.
+
+\begin{definition}\label{def:greedy}
+Given an ordering $v_1, \dots, v_n$ of the vertices of a graph, the \emph{greedy colouring}
+gives $v_i$ the least positive integer not already given to a neighbour $v_j$ with $j < i$.
+\end{definition}
+
+\begin{lemma}\label{lem:greedy}
+If every vertex of a graph has at most $k - 1$ neighbours earlier than itself in an
+ordering of its vertices, then the greedy colouring for that ordering uses at most $k$
+colours.
+\end{lemma}
+
+\begin{proof}
+When $v_i$ is coloured, at most $k - 1$ colours appear on its earlier neighbours, so one of
+the colours $1, \dots, k$ is free (Definition~\ref{def:greedy}).
+\end{proof}
+
+\begin{lemma}\label{lem:low}
+If $G$ is a connected graph with $\Delta(G) \le 3$ and some vertex of $G$ has degree at
+most two, then $\chi(G) \le 3$.
+\end{lemma}
+
+\begin{proof}
+If $G$ has a cut vertex, Lemma~\ref{lem:cut} applies. Otherwise choose a vertex $u$ of
+degree at most two and order the vertices by non-increasing distance from $u$, ending with
+$u$. Each vertex other than $u$ has a neighbour one step closer to $u$, which comes later,
+so it has at most two earlier neighbours; and $u$ has at most two neighbours in all. By
+Lemma~\ref{lem:greedy} with $k = 3$, the greedy colouring uses at most three colours.
+\end{proof}
+
+\begin{lemma}\label{lem:cut}
+If $G$ is a connected graph with $\Delta(G) \le 3$ that has a cut vertex, then
+$\chi(G) \le 3$.
+\end{lemma}
+
+\begin{proof}
+Choose a cut vertex $c$. Each component of $G - c$, together with $c$ and its edges to
+that component, is a connected subgraph in which $c$ has degree at most two, since $c$ has
+at most three neighbours and they lie in at least two components. By
+Lemma~\ref{lem:low} each of these subgraphs has a proper colouring with three colours.
+Permute the colours in each so that $c$ receives colour $1$ everywhere; the colourings
+then agree at $c$ and together give a proper colouring of $G$.
+\end{proof}
+
+\section{Graphs without a cut vertex}\label{sec:two}
+
+\begin{lemma}\label{lem:triple}
+If $G$ is a $2$-connected graph in which every vertex has degree three and $G$ is not
+$K_4$, then $G$ has a vertex $u$ with two non-adjacent neighbours $v$ and $w$ such that
+$G - \{v, w\}$ is connected.
+\end{lemma}
+
+\begin{proof}
+Since $G$ is connected, regular and not complete, some vertex has two non-adjacent
+neighbours. If $G$ is $3$-connected, any such vertex $u$ and pair $v$, $w$ will do, since
+removing two vertices leaves $G$ connected. Otherwise $G$ has a separating pair
+$\{u, x\}$, and by Lemma~\ref{lem:separate} the vertex $u$ has a neighbour $v$ in one
+component of $G - \{u, x\}$ and a neighbour $w$ in another, chosen so that neither $v$
+nor $w$ is a cut vertex of $G - u$. Then $v$ and $w$ are non-adjacent, and $G - \{v, w\}$
+is connected because $u$ still reaches every component through $x$.
+\end{proof}
+
+\section{Proof of the main theorem}\label{sec:proof}
+
+\begin{proof}[Proof of Theorem~\ref{thm:main}]
+If some vertex of $G$ has degree at most two, Lemma~\ref{lem:low} applies. Otherwise every
+vertex has degree three. If $G$ has a cut vertex, Lemma~\ref{lem:cut} applies. Otherwise
+$G$ is $2$-connected and Lemma~\ref{lem:triple} gives $u$, $v$ and $w$. Order the vertices
+with $v$ and $w$ first, then the other vertices of $G - \{v, w\}$ by non-increasing
+distance from $u$ in $G - \{v, w\}$, ending with $u$. The greedy colouring gives $v$ and
+$w$ colour $1$, as they are not adjacent. Each vertex after them other than $u$ has a later
+neighbour, so at most two earlier ones, and receives a colour in $\{1, 2, 3\}$ as in
+Lemma~\ref{lem:greedy}. Two of the three neighbours of $u$, namely $v$ and $w$, share
+colour $1$, so at most two colours are blocked at $u$, and $u$ also receives a colour in
+$\{1, 2, 3\}$.
+\end{proof}
+
+\begin{thebibliography}{9}
+\bibitem{Br41} R. L. Brooks, On colouring the nodes of a network, Proc. Cambridge Philos.
+Soc. 37 (1941), 194--197.
+\bibitem{Lo75} L. Lov\'asz, Three short proofs in graph theory, J. Combin. Theory Ser. B
+19 (1975), 269--271.
+\end{thebibliography}
+
+\end{document}

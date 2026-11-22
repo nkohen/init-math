@@ -2,6 +2,7 @@
 name: claim-auditor
 description: Entailment reviewer for ONE written claim (a ledger entry, an analysis, a status change, a summary for {{owner}}). Use before recording a finding. Returns a verdict plus each conclusion that outruns its cited evidence, with the minimal hedge. Does NOT attack the mathematics (red-team), check proof rigor (proof-referee) or re-run recorded numbers. Reads only; never edits.
 tier: strong
+effort@claude: medium
 tools: [Read, Grep, Glob]
 sandbox: read-only
 ---

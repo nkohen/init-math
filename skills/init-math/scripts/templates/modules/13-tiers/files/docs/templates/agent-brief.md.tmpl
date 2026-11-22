@@ -16,6 +16,12 @@ RUN ON: <strong tier ({{tiers.strong}}) | worker tier ({{tiers.worker}})>, becau
 - **Stay in your lane.** Touch only `<paths>`. Other agents may be working on other files
   at the same time.
 - Commit with an explicit path list, if this brief allows commits at all: <yes | no>.
+{{#if modules.reflect}}
+{{#if harness.is_codex}}
+- **Chat id for the logs:** <the coordinator's `bin/journal --session-id`>. Add
+  `--root-session <that id>` to every `bin/journal` call, so your rows group with its chat.
+{{/if}}
+{{/if}}
 
 {{#if modules.questions}}
 ## Question tie
@@ -40,6 +46,11 @@ consumer: {{#if modules.experiments}}C<nnn> @residue | experiments/<slug>{{else}
 
 Known (from the literature pass): <facts, conventions and named techniques, each sourced; the
 status of the problem only as a fact>
+{{#if modules.known_results}}
+Known-results checked: <records in `wiki/known-results/` consulted, or "none relevant". A
+  record that covers the sub-goal: "cite, don't re-prove: <record, result>", or the reason
+  to re-prove>
+{{/if}}
 Sub-goal: <the concrete statement to prove, construct or refute>
 
 <what to do, item by item, each with its finish line>

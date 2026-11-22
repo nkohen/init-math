@@ -14,6 +14,12 @@ selftest: yes
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
 import os
 import subprocess

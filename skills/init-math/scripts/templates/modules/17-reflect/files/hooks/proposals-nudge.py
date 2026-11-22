@@ -1,29 +1,34 @@
-"""Put queued workflow proposals in front of the owner instead of leaving them in a file.
+"""Make sure a proposal queued in this chat is put to the owner before the turn ends.
 
 Registered at Stop (the end of an agent turn). Reflection passes and retrospectives queue
-the changes that need the owner's yes in logs/proposals.jsonl (`bin/journal --propose`).
-Written there and mentioned in passing, they are never decided: the owner answers
-"continue", the run goes on, and the queue only grows.
+the changes that need the owner's yes in logs/proposals.jsonl (`bin/journal --propose`)
+and put them to the owner in one numbered message (`bin/journal --shown` records that).
+This hook is the backstop for a turn that queued a proposal and did not put it to them.
 
-  * A pending proposal not yet put to the owner (`bin/journal --shown` records that it
-    was): ask the agent to end its reply with the pending proposals as a numbered list,
-    each with its recommendation, and to run `bin/journal --shown`. Once per set of
-    proposals.
-  * Proposals put to the owner but still undecided: one line of reminder, once per
-    session.
-Never on a turn that is itself the continuation of a stop reminder.
+It fires only when THIS chat (the payload's session_id; a subagent's row counts through
+its `root_session`) queued a proposal since its previous stop, and that proposal has not
+been put to the owner: once per such turn, naming only those proposals. A turn that
+queued nothing never gets it, so a short side chat, an answer, or the owner deciding
+proposals one by one stays quiet. Proposals pending from other chats, or put to the owner
+and not yet decided, are not repeated here: they surface through `bin/journal --pending`,
+the `reflect` and `retro` skills and the `getting-started` skill.
 
-Bypass: HOOKS_QUIET=1. Fails open, loudly (hooks/_payload.py).
-See docs/discipline/reflection-loop.md.
+Delivery: at Stop the only way to reach the agent is to ask it to continue (exit 2 on
+Claude; {"decision": "block"} on Codex), which makes it write one more message after its
+answer. The message therefore asks for a short addendum and says the answer above
+stands, so the reminder never stands in for the answer.
+
+Bypass: HOOKS_QUIET=1. Never on a turn that is itself the continuation of a stop reminder.
+Fails open, loudly (hooks/_payload.py). See docs/discipline/reflection-loop.md.
 """
 import json
 import os
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _payload  # noqa: E402
+import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "proposals-nudge"
 
@@ -58,36 +63,43 @@ def owner(root: str) -> str:
 
 
 def main(ev):
-    if os.environ.get("HOOKS_QUIET") == "1" or ev.raw.get("stop_hook_active"):
+    if os.environ.get("HOOKS_QUIET") == "1":
         return
-    pend = pending(ev.root)
-    if not pend:
+    sid = ev.session_id
+    if not sid:
+        return  # no chat to tell this turn's proposals from another chat's
+    mine = [r for r in pending(ev.root) if sid in (r.get("session"), r.get("root_session"))]
+    if not mine:
         return
+    # This chat's proposals already passed at one of its stops: lines "<session> <id>",
+    # appended in one write per stop, so concurrent chats lose nothing.
+    known_f = _payload.state_dir(ev.root) / f"{HOOK}.known"
+    known = set()
+    if known_f.exists():
+        for line in known_f.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == sid:
+                known.add(parts[1])
     sf = Path(ev.root) / "logs" / "state" / "proposals.shown"
     shown = set(sf.read_text().split()) if sf.exists() else set()
-    new = [r for r in pend if r.get("id") not in shown]
-    who = owner(ev.root)
-    key = "new:" + ",".join(sorted(str(r.get("id")) for r in new))
-    raised_f = _payload.state_dir(ev.root) / f"{HOOK}.raised"
-    raised = set(raised_f.read_text().split()) if raised_f.exists() else set()
-    if new and key not in raised:
-        with open(raised_f, "a") as f:
-            f.write(key + "\n")
-        listing = "; ".join(f"{r.get('id')} ({r.get('source', '?')}): {r.get('text', '')}"
-                            for r in pend)
-        _payload.stop_continue(
-            ev, HOOK, key,
-            f"{len(new)} workflow proposal(s) wait for {who}'s decision and have not been put to "
-            f"them yet. Pending now: {listing}. End your reply with ALL pending proposals as a "
-            "numbered list, in plain words: what would change, what it costs, and your "
-            f"recommendation; ask which to apply. Then run `bin/journal --shown`. A 'continue' "
-            f"from {who} decides nothing: keep them pending. On a yes or no, run "
-            "`bin/journal --decide <id> yes|no` (and on a yes, apply the change).")
+    fresh = [r for r in mine if str(r.get("id")) not in known]
+    who = owner(ev.root)  # before recording: a broken project.toml must not swallow a proposal
+    if fresh:
+        with open(known_f, "a") as f:
+            f.write("".join(f"{sid} {r.get('id')}\n" for r in fresh))
+    new = [r for r in fresh if r.get("id") not in shown]
+    if not new or ev.raw.get("stop_hook_active"):
+        return  # a continuation turn only records what it queued
+    ids = " ".join(str(r.get("id")) for r in new)
+    listing = "; ".join(f"{r.get('id')} ({r.get('source', '?')}): {r.get('text', '')}" for r in new)
     _payload.stop_continue(
-        ev, HOOK, f"remind:{ev.session_id or 'none'}",
-        f"{len(pend)} workflow proposal(s) still wait for {who}'s decision "
-        "(`bin/journal --pending`). Mention that in one line at the end of your reply, and "
-        "offer to go through them.")
+        ev, HOOK, f"{sid}:{ids}",
+        f"This turn queued {len(new)} workflow proposal(s) for {who}'s decision that your reply "
+        f"did not put to them: {listing}. Your reply above stands as the answer: do not repeat, "
+        "summarize or replace it. Add only a short follow-up with these proposals as a numbered "
+        "list in plain words (what would change, what it costs, your recommendation) and ask "
+        f"which to apply; then run `bin/journal --shown {ids}`. A 'continue' from {who} decides "
+        "nothing; on a yes or no, run `bin/journal --decide <id> yes|no`.")
 
 
 if __name__ == "__main__":

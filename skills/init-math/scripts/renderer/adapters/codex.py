@@ -21,10 +21,25 @@ Probe facts the rest of this file relies on:
     resuming a worker by message works.
   * Custom agents in .codex/agents/*.toml load: the spawned agent ran as its own type on
     the model its file names.
+
+Documented, not probed (docs read 2026-11-13; no Codex access to run it): a custom agent
+file may set `model_reasoning_effort` ("Use `model`, `model_reasoning_effort`,
+`model_reasoning_summary`, and `model_verbosity` to customize model behavior."; "If a custom
+agent file sets `model` or `model_reasoning_effort`, the value in the file takes
+precedence."). An agent file that sets none inherits the parent session's. An agent file may
+carry `effort@codex: <level>` in its source frontmatter; it is emitted as that key.
 """
 from __future__ import annotations
 
 from .base import Adapter, Agent
+
+# Levels Codex's documentation names for `model_reasoning_effort` (config reference, "such as
+# low, medium, high, xhigh, max, or ultra"; subagents page, same list). Which of them a model
+# accepts depends on the model ("Available levels depend on the model and client"): the worker
+# model refused the inherited top level in the second colleague trial. Pins here use only
+# low, medium or high, which every model's list is expected to hold; the rest are accepted so
+# an owner's own pin is not refused, and the harness reports one a model does not offer.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
 
 
 class CodexAdapter(Adapter):
@@ -33,13 +48,17 @@ class CodexAdapter(Adapter):
         "background_callback": False,  # no documented completion-notification for bg shells
         "resume_subagent": True,       # followup_task (probe 2026-10-08)
         "schedule_wakeup": False,
-        "ask_tool": False,
+        "ask_tool": False,             # true would emit prose for a Claude-only hook (tiers.md)
+        # request_user_input_async: the agent asks the owner and keeps working; seen 7 times in
+        # the second colleague trial (2026-11), all answered. Not probed; nothing uses it yet.
+        "ask_async": True,
         "transcripts": True,           # hook payloads carry transcript_path (probe)
         "hook_spawn": True,            # fires, as collaborationspawn_agent (probe)
         "spawn_brief_visible": False,  # the brief reaches hooks encrypted (probe)
-        "tool_allowlist": False,       # only per-agent sandbox_mode
+        "tool_allowlist": False,       # no per-agent tool list; an agent file's sandbox_mode does not apply
         "subagents": True,             # .codex/agents/*.toml load (probe)
     }
+    # ask_async stays False here: seen in the trial's sessions, not observed by a probe.
     VERIFIED = {k: False for k in CAPS} | {
         k: True for k in ("resume_subagent", "transcripts", "hook_spawn",
                           "spawn_brief_visible", "subagents")}
@@ -63,18 +82,26 @@ class CodexAdapter(Adapter):
         return f".codex/agents/{agent.name}.toml"
 
     def render_agent(self, agent: Agent) -> str:
+        effort = agent.pinned.get(self.name, {}).get("effort")
+        if effort is not None and effort not in EFFORT_LEVELS:
+            raise ValueError(f"{agent.name}: effort@codex {effort!r} is not one of "
+                             f"{', '.join(EFFORT_LEVELS)}")
         body = agent.body.lstrip("\n")
         if agent.sandbox == "read-only" and agent.tools:
             body = (
                 "You are READ-ONLY: do not create, edit or delete files and do not run "
-                "commands that change state. Codex enforces this with sandbox_mode; this "
-                "line restates it because Codex has no per-agent tool list.\n\n" + body
+                "commands that change state. Nothing on Codex enforces this for you (an agent "
+                "runs with the session's sandbox, and Codex has no per-agent tool list), so it "
+                "rests on you.\n\n" + body
             )
         out = [
             f"name = {_toml_str(agent.name)}",
             f"description = {_toml_str(' '.join(agent.description.split()))}",
-            f"model = {_toml_str(self.model_for(agent.tier))}",
-            f"sandbox_mode = {_toml_str(agent.sandbox)}",
+            f"model = {_toml_str(self.agent_model(agent))}",
+            *([f"model_reasoning_effort = {_toml_str(effort)}"] if effort else []),
+            # No sandbox_mode: Codex's documentation says an agent file's sandbox setting does
+            # not override the session's, so the key promised a read-only reviewer that Codex
+            # does not give (owner, 2026-11-22: drop it and say so).
             f"developer_instructions = {_toml_multiline(body)}",
         ]
         return "\n".join(out) + "\n"

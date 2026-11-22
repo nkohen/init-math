@@ -17,6 +17,12 @@ is a defect: define it in GLOSSARY.md).
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import re
 import sys
 import tempfile
@@ -41,10 +47,12 @@ def alias_rows(root: Path) -> list[tuple[str, str]]:
     except OSError:
         return []
     out = []
-    for ln in lines:
+    for i, ln in enumerate(lines):
         cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        header = nxt.startswith("|") and set(nxt) <= set("|-: ")  # the row above a |---| line
         if ln.startswith("|") and len(cells) >= 3 and not set(cells[0]) <= set("-: ") \
-                and cells[0] != "If you searched for":
+                and not header:
             out.append((cells[0], ln))
     return out
 
@@ -101,16 +109,20 @@ def selftest() -> int:
             "- **long job**: anything over about two minutes; the coordinator starts it.\n")
         (root / "SEARCH-ALIASES.md").write_text(
             "| If you searched for | The project calls it | Where |\n|---|---|---|\n"
-            "| next step, to-do, backlog | `@residue` | `bin/residues` |\n")
+            "| next step, to-do, backlog | `@residue` | `bin/residues` |\n\n## Problem names\n\n"
+            "| Name | Relation | Defining conditions, or how it differs |\n|---|---|---|\n"
+            "| strict partitions | same problem | partitions into distinct parts |\n")
         cases = [("Bricks", "**brick**"), ("question-tie", "question-tie (conjecture field)"),
                  ("backlog", "`@residue`"), ("long", "**long job**"),
-                 ("two minutes", "**long job**")]
+                 ("two minutes", "**long job**"), ("strict partitions", "| same problem |")]
         for term, want in cases:
             got = "\n".join(lookup(root, term))
             if want not in got:
                 fails.append(f"{term!r}: expected {want!r}, got {got!r}")
         if lookup(root, "zebra"):
             fails.append("an unknown term should find nothing")
+        if lookup(root, "name") or lookup(root, "if you searched"):
+            fails.append("a table's header row is not an alias row")
         if any("Intro" in x for x in lookup(root, "brick")):
             fails.append("only entry lines are returned")
     print("glossary selftest: " + ("ok" if not fails else "FAIL\n  " + "\n  ".join(fails)))

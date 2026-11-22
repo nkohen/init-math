@@ -73,11 +73,13 @@ exact error. Do not keep guessing.
   Showing the two instance terms explicitly (pass the instances by position) turns a guess
   into a diagnosis.
 
-**Reduce before reporting blocked.** When the remaining step is genuinely hard, state it
-as an explicit hypothesis (a named premise of the theorem) and prove everything around it
-with no `sorry`. Then the blocker is one precise statement. Check that the named premise
-can hold together with the other hypotheses (exhibit one instance, or argue it in a line);
-a premise that never holds makes the reduction empty.
+**Reduce the hard step; report the target as not closed.** When the remaining step is
+genuinely hard, state it as an explicit hypothesis (a named premise of the theorem) and
+prove everything around it with no `sorry`. Then the blocker is one precise statement.
+Check that the named premise can hold together with the other hypotheses (exhibit one
+instance, or argue it in a line); a premise that never holds makes the reduction empty.
+Report the result as "target not closed; it now rests on H", naming the premise H: the
+theorem with H added is not the target, and compiling it is not progress on the target.
 - Why: the surrounding glue is usually most of the work, and the hard core often turns
   out smaller than it looked once isolated.
 - Not for: when no well-typed premise captures the core. Decide that after one attempt to

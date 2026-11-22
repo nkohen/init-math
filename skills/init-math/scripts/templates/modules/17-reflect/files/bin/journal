@@ -21,12 +21,26 @@ Usage:
   bin/journal --propose TEXT [--source S]
                                      queue a change that needs the owner's yes (S = reflect |
                                      retro | program-review | agent); prints its id, P<hex>
-  bin/journal --pending              list the queued proposals the owner has not decided
+  bin/journal --pending              list the queued proposals the owner has not decided,
+                                     from every chat, each with the chat that queued it
   bin/journal --shown [ID ...]       record that these (default: all pending) were put to
                                      the owner, numbered, in a reply
   bin/journal --decide ID yes|no [--reason R]
                                      record the owner's decision; also writes a journal line
+  bin/journal --rows LOG [--all]     print LOG's rows written in this chat (read only; no
+                                     review state); --all: every chat's
+  bin/journal --session-id           print this chat's session id and where it came from
+  bin/journal --archive              move what a pass no longer reads to notes/archive/: the
+                                     journal lines above the last `<!-- reviewed -->` marker,
+                                     and the heuristics tables' rows dated before that marker
   bin/journal --selftest             run the built-in tests
+
+Every row records the chat (session) that wrote it: `session` and `session_src` (a journal
+line ends with them in an HTML comment). The id is --session ID if given (a hook passes its
+payload's session_id), else $CODEX_THREAD_ID, else $CLAUDE_CODE_SESSION_ID, else "unknown".
+A subagent adds --root-session ID, the id its brief gives (the coordinator's
+`bin/journal --session-id`), so its rows group with the owner's chat (`root_session`).
+Rows written before this field existed have none and still read normally.
 
 LOG is friction, failures, feedback, nudges, journal, or any logs/<name>.jsonl. With no
 LOG, --show-new / --mark-reviewed / --summary cover friction, failures, feedback and the
@@ -38,13 +52,26 @@ Guarantees:
     row logged during a reflection pass stays new for the next one;
   * never double-counted: a row is identified by its content, so a row duplicated by a
     git merge, or already reviewed, is not shown again.
-Review state is per clone, in logs/state/ (not committed).
+--archive appends to notes/archive/ before it shortens a file (an interruption leaves a
+line in both places, never in neither) and keeps the last marker; a pass open in another
+chat (shown, not yet marked) still marks the right point afterwards.
+Review state is per clone, in logs/state/ (not committed). What --show-new printed is
+remembered per chat, so a pass in one chat never marks rows only another chat was shown;
+what is reviewed, and which proposals were put to the owner, is shared by all chats. Every
+read-modify-write of a record or of that shared state holds logs/state/journal.lock.
 
   --root DIR   act on the project at DIR instead of the one this script lives in
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -55,6 +82,11 @@ import tempfile
 import time
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # not POSIX; the project runs on macOS and Linux
+    fcntl = None
+
 DEFAULT_LOGS = ("friction", "failures", "feedback")
 JOURNAL = "journal"
 FEEDBACK_KINDS = ("correction", "math", "bypass", "praise")
@@ -63,8 +95,13 @@ FRICTION_SOURCES = ("agent", "owner", "hook")
 LABEL_FIELDS = ("kind", "signature", "hook")
 # A review boundary in the journal; the format header ends with "<!-- entries start -->".
 MARKER = re.compile(r"^<!-- (reviewed \d{4}-\d{2}-\d{2}|entries start)")
+REVIEWED = re.compile(r"^<!-- reviewed \d{4}-\d{2}-\d{2}")
 # Lines a reflection pass writes about itself: never shown as new input to the next pass.
 PASS_RECORD = re.compile(r"^- \[[^\]]*\] REFLECT\b")
+# The chat tag at the end of a journal line (lines written before it existed have none).
+MD_TAG = re.compile(r"\s*<!-- session=(\S+) src=(\S+)(?: root=(\S+))? -->\s*$")
+SESSION_ENV = ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+SESSION_FIELDS = ("session", "session_src", "root_session")
 
 
 def row_id(line: str) -> str:
@@ -72,12 +109,80 @@ def row_id(line: str) -> str:
     return hashlib.sha256(line.strip().encode("utf-8")).hexdigest()[:16]
 
 
+def session_of(given: str | None) -> tuple[str, str]:
+    """This chat's id and where it came from: an id passed in (a hook passes its payload's
+    session_id), then the harness's environment, then "unknown"."""
+    if given and given.strip():
+        return given.strip(), "given"
+    for var in SESSION_ENV:
+        v = os.environ.get(var, "").strip()
+        if v:
+            return v, var
+    return "unknown", "unknown"
+
+
+def chat_label(sid: str | None) -> str:
+    """A short name for a chat: the id's last 8 characters (the first ones of a time-ordered
+    id are shared by chats started in the same minute)."""
+    return "…" + str(sid)[-8:] if sid and sid != "unknown" else "?"
+
+
+def md_split(line: str) -> tuple[str, dict]:
+    """A journal line without its chat tag, and the tag's fields ({} for an older line)."""
+    m = MD_TAG.search(line)
+    if not m:
+        return line, {}
+    tag = {"session": m.group(1), "session_src": m.group(2)}
+    if m.group(3):
+        tag["root_session"] = m.group(3)
+    return line[:m.start()], tag
+
+
 class Journal:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, session: str | None = None, root_session: str | None = None):
         self.root = root
         self.logs = root / "logs"
         self.state = root / "logs" / "state"
         self.journal = root / "notes" / "workflow-journal.md"
+        self.session, self.session_src = session_of(session)
+        rs = (root_session or "").strip()
+        self.root_session = rs if rs != self.session else ""
+        self._lock_depth = 0
+        self._lock_fh = None
+
+    # -- chats ---------------------------------------------------------------
+    def tag(self) -> dict:
+        t = {"session": self.session, "session_src": self.session_src}
+        if self.root_session:
+            t["root_session"] = self.root_session
+        return t
+
+    def md_tag(self) -> str:
+        root = f" root={self.root_session}" if self.root_session else ""
+        return f" <!-- session={self.session} src={self.session_src}{root} -->"
+
+    def mine(self, rec: dict) -> bool:
+        """Was this row written in this chat, or by a subagent of it (or of its root)?"""
+        ids = {self.session, self.root_session} - {"", "unknown"}
+        return bool(ids & {rec.get("session"), rec.get("root_session")})
+
+    @contextlib.contextmanager
+    def locked(self):
+        """Hold logs/state/journal.lock while reading and rewriting shared state.
+        Re-entrant within one process (flock on a second open would deadlock)."""
+        if self._lock_depth == 0:
+            self.state.mkdir(parents=True, exist_ok=True)
+            self._lock_fh = open(self.state / "journal.lock", "a")
+            if fcntl:
+                fcntl.flock(self._lock_fh, fcntl.LOCK_EX)
+        self._lock_depth += 1
+        try:
+            yield
+        finally:
+            self._lock_depth -= 1
+            if self._lock_depth == 0:
+                self._lock_fh.close()  # closing releases the lock
+                self._lock_fh = None
 
     # -- jsonl logs ---------------------------------------------------------
     def _rows(self, name: str) -> list[tuple[str, str]]:
@@ -106,8 +211,18 @@ class Journal:
         self.state.mkdir(parents=True, exist_ok=True)
         p = self.state / f"journal-{name}.{suffix}"
         with open(p, "a" if append else "w", encoding="utf-8") as f:
-            for i in sorted(ids):
-                f.write(i + "\n")
+            f.write("".join(i + "\n" for i in sorted(ids)))
+
+    def _shown_suffix(self, name: str) -> str:
+        """What --show-new printed is remembered per chat: two chats running passes at once
+        must not mark each other's rows. A snapshot from before this was per chat is used
+        when this chat has none."""
+        key = re.sub(r"[^A-Za-z0-9_.-]", "_", self.session)[:96]
+        own = f"pending.{key}"
+        if not (self.state / f"journal-{name}.{own}").exists() and \
+                (self.state / f"journal-{name}.pending").exists():
+            return "pending"
+        return own
 
     def new_rows(self, name: str) -> list[tuple[str, str]]:
         reviewed = self._ids(name, "reviewed") or set()
@@ -116,17 +231,20 @@ class Journal:
     def show_log(self, name: str, record: bool = True) -> list[str]:
         rows = self.new_rows(name)
         if record:
-            self._write_ids(name, "pending", {i for i, _ in rows})
+            key = re.sub(r"[^A-Za-z0-9_.-]", "_", self.session)[:96]
+            self._write_ids(name, f"pending.{key}", {i for i, _ in rows})
         lines = [f"[{name}: {len(rows)} new]"]
         lines += ["  " + fmt_row(l) for _, l in rows]
         return lines
 
     def mark_log(self, name: str) -> str:
-        pending = self._ids(name, "pending")
-        if pending is None:
-            return f"[{name}: nothing to mark; run --show-new {name} first]"
-        self._write_ids(name, "reviewed", pending, append=True)
-        (self.state / f"journal-{name}.pending").unlink()
+        with self.locked():
+            suffix = self._shown_suffix(name)
+            pending = self._ids(name, suffix)
+            if pending is None:
+                return f"[{name}: nothing to mark; run --show-new {name} first]"
+            self._write_ids(name, "reviewed", pending, append=True)
+            (self.state / f"journal-{name}.{suffix}").unlink()
         return f"[{name}: {len(pending)} row(s) marked reviewed]"
 
     # -- the prose journal ----------------------------------------------------
@@ -139,38 +257,56 @@ class Journal:
     def _prefix_hash(lines: list[str]) -> str:
         return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _content(lines: list[str]) -> list[str]:
+        """The journal without its reviewed markers: the frontier is counted in these, so a
+        marker another chat's pass inserts meanwhile does not move it."""
+        return [l for l in lines if not REVIEWED.match(l)]
+
     def journal_new(self) -> tuple[int, list[str]]:
         lines = self._journal_lines()
         start = 0
         for i, line in enumerate(lines):
             if MARKER.match(line):
                 start = i + 1
-        new = [l for l in lines[start:] if l.strip() and not PASS_RECORD.match(l)]
+        new = [md_split(l)[0] for l in lines[start:] if l.strip() and not PASS_RECORD.match(l)]
         return len(lines), new
 
     def show_journal(self, record: bool = True) -> list[str]:
-        n, new = self.journal_new()
+        _, new = self.journal_new()
         if record:
+            content = self._content(self._journal_lines())
+            frontier = {"content_lines": len(content), "hash": self._prefix_hash(content)}
+            key = re.sub(r"[^A-Za-z0-9_.-]", "_", self.session)[:96]
             self.state.mkdir(parents=True, exist_ok=True)
-            frontier = {"lines": n, "hash": self._prefix_hash(self._journal_lines()[:n])}
-            (self.state / "journal-journal.pending").write_text(json.dumps(frontier) + "\n")
+            (self.state / f"journal-journal.pending.{key}").write_text(json.dumps(frontier) + "\n")
         return [f"[journal: {len(new)} new line(s) since the last reviewed marker]"] + \
             ["  " + l for l in new]
 
     def mark_journal(self, today: str) -> str:
-        pf = self.state / "journal-journal.pending"
-        if not pf.exists():
-            return "[journal: nothing to mark; run --show-new journal first]"
-        frontier = json.loads(pf.read_text())
-        lines = self._journal_lines()
-        n = frontier["lines"]
-        if len(lines) < n or self._prefix_hash(lines[:n]) != frontier["hash"]:
-            raise SystemExit("journal: notes/workflow-journal.md changed above the point shown by "
-                             "--show-new (an edit, not an append). Run --show-new again, then mark.")
-        lines.insert(n, f"<!-- reviewed {today} -->")
-        self.journal.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        pf.unlink()
-        return f"[journal: reviewed marker inserted after line {n}]"
+        with self.locked():
+            pf = self.state / f"journal-journal.{self._shown_suffix('journal')}"
+            if not pf.exists():
+                return "[journal: nothing to mark; run --show-new journal first]"
+            frontier = json.loads(pf.read_text())
+            lines = self._journal_lines()
+            content = self._content(lines)
+            k = frontier.get("content_lines", -1)
+            if k < 0 or len(content) < k or self._prefix_hash(content[:k]) != frontier["hash"]:
+                raise SystemExit("journal: notes/workflow-journal.md changed above the point shown "
+                                 "by --show-new (an edit, not an append). Run --show-new again, "
+                                 "then mark.")
+            at, seen = 0, 0  # the position just after the k-th non-marker line
+            while seen < k:
+                if not REVIEWED.match(lines[at]):
+                    seen += 1
+                at += 1
+            pf.unlink()
+            if at < len(lines) and REVIEWED.match(lines[at]):
+                return "[journal: another pass already marked this point]"
+            lines.insert(at, f"<!-- reviewed {today} -->")
+            self.journal.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return f"[journal: reviewed marker inserted after line {at}]"
 
     # -- writing ---------------------------------------------------------------
     def add(self, name: str, text: str, kind: str | None, source: str | None, now: bool,
@@ -182,8 +318,8 @@ class Journal:
         if name == JOURNAL:
             self.journal.parent.mkdir(parents=True, exist_ok=True)
             k = (kind or "NOTE").upper()
-            with open(self.journal, "a", encoding="utf-8") as f:
-                f.write(f"- [{ts[:10]}] {k}: {text}\n")
+            with self.locked(), open(self.journal, "a", encoding="utf-8") as f:
+                f.write(f"- [{ts[:10]}] {k}: {text}{self.md_tag()}\n")
             return f"[journal: appended {k} line]"
         if name == "feedback":
             if kind not in FEEDBACK_KINDS:
@@ -201,19 +337,144 @@ class Journal:
         else:
             raise SystemExit("--add takes friction, feedback or journal (failures are written by "
                              "a hook, nudges by hooks/_payload.py)")
+        rec.update(self.tag())
         # A short random tag keeps two identical rows written in the same second distinct
         # (review state identifies rows by content).
         rec["id"] = os.urandom(4).hex()
         self.logs.mkdir(parents=True, exist_ok=True)
-        with open(self.logs / f"{name}.jsonl", "a", encoding="utf-8") as f:
+        with self.locked(), open(self.logs / f"{name}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
         return f"[{name}: logged{' (priority: now)' if now else ''}] {text[:72]}"
+
+    # -- reading by chat ------------------------------------------------------
+    def rows_by_chat(self, name: str, every: bool) -> list[str]:
+        """LOG's rows from this chat (or from every chat), touching no review state."""
+        whose = "every chat" if every else f"this chat ({chat_label(self.session)})"
+        if name == JOURNAL:
+            out = []
+            for line in self._journal_lines():
+                if not line.startswith("- ["):
+                    continue
+                text, tag = md_split(line)
+                if every or self.mine(tag):
+                    out.append(text + (f"  [chat {chat_label(tag.get('root_session') or tag.get('session'))}]"
+                                       if every else ""))
+        else:
+            out = []
+            for _, line in self._rows(name):
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    rec = None
+                if every or (isinstance(rec, dict) and self.mine(rec)):
+                    out.append(fmt_row(line, chat=every))
+        return [f"[{name}: {len(out)} row(s) from {whose}]"] + ["  " + l for l in out]
+
+
+HEURISTICS = "reflect-autonomy-heuristics.md"
+DATED_ROW = re.compile(r"^\|\s*(\d{4}-\d{2}-\d{2})\s*\|")
+ARCHIVE_HEAD = ("# {title}: archive\n\nLines moved here from notes/{name} by `bin/journal --archive`,"
+                " oldest first. History only: nothing here is read as new.\n")
+
+
+def archive(j: Journal) -> list[str]:
+    """Move what the next pass does not read to notes/archive/ (see --archive)."""
+    with j.locked():
+        lines = j._journal_lines()
+        start = next((i for i, l in enumerate(lines) if l.startswith("<!-- entries start")), -1)
+        last = max((i for i, l in enumerate(lines) if REVIEWED.match(l)), default=-1)
+        if start < 0 or last <= start:
+            return ["[archive: nothing to move; the journal has no reviewed marker below its "
+                    "`<!-- entries start -->` line]"]
+        day = REVIEWED.match(lines[last]).group(0)[len("<!-- reviewed "):]
+        out = []
+        moved = lines[start + 1:last]
+        if any(l.strip() for l in moved):
+            kept = lines[:start + 1] + lines[last:]
+            _append_archive(j, "workflow-journal.md", "Workflow journal", moved)
+            _shift_open_passes(j, j._content(lines), j._content(kept))
+            j.journal.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            out.append(f"[archive: {sum(1 for l in moved if l.strip())} journal line(s) moved to "
+                       "notes/archive/workflow-journal.md]")
+        else:
+            out.append("[archive: no journal lines above the last reviewed marker]")
+        out.append(_archive_heuristics(j, day))
+        return out
+
+
+def _shift_open_passes(j: Journal, before: list[str], after: list[str]) -> None:
+    """A pass that has shown the journal but not marked it (in any chat) remembers how many
+    lines it read. Archiving removes lines above the last marker, so that count moves down by
+    as many; a pass whose read ended above the last marker had nothing unreviewed, and its
+    snapshot is dropped (its mark then marks nothing). A snapshot that no longer matches the
+    journal is left alone: its mark refuses, as it would without the archive."""
+    removed = len(before) - len(after)
+    head = next(i for i, l in enumerate(after) if l.startswith("<!-- entries start")) + 1
+    for pf in sorted(j.state.glob("journal-journal.pending*")) if j.state.is_dir() else []:
+        try:
+            snap = json.loads(pf.read_text())
+            k = int(snap["content_lines"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if k > len(before) or j._prefix_hash(before[:k]) != snap.get("hash"):
+            continue
+        if k - removed < head:
+            pf.unlink()
+            continue
+        k -= removed
+        pf.write_text(json.dumps({"content_lines": k, "hash": j._prefix_hash(after[:k])}) + "\n")
+
+
+def _append_archive(j: Journal, name: str, title: str, lines: list[str]) -> None:
+    arch = j.root / "notes" / "archive" / name
+    arch.parent.mkdir(parents=True, exist_ok=True)
+    head = "" if arch.exists() else ARCHIVE_HEAD.format(title=title, name=name)
+    with open(arch, "a", encoding="utf-8") as f:
+        f.write(head + "\n".join(lines).rstrip("\n") + "\n")
+
+
+def _archive_heuristics(j: Journal, day: str) -> str:
+    """Rows of the heuristics file's tables dated before `day` go to the archive, under their
+    table's title and header; undated rows and the tables' headers stay."""
+    p = j.root / "notes" / HEURISTICS
+    if not p.exists():
+        return "[archive: no heuristics file]"
+    lines = p.read_text(encoding="utf-8").splitlines()
+    keep, moved, title, header, n = [], [], "", [], 0
+    for i, line in enumerate(lines):
+        if not line.startswith("|"):
+            header = []
+            if line.strip():
+                title = line.strip()
+            keep.append(line)
+            continue
+        m = DATED_ROW.match(line)
+        if len(header) < 2 and not m:
+            header.append(line)  # the table's header row and its separator
+            keep.append(line)
+            continue
+        if m and m.group(1) < day:
+            if not moved or moved[-1][0] != (title, tuple(header)):
+                moved.append(((title, tuple(header)), []))
+            moved[-1][1].append(line)
+            n += 1
+        else:
+            keep.append(line)
+    if not n:
+        return "[archive: no heuristics rows dated before the last reviewed marker]"
+    out = []
+    for (t, hdr), rows in moved:
+        out += ["", f"{t} (rows before {day})", "", *hdr, *rows]
+    _append_archive(j, HEURISTICS, "Reflection autonomy record", out)
+    p.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    return f"[archive: {n} heuristics row(s) moved to notes/archive/{HEURISTICS}]"
 
 
 class Proposals:
     """The queue of changes waiting for the owner: logs/proposals.jsonl (committed), one
     `proposal` row per change and one `decision` row per answer. Which pending proposals
-    were already put to the owner is per clone, in logs/state/proposals.shown."""
+    were already put to the owner is per clone, in logs/state/proposals.shown, shared by
+    every chat (hooks/proposals-nudge.py reads it too)."""
 
     def __init__(self, j: Journal):
         self.j = j
@@ -241,7 +502,7 @@ class Proposals:
 
     def _append(self, rec: dict) -> None:
         self.j.logs.mkdir(parents=True, exist_ok=True)
-        with open(self.log, "a", encoding="utf-8") as f:
+        with self.j.locked(), open(self.log, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
 
     def propose(self, text: str, source: str | None) -> str:
@@ -251,56 +512,62 @@ class Proposals:
         src = source or "agent"
         if src not in PROPOSAL_SOURCES:
             raise SystemExit(f"--propose --source must be one of {PROPOSAL_SOURCES}")
-        known = {r.get("id") for r in self.rows()}
-        pid = "P" + os.urandom(2).hex()
-        while pid in known:
+        with self.j.locked():
+            known = {r.get("id") for r in self.rows()}
             pid = "P" + os.urandom(2).hex()
-        ts = time.strftime("%Y-%m-%dT%H:%M:%S")
-        self._append({"ts": ts, "kind": "proposal", "id": pid, "source": src, "text": text})
-        kind = "RETRO" if src == "retro" else "REFLECT"
-        self.j.add(JOURNAL, f"proposed {pid}: {text}", kind, None, False)
+            while pid in known:
+                pid = "P" + os.urandom(2).hex()
+            ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+            self._append({"ts": ts, "kind": "proposal", "id": pid, "source": src, "text": text,
+                          **self.j.tag()})
+            kind = "RETRO" if src == "retro" else "REFLECT"
+            self.j.add(JOURNAL, f"proposed {pid}: {text}", kind, None, False)
         return f"[proposals: queued {pid}] put it to the owner, numbered, in your reply"
 
     def show_pending(self) -> list[str]:
         pend, shown = self.pending(), self.shown()
-        lines = [f"[proposals: {len(pend)} awaiting the owner's decision]"]
+        lines = [f"[proposals: {len(pend)} awaiting the owner's decision, from every chat]"]
         for r in pend:
             mark = "" if r.get("id") in shown else "  (not yet put to the owner)"
+            chat = chat_label(r.get("root_session") or r.get("session"))
+            here = ", this chat" if self.j.mine(r) else ""
             lines.append(f"  {r.get('id')}  {str(r.get('ts', '?'))[:10]}  {r.get('source', '?')}: "
-                         f"{r.get('text', '')}{mark}")
+                         f"{r.get('text', '')}  [chat {chat}{here}]{mark}")
         return lines
 
     def mark_shown(self, ids: list[str]) -> str:
-        pend = {r.get("id") for r in self.pending()}
-        ids = ids or sorted(pend)
-        unknown = [i for i in ids if i not in pend]
-        if unknown:
-            raise SystemExit(f"--shown: not a pending proposal: {', '.join(unknown)}")
-        self.j.state.mkdir(parents=True, exist_ok=True)
-        with open(self.shown_file, "a", encoding="utf-8") as f:
-            for i in ids:
-                f.write(i + "\n")
+        with self.j.locked():
+            pend = {r.get("id") for r in self.pending()}
+            ids = ids or sorted(pend)
+            unknown = [i for i in ids if i not in pend]
+            if unknown:
+                raise SystemExit(f"--shown: not a pending proposal: {', '.join(unknown)}")
+            self.j.state.mkdir(parents=True, exist_ok=True)
+            with open(self.shown_file, "a", encoding="utf-8") as f:
+                f.write("".join(i + "\n" for i in ids))
         return f"[proposals: {len(ids)} marked as put to the owner]"
 
     def decide(self, pid: str, decision: str, reason: str | None) -> str:
         if decision not in ("yes", "no"):
             raise SystemExit("--decide takes ID and yes or no")
-        match = [r for r in self.pending() if r.get("id") == pid]
-        if not match:
-            raise SystemExit(f"--decide: {pid} is not a pending proposal (see --pending)")
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "decision", "of": pid,
-               "decision": decision}
-        if reason:
-            rec["reason"] = " ".join(reason.split())
-        self._append(rec)
-        verb = "approved" if decision == "yes" else "declined"
-        why = f" — {rec['reason']}" if reason else ""
-        self.j.add(JOURNAL, f"{verb} {pid}: {match[0].get('text', '')}{why}", "REFLECT", None, False)
+        with self.j.locked():
+            match = [r for r in self.pending() if r.get("id") == pid]
+            if not match:
+                raise SystemExit(f"--decide: {pid} is not a pending proposal (see --pending)")
+            rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "decision", "of": pid,
+                   "decision": decision, **self.j.tag()}
+            if reason:
+                rec["reason"] = " ".join(reason.split())
+            self._append(rec)
+            verb = "approved" if decision == "yes" else "declined"
+            why = f" — {rec['reason']}" if reason else ""
+            self.j.add(JOURNAL, f"{verb} {pid}: {match[0].get('text', '')}{why}", "REFLECT", None,
+                       False)
         then = "apply, test and commit it now" if decision == "yes" else "do not propose it again unchanged"
         return f"[proposals: {pid} {verb}] {then}"
 
 
-def fmt_row(line: str) -> str:
+def fmt_row(line: str, chat: bool = False) -> str:
     try:
         rec = json.loads(line)
     except ValueError:
@@ -309,11 +576,15 @@ def fmt_row(line: str) -> str:
         return line[:300]
     ts = rec.pop("ts", "?")
     rec.pop("id", None)
+    tag = {k: rec.pop(k) for k in SESSION_FIELDS if k in rec}
     label = next((str(rec.pop(k)) for k in LABEL_FIELDS if k in rec), "-")
     pri = " [now]" if rec.pop("priority", None) == "now" else ""
     rest = "; ".join(f"{k}={' '.join(str(v).split())}" for k, v in sorted(rec.items()))
     out = f"{ts}  {label}{pri}: {rest}"
-    return out if len(out) <= 400 else out[:397] + "..."
+    out = out if len(out) <= 400 else out[:397] + "..."
+    if chat:
+        out += f"  [chat {chat_label(tag.get('root_session') or tag.get('session'))}]"
+    return out
 
 
 def summary(j: Journal, name: str) -> list[str]:
@@ -349,19 +620,36 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--pending", action="store_true")
     g.add_argument("--shown", nargs="*", metavar="ID")
     g.add_argument("--decide", nargs=2, metavar=("ID", "yes|no"))
+    g.add_argument("--rows", metavar="LOG")
+    g.add_argument("--session-id", action="store_true")
+    g.add_argument("--archive", action="store_true")
     g.add_argument("--selftest", action="store_true")
     ap.add_argument("--kind")
     ap.add_argument("--source", help="friction: who noticed it (agent|owner|hook)")
     ap.add_argument("--label", help="feedback: optional finer label, e.g. preemptive or rationale")
     ap.add_argument("--now", action="store_true", help="friction: act on this soon")
     ap.add_argument("--reason", help="--decide: the owner's reason, in their words")
+    ap.add_argument("--all", action="store_true", help="--rows: every chat's rows")
+    ap.add_argument("--session", metavar="ID",
+                    help="this chat's id, when the caller has it (a hook: its payload's session_id)")
+    ap.add_argument("--root-session", metavar="ID",
+                    help="a subagent: the coordinator's chat id, as its brief gives it")
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
-    j = Journal(Path(a.root))
+    j = Journal(Path(a.root), a.session, a.root_session)
+    if a.session_id:
+        print(f"{j.session} (from {j.session_src})")
+        return 0
     if a.add:
         print(j.add(a.add[0], a.add[1], a.kind, a.source, a.now, a.label))
+        return 0
+    if a.archive:
+        print("\n".join(archive(j)))
+        return 0
+    if a.rows:
+        print("\n".join(j.rows_by_chat(a.rows, a.all)))
         return 0
     pr = Proposals(j)
     if a.propose is not None:
@@ -395,20 +683,24 @@ def main(argv: list[str] | None = None) -> int:
 
 def selftest() -> int:
     me = str(Path(__file__).resolve())
+    base_env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
 
-        def run(*args: str) -> str:
+        def run(*args: str, env: dict | None = None) -> str:
             r = subprocess.run([sys.executable, me, "--root", d, *args], capture_output=True,
-                               text=True, timeout=60)
+                               text=True, timeout=60, env={**base_env, **(env or {})})
             if r.returncode != 0:
                 raise AssertionError(f"{args} exited {r.returncode}: {r.stderr}")
             return r.stdout
 
         def expect_fail(*args: str) -> None:
             r = subprocess.run([sys.executable, me, "--root", d, *args], capture_output=True,
-                               text=True, timeout=60)
+                               text=True, timeout=60, env=base_env)
             assert r.returncode != 0, f"{args} should have failed"
+
+        def last(log: str) -> dict:
+            return json.loads((root / "logs" / f"{log}.jsonl").read_text().splitlines()[-1])
 
         (root / "notes").mkdir()
         (root / "notes" / "workflow-journal.md").write_text(
@@ -424,6 +716,7 @@ def selftest() -> int:
         assert "[feedback: 1 new]" in out and "[failures: 0 new]" in out, out
         assert "NOTE: a longer note" in out, out
         assert "Format:" not in out, out  # the header is not an entry
+        assert "<!-- session" not in out and "session=" not in out, out  # tags are not shown
         # Rows logged DURING the pass must survive the mark (never buried).
         run("--add", "friction", "logged during the pass")
         run("--add", "journal", "note during the pass")
@@ -485,9 +778,153 @@ def selftest() -> int:
         assert f"proposed {p2}" not in out, out  # a pass's own record is not new input
         assert f"proposed {p1}" in out, out  # a retro's counterfactual is, as before
         run("--help")
+
+        # -- chats: every row records its session and where the id came from -----------
+        A, B, W = "thread-aaaa-0001", "thread-bbbb-0002", "thread-wwww-0003"
+        codex_a, codex_b = {"CODEX_THREAD_ID": A}, {"CODEX_THREAD_ID": B}
+        assert run("--session-id").strip() == "unknown (from unknown)"
+        assert run("--session-id", env={"CLAUDE_CODE_SESSION_ID": "c-1"}).strip() == \
+            "c-1 (from CLAUDE_CODE_SESSION_ID)"
+        assert run("--session-id", env={**codex_a, "CLAUDE_CODE_SESSION_ID": "c-1"}).strip() \
+            == f"{A} (from CODEX_THREAD_ID)"  # Codex's own id comes first
+        assert last("friction")["session"] == "unknown"
+        run("--add", "friction", "env tagged", env=codex_a)
+        assert {k: last("friction").get(k) for k in ("session", "session_src", "root_session")} \
+            == {"session": A, "session_src": "CODEX_THREAD_ID", "root_session": None}
+        run("--add", "feedback", "given tagged", "--kind", "praise", "--session", "hook-s1",
+            env=codex_b)
+        assert (last("feedback")["session"], last("feedback")["session_src"]) == ("hook-s1", "given")
+        # A worker in A's chat: its shell has its own thread id; its brief gives A's.
+        run("--add", "feedback", "worker row", "--kind", "correction", "--root-session", A,
+            env={"CODEX_THREAD_ID": W})
+        assert (last("feedback")["session"], last("feedback")["root_session"]) == (W, A)
+        run("--add", "feedback", "chat b row", "--kind", "correction", env=codex_b)
+        run("--add", "journal", "chat a note", env=codex_a)
+        assert f"chat a note <!-- session={A} src=CODEX_THREAD_ID -->" in j.read_text()
+        # --rows: this chat's rows by default (its worker's included), --all for every chat;
+        # a row from before the session field reads normally under --all.
+        with open(root / "logs" / "feedback.jsonl", "a") as fh:
+            fh.write('{"ts":"2026-01-01T00:00:00","kind":"correction","text":"legacy row"}\n')
+        out = run("--rows", "feedback", env=codex_a)
+        assert "worker row" in out and "chat b row" not in out and "legacy row" not in out, out
+        assert "[feedback: 1 row(s) from this chat" in out, out
+        out = run("--rows", "feedback", "--all", env=codex_a)
+        assert "worker row" in out and "chat b row" in out and "legacy row" in out, out
+        assert "[chat ?]" in out and "[chat …aaa-0001]" in out, out  # legacy, worker -> root
+        out = run("--rows", "journal", env=codex_a)
+        assert "chat a note" in out and "<!--" not in out and "a longer note" not in out, out
+        assert "legacy row" in run("--show-new", "feedback")  # review ignores chats
+        # --pending lists every chat's proposals, marks this chat's; a legacy one too.
+        run("--propose", "chat b proposal", "--source", "retro", env=codex_b)
+        with open(root / "logs" / "proposals.jsonl", "a") as fh:
+            fh.write('{"ts":"2026-01-01T00:00:00","kind":"proposal","id":"P0abc",'
+                     '"source":"reflect","text":"legacy proposal"}\n')
+        out = run("--pending", env=codex_a)
+        assert "3 awaiting" in out and "from every chat" in out, out
+        assert "chat b proposal  [chat …bbb-0002]" in out and "this chat" not in out, out
+        assert "legacy proposal  [chat ?]" in out, out
+        assert "chat b proposal  [chat …bbb-0002, this chat]" in run("--pending", env=codex_b)
+        run("--decide", "P0abc", "no", "--reason", "not now", env=codex_a)
+        assert last("proposals")["session"] == A and "P0abc" not in run("--pending")
+
+        # -- concurrent chats: one chat's pass never marks rows only another chat saw --
+        run("--mark-reviewed", "friction")
+        run("--show-new", "friction", env=codex_a)                  # chat A's pass starts
+        run("--add", "friction", "logged while A reads", env=codex_b)
+        run("--show-new", "friction", env=codex_b)                  # chat B's pass starts
+        run("--mark-reviewed", "friction", env=codex_a)             # A closes its pass
+        out = run("--show-new", "friction", env=codex_b)
+        assert "logged while A reads" in out, out  # not buried by A's mark
+        run("--mark-reviewed", "friction", env=codex_b)
+        assert "[friction: 0 new]" in run("--show-new", "friction", env=codex_b)
+        # Two passes over the journal at once: the second mark is not refused, and the
+        # point is marked once.
+        run("--show-new", "journal", env=codex_a)
+        run("--show-new", "journal", env=codex_b)
+        run("--add", "journal", "after both shows", env=codex_b)
+        n0 = j.read_text().count("<!-- reviewed ")
+        assert "inserted" in run("--mark-reviewed", "journal", env=codex_a)
+        assert "already marked" in run("--mark-reviewed", "journal", env=codex_b)
+        assert j.read_text().count("<!-- reviewed ") == n0 + 1
+        assert "after both shows" in run("--show-new", "journal")
+        # A snapshot left by an older bin/journal (not per chat) is still honoured.
+        run("--add", "friction", "before upgrade")
+        (root / "logs" / "state" / "journal-friction.pending").write_text(
+            "\n".join(i for i, _ in Journal(root).new_rows("friction")) + "\n")
+        assert "1 row(s) marked" in run("--mark-reviewed", "friction", env=codex_a)
+        # Concurrent writers lose no row (the lock).
+        procs = [subprocess.Popen([sys.executable, me, "--root", d, "--add", "journal",
+                                   f"parallel {i}"], env=base_env, stdout=subprocess.DEVNULL)
+                 for i in range(12)]
+        assert all(p.wait(timeout=60) == 0 for p in procs)
+        assert all(f"parallel {i} <!--" in j.read_text() for i in range(12))
+    archive_selftest(me, base_env)
     print("bin/journal selftest: ok")
     return 0
 
+
+def archive_selftest(me: str, env: dict) -> None:
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+
+        def run(*args: str, chat: str = "chat-x") -> str:
+            r = subprocess.run([sys.executable, me, "--root", d, *args], capture_output=True,
+                               text=True, timeout=60, env={**env, "CODEX_THREAD_ID": chat})
+            assert r.returncode == 0, f"{args} exited {r.returncode}: {r.stdout}{r.stderr}"
+            return r.stdout + r.stderr
+
+        notes = root / "notes"
+        notes.mkdir()
+        jf = notes / "workflow-journal.md"
+        head = "# Workflow journal\n\nFormat: `- [YYYY-MM-DD] KIND: text`.\n\n<!-- entries start -->\n"
+        jf.write_text(head)
+        hf = notes / HEURISTICS
+        hf.write_text("# Heuristics\n\n**Outcomes per pass**\n\n| date | AUTO applied |\n|---|---|\n"
+                      "| 2026-01-01 | 1 |\n| 2026-03-01 | 2 |\n\n**Every non-acceptance**\n\n"
+                      "| date | what |\n|---|---|\n| 2026-01-05 | a nudge |\n\n## Keeping the rule honest\n")
+        assert "nothing to move" in run("--archive")  # no marker yet: nothing moves
+        assert jf.read_text() == head and not (notes / "archive").exists()
+        run("--add", "journal", "old note one")
+        run("--add", "journal", "old note two")
+        run("--show-new", "journal", chat="chat-c")  # a pass in chat C, never closed
+        run("--show-new", "journal")
+        run("--mark-reviewed", "journal")
+        run("--add", "journal", "new note")
+        before_new = run("--show-new", "journal")
+        run("--mark-reviewed", "journal")  # a second pass, with a second marker
+        run("--add", "journal", "seen by chat a")
+        run("--show-new", "journal", chat="chat-a")  # a pass open in chat A while archiving
+        run("--add", "journal", "newest note")
+        text = jf.read_text()
+        last = [l for l in text.splitlines() if l.startswith("<!-- reviewed ")][-1]
+        day = last[len("<!-- reviewed "):len("<!-- reviewed ") + 10]
+        hf.write_text(hf.read_text().replace("2026-03-01", day))  # a row of the last pass's day
+        out = run("--archive")
+        assert "4 journal line(s) moved" in out, out  # three notes and the first marker
+        text, arch = jf.read_text(), (notes / "archive" / "workflow-journal.md").read_text()
+        assert text.startswith(head) and last in text and "newest note" in text, text
+        assert "old note" not in text and "new note <!--" not in text, text
+        assert "old note one" in arch and "old note two" in arch and "new note" in arch, arch
+        assert arch.index("old note one") < arch.index("new note"), arch
+        assert "new note" in before_new and "[journal: 2 new line(s)]" in run("--summary", "journal")
+        h, harch = hf.read_text(), (notes / "archive" / HEURISTICS).read_text()
+        assert "2026-01-01" not in h and "2026-01-05" not in h and f"| {day} | 2 |" in h, h
+        assert "| date | AUTO applied |" in h and "## Keeping the rule honest" in h, h
+        assert "**Outcomes per pass** (rows before" in harch and "| 2026-01-01 | 1 |" in harch, harch
+        assert "| date | what |" in harch and "| 2026-01-05 | a nudge |" in harch, harch
+        # A second archive with nothing new above the marker moves nothing and loses nothing.
+        out = run("--archive")
+        assert "no journal lines" in out and "no heuristics rows" in out, out
+        assert jf.read_text() == text and (notes / "archive" / "workflow-journal.md").read_text() == arch
+        # The passes open while archiving: C read only archived lines, so it marks nothing;
+        # A marks exactly where its read ended, between its note and the newest one.
+        assert "nothing to mark" in run("--mark-reviewed", "journal", chat="chat-c")
+        assert "inserted" in run("--mark-reviewed", "journal", chat="chat-a")
+        text = jf.read_text()
+        assert text.index("seen by chat a") < text.rindex("<!-- reviewed ") < text.index("newest note"), text
+        assert text.count("<!-- reviewed ") == 2, text
+        out = run("--show-new", "journal")
+        assert "newest note" in out and "seen by chat a" not in out, out
 
 if __name__ == "__main__":
     sys.exit(main())

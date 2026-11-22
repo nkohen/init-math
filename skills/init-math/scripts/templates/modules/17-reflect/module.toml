@@ -19,7 +19,7 @@ actions = ["shell"]
 script = "hooks/reflect-on-failure.py"
 event = "PostToolUseFailure"
 actions = ["shell"]
-harnesses = ["claude"]   # Codex reports failures through PostToolUse's exit code
+harnesses = ["claude"]   # Codex has no failure event; its PostToolUse carries output only, see the hook
 
 [[hooks]]
 script = "hooks/proactive-friction-nudge.py"

@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""check-changed: run the mechanical scans once over the changed files and print one report.
+
+Run it once before the first reviewer and once before committing, instead of running each
+scan on each file before every stamp. It picks the scans that fit each file's type, runs each
+scan one time with all its files, and groups the findings by file. No model, a few seconds.
+
+selftest: yes
+usage: bin/check-changed [--files FILE ...] [--since REV] [--strict] [--all] [--plan]
+       bin/check-changed --selftest
+
+Which files: the staged ones (`git diff --cached`); with nothing staged, the files modified or
+new in the working tree; `--files` names them; `--since REV` takes every file changed from
+REV to the working tree. Scans read the working-tree text. Deleted files are skipped.
+
+Which scans, by file (`--plan` prints the choice and runs nothing):
+  link-check          every .md file
+  define-check        .md and .tex documents (an _index.md only for invented codes)
+  hedge-scan          .md and .tex documents, except index files and templates
+  math-hygiene-scan   .tex files, and .md files that state a theorem or hold a proof
+  scope-estimate-scan plans, handoffs, summaries, checkpoints and briefs, work/ and writeups/
+  backlink-check      known-results files (wiki/known-results/*.md)
+  orphan-check        once, when a changed file sits in a store (a question, conjecture,
+                      known result, experiment, work folder or paper folder); only an orphan
+                      among the changed files is reported
+Left out on purpose, because each has its own moment (docs/discipline/scans.md): term-scan,
+notation-register, `hedge-scan --paper` (a manuscript), `stale-status-scan` (needs the old
+phrase) and `hedge-scan --diff` (the commit gate prints it). Not scanned at all: logs/, .gates/,
+the harness folders, wiki/raw/, text cut from a paper (writeups/*/cut/), docs/, and the rule files.
+
+Exit: 0 clean; 1 a problem; 2 usage. A problem is what the scan itself fails on: a broken link
+(link-check), an unindexed artifact (orphan-check), a one-way known result (backlink-check),
+or a scan that crashed. The listings (define-check, hedge-scan, math-hygiene-scan,
+scope-estimate-scan) are advisory, as in docs/discipline/scans.md: counted only with `--strict`.
+
+What it prints: every problem; of the advisories, the ones a reader sees first or that a
+reviewer fails on (hedge-scan headlines, summaries and bold leads; define-check invented codes;
+every math-hygiene and scope-estimate flag), at most 5 per scan and file, and a count of the rest
+by kind. `--all` prints every advisory (a busy commit can have hundreds of strength words and
+acronyms).
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "bin"
+
+HARD = ("link-check", "orphan-check", "backlink-check")
+ORDER = ("link-check", "orphan-check", "backlink-check", "define-check", "hedge-scan",
+         "math-hygiene-scan", "scope-estimate-scan")
+
+SKIP_PREFIX = ("logs/", ".git/", ".gates/", ".claude/", ".codex/", ".agents/", "cache/",
+               "wiki/raw/", "docs/", "node_modules/", ".venv/")
+RULE_FILES = {"AGENTS.md", "CLAUDE.md", "COORDINATOR.md", "GLOSSARY.md", "SEARCH-ALIASES.md"}
+CUT = re.compile(r"(^|/)writeups/[^/]+/cut/")
+PLANISH = re.compile(r"(plan|handoff|summary|checkpoint|brief)", re.I)
+PROOFISH = re.compile(
+    r"\\begin\{(?:proof|theorem|lemma|proposition|corollary)\}"
+    r"|^\s*(?:\*{1,2}|#+\s*)?(?:Proof|Theorem|Lemma|Proposition|Corollary)\b", re.M)
+HIT = re.compile(r"^\s*(?:\[([^\]]+?)\s*\]\s*)?(L\d+|decl):\s*(.*)$")
+
+
+def skipped(rel: str) -> bool:
+    return (rel.startswith(SKIP_PREFIX) or bool(CUT.search(rel)) or rel in RULE_FILES
+            or rel.rsplit("/", 1)[-1] in RULE_FILES)
+
+
+def selection(files: list[str], root: Path) -> tuple[dict[str, list[str]], list[str], list[str]]:
+    """({scan: [files]}, files scanned by nothing, files that are not text documents)."""
+    plan: dict[str, list[str]] = {s: [] for s in ORDER}
+    plan["define-check --codes-only"] = []
+    unmatched, skipped_files = [], []
+    for rel in files:
+        ext = os.path.splitext(rel)[1].lower()
+        name = rel.rsplit("/", 1)[-1]
+        if skipped(rel) or ext not in (".md", ".tex"):
+            skipped_files.append(rel)
+            continue
+        index = name == "_index.md"
+        template = name.upper().startswith("TEMPLATE") or "/TEMPLATE" in rel.upper()
+        mine = []
+        if ext == ".md":
+            plan["link-check"].append(rel)
+            mine.append("link-check")
+        if index:
+            plan["define-check --codes-only"].append(rel)
+            mine.append("define-check")
+        elif not template:
+            plan["define-check"].append(rel)
+            plan["hedge-scan"].append(rel)
+            mine += ["define-check", "hedge-scan"]
+        try:
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        if not template and (ext == ".tex" or PROOFISH.search(text)):
+            plan["math-hygiene-scan"].append(rel)
+            mine.append("math-hygiene-scan")
+        if not template and not index and (PLANISH.search(name) or rel.startswith(("work/", "writeups/"))):
+            plan["scope-estimate-scan"].append(rel)
+            mine.append("scope-estimate-scan")
+        if rel.startswith("wiki/known-results/") and ext == ".md" and not name.startswith(("_", ".")) \
+                and not template:
+            plan["backlink-check"].append(rel)
+            mine.append("backlink-check")
+        if re.match(r"(wiki/|experiments/|work/|writeups/)", rel) and not index and not template:
+            plan["orphan-check"].append(rel)
+            mine.append("orphan-check")
+        if not mine:
+            unmatched.append(rel)
+    return {k: v for k, v in plan.items() if v}, unmatched, skipped_files
+
+
+def git(root: Path, *args: str) -> tuple[int, str]:
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def names(out: str) -> list[str]:
+    return [n for n in out.split("\0") if n]
+
+
+def changed_files(root: Path, since: str | None) -> tuple[list[str], str]:
+    """The files to check and a label for where they came from."""
+    if since:
+        rc, _ = git(root, "rev-parse", "--verify", "--quiet", since + "^" + "{commit}")
+        if rc != 0:
+            raise ValueError(f"--since: {since!r} is not a commit")
+        rc, out = git(root, "diff", "--name-only", "--diff-filter=ACMR", "--relative", "-z", since)
+        _, new = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+        return sorted(set(names(out)) | set(names(new))), f"since {since}"
+    rc, out = git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "--relative", "-z")
+    if rc != 0:
+        raise ValueError("not a git repository (use --files)")
+    staged = names(out)
+    if staged:
+        return sorted(staged), "staged"
+    rc, out = git(root, "diff", "--name-only", "--diff-filter=ACMR", "--relative", "-z", "HEAD")
+    if rc != 0:  # no commit yet
+        _, out = git(root, "ls-files", "--modified", "-z")
+    _, new = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    return sorted(set(names(out)) | set(names(new))), "working tree (nothing staged)"
+
+
+class Hit:
+    def __init__(self, scan: str, path: str, loc: str, text: str):
+        self.scan, self.path, self.loc, self.text = scan, path, loc, text
+
+
+def run_scan(root: Path, scan: str, files: list[str]) -> tuple[int, str, str]:
+    base, *flags = scan.split()
+    script = root / "bin" / base
+    if not script.is_file():
+        return 0, "", ""
+    argv = [sys.executable, str(script)]
+    if base in ("define-check", "backlink-check"):
+        argv.append("--porcelain")
+    if base == "orphan-check":
+        argv.append("--porcelain")
+        files = []  # whole stores; the report keeps the orphans among the changed files
+    r = subprocess.run(argv + flags + files, capture_output=True, text=True, cwd=root)
+    return r.returncode, r.stdout, r.stderr
+
+
+def parse(scan: str, out: str, files: list[str]) -> list[Hit]:
+    base = scan.split()[0]
+    hits: list[Hit] = []
+    if base == "link-check":
+        for ln in out.splitlines():
+            m = re.match(r"^(.+?):(\d+): (.*)$", ln)
+            if m and not ln.startswith("link-check:"):
+                hits.append(Hit(base, m.group(1), f"L{m.group(2)}", m.group(3)))
+    elif base == "define-check":
+        for ln in out.splitlines():
+            p = ln.split("\t")
+            if len(p) == 4:
+                hits.append(Hit(base, p[0], f"L{p[1]}", f"[{p[2]}] {p[3]}"))
+    elif base == "backlink-check":
+        for ln in out.splitlines():
+            p = ln.split("\t")
+            if len(p) == 3:
+                path = next((f for f in files if f.rsplit("/", 1)[-1] == p[0]), p[0])
+                hits.append(Hit(base, path, "", f"{p[1]}: {p[2]}"))
+    elif base == "orphan-check":
+        for ln in out.splitlines():
+            p = ln.split("\t")
+            if len(p) != 2:
+                continue
+            owned = [f for f in files if f == p[1] or f.startswith(p[1].rstrip("/") + "/")]
+            if owned:
+                hits.append(Hit(base, owned[0], "", f"{p[1]} is not named in its _index.md"
+                                " (add the row in this commit, or list it in .orphanignore)"))
+    else:  # hedge-scan, math-hygiene-scan, scope-estimate-scan: a header names the file
+        header = re.compile(rf"^{re.escape(base)}: (.+?): \d+ (?:line|flag|estimate)")
+        cur, cls = None, ""
+        for ln in out.splitlines():
+            h = header.match(ln)
+            if h:
+                cur, cls = h.group(1), ""
+                continue
+            if ln.startswith(f"{base}: "):
+                cur = None
+                continue
+            b = re.match(r"^\[([^\]]+)\] — ", ln)
+            if b:
+                cls = b.group(1)
+                continue
+            m = HIT.match(ln)
+            if cur and m:
+                kind = m.group(1) or cls
+                hits.append(Hit(base, cur, m.group(2), f"[{kind}] {m.group(3)}" if kind else m.group(3)))
+    return hits
+
+
+def check(root: Path, files: list[str]) -> tuple[list[Hit], list[Hit], dict[str, list[str]], list[str], list[str]]:
+    """(problems, advisories, plan, skipped, clean files). Runs every scan once."""
+    plan, unmatched, skipped_files = selection(files, root)
+    jobs = list(plan.items())
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(jobs)))) as ex:
+        results = list(ex.map(lambda j: run_scan(root, j[0], j[1]), jobs))
+    problems: list[Hit] = []
+    advisories: list[Hit] = []
+    for (scan, scan_files), (rc, out, err) in zip(jobs, results):
+        base = scan.split()[0]
+        hits = parse(scan, out, scan_files)
+        if base == "orphan-check" or base in HARD:
+            expected = rc in (0, 1)
+        else:
+            expected = rc == 0
+        if not expected:
+            tail = " ".join((err or out).strip().splitlines()[-2:])
+            problems.append(Hit(base, "(scan error)", "", f"exit {rc}: {tail[:200]}"))
+        elif base in HARD and rc == 1 and not hits:
+            raw = [ln.strip() for ln in out.splitlines() if ln.strip()][:5]
+            problems.append(Hit(base, "(unattributed)", "", " | ".join(raw) or "reported a problem"))
+        (problems if base in HARD else advisories).extend(hits)
+    flagged = {h.path for h in problems + advisories}
+    scanned = {f for fs in plan.values() for f in fs}
+    clean = sorted(scanned - flagged)
+    return problems, advisories, plan, skipped_files, clean
+
+
+# The advisories printed one by one by default; the rest are counted (`--all` prints them all).
+SHOWN = {
+    "hedge-scan": lambda h: not h.text.startswith("[body]"),
+    "define-check": lambda h: h.text.startswith("[finding-code]"),
+    "math-hygiene-scan": lambda h: True,
+    "scope-estimate-scan": lambda h: True,
+}
+PER_FILE = 5
+
+
+def kind_of(h: Hit) -> str:
+    m = re.match(r"\[([^\]]+)\]", h.text)
+    return m.group(1) if m else "other"
+
+
+def trunc(s: str, n: int = 150) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def report(label: str, files: list[str], problems: list[Hit], advisories: list[Hit],
+           plan: dict[str, list[str]], skipped_files: list[str], clean: list[str],
+           show_all: bool = False) -> str:
+    out = [f"check-changed: {len(files)} file(s) ({label}); scans run once each: "
+           + (", ".join(plan) or "none apply")]
+    by_file: dict[str, list[tuple[str, Hit]]] = {}
+    for kind, hits in (("problem", problems), ("advisory", advisories)):
+        for h in hits:
+            by_file.setdefault(h.path, []).append((kind, h))
+    shown_n = 0
+    for path in sorted(by_file):
+        out.append(f"== {path}")
+        rows = sorted(by_file[path], key=lambda kh: (kh[0] != "problem", ORDER.index(kh[1].scan)
+                                                      if kh[1].scan in ORDER else 99, kh[1].loc))
+        held: dict[str, list[Hit]] = {}
+        shown_per: dict[str, int] = {}
+        for kind, h in rows:
+            if kind == "advisory" and not show_all:
+                keep = SHOWN.get(h.scan, lambda _: True)(h) and shown_per.get(h.scan, 0) < PER_FILE
+                if not keep:
+                    held.setdefault(h.scan, []).append(h)
+                    continue
+                shown_per[h.scan] = shown_per.get(h.scan, 0) + 1
+            shown_n += kind == "advisory"
+            out.append(f"  {kind:8} {h.scan:19} {(h.loc + ' ') if h.loc else ''}{trunc(h.text)}")
+        for scan, hs in held.items():
+            kinds: dict[str, int] = {}
+            for h in hs:
+                kinds[kind_of(h)] = kinds.get(kind_of(h), 0) + 1
+            out.append(f"  advisory {scan:19} +{len(hs)} more: "
+                       + ", ".join(f"{k} {n}" for k, n in sorted(kinds.items(), key=lambda kv: -kv[1])))
+    if clean:
+        out.append("clean: " + ", ".join(clean))
+    if skipped_files:
+        out.append("not scanned (not a text document, or outside the scans' scope): "
+                   + ", ".join(skipped_files[:12]) + (f" and {len(skipped_files) - 12} more"
+                                                      if len(skipped_files) > 12 else ""))
+    hidden = len(advisories) - shown_n
+    out.append(f"check-changed: {len(problems)} problem(s), {len(advisories)} advisory finding(s)"
+               + (f", {shown_n} shown (--all lists every one)" if hidden else "") + "."
+               + (" Problems exit 1; advisories are for you to judge (--strict counts them)."
+                  if problems or advisories else ""))
+    return "\n".join(out)
+
+
+def run_main(root: Path, a: argparse.Namespace) -> int:
+    try:
+        if a.files:
+            files = sorted({os.path.relpath(f, root) if os.path.isabs(f) else os.path.normpath(f)
+                            for f in a.files})
+            label = "named"
+            missing = [f for f in files if not (root / f).is_file()]
+            if missing:
+                print(f"check-changed: no such file: {', '.join(missing)}", file=sys.stderr)
+                return 2
+        else:
+            files, label = changed_files(root, a.since)
+            files = [f for f in files if (root / f).is_file()]
+    except ValueError as e:
+        print(f"check-changed: {e}", file=sys.stderr)
+        return 2
+    if a.plan:
+        plan, unmatched, skipped_files = selection(files, root)
+        print(f"check-changed --plan: {len(files)} file(s) ({label})")
+        for scan, fs in plan.items():
+            print(f"  {scan}: {', '.join(fs)}")
+        if skipped_files:
+            print(f"  not scanned: {', '.join(skipped_files)}")
+        return 0
+    if not files:
+        print(f"check-changed: no changed files ({label}); nothing to check.")
+        return 0
+    problems, advisories, plan, skipped_files, clean = check(root, files)
+    print(report(label, files, problems, advisories, plan, skipped_files, clean, a.all))
+    return 1 if problems or (a.strict and advisories) else 0
+
+
+def selftest() -> int:
+    def fail(msg: str) -> int:
+        print(f"selftest FAIL: {msg}")
+        return 1
+
+    def sh(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+
+    def put(root: Path, rel: str, text: str) -> None:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def project(root: Path) -> None:
+        (root / "bin").mkdir(parents=True)
+        for name in ORDER + ("check-changed",):
+            src = BIN / name
+            if src.is_file():
+                shutil.copy2(src, root / "bin" / name)
+        # a counting wrapper proves link-check runs once for all its files
+        real = root / "bin" / "link-check"
+        real.rename(root / "bin" / "link-check.real")
+        put(root, "bin/link-check",
+            "#!/usr/bin/env python3\nimport os, subprocess, sys\n"
+            "open(os.path.join(os.path.dirname(__file__), '..', 'calls.log'), 'a').write('x\\n')\n"
+            "sys.exit(subprocess.call([sys.executable, os.path.join(os.path.dirname(__file__),"
+            " 'link-check.real')] + sys.argv[1:]))\n")
+        (root / "bin" / "link-check").chmod(0o755)
+        put(root, "project.toml", "[project]\nname = 'x'\n")
+        put(root, ".gitignore", "calls.log\n")
+        for k in ("init", "config user.email t@t", "config user.name t"):
+            sh(root, "git", *k.split())
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "p"
+        project(root)
+        sh(root, "git", "add", ".")
+        sh(root, "git", "commit", "-qm", "base")
+        put(root, "wiki/conjectures/_index.md", "| [C001](C001-a.md) | open |\n")
+        put(root, "wiki/conjectures/C001-a.md",
+            "# Result: the bound always holds\n\nWe show it holds for small n. See [gone](nope.md); "
+            "the case F12 is open.\n")
+        put(root, "wiki/known-results/KR1.md", "# Known\n\nsettles: C001\n")
+        put(root, "work/lead/plan.md", "# Plan\n\nThis is a multi-week effort from scratch.\n")
+        put(root, "writeups/paper/main.tex",
+            "\\begin{lemma}\nA claim.\n\\end{lemma}\n\\begin{proof}\nThis is a classical fact.\n"
+            "\\end{proof}\n")
+        put(root, "notes/ok.md", "# Note\n\nA plain sentence.\n")
+        put(root, "tools/run.py", "print('x')\n")
+        put(root, "logs/feedback.md", "# Log\n\n[x](nope.md)\n")
+        sh(root, "git", "add", ".")
+        r = sh(root, sys.executable, str(root / "bin/check-changed"))
+        out = r.stdout
+        if r.returncode != 1:
+            return fail(f"planted problems should exit 1, got {r.returncode}:\n{out}{r.stderr}")
+        want = [
+            "== wiki/conjectures/C001-a.md",
+            "problem  link-check", "broken reference nope.md",
+            "advisory define-check", "[finding-code] F12",
+            "advisory hedge-scan", "[HEADER]",
+            "== wiki/known-results/KR1.md", "problem  backlink-check", "C001",
+            "== work/lead/plan.md", "problem  orphan-check", "advisory scope-estimate-scan", "multi-week",
+            "== writeups/paper/main.tex", "advisory math-hygiene-scan", "[uncited standard]",
+            "clean: notes/ok.md", "not scanned", "tools/run.py", "logs/feedback.md",
+        ]
+        for w in want:
+            if w not in out:
+                return fail(f"report lacks {w!r}:\n{out}")
+        if "== notes/ok.md" in out:
+            return fail("a clean file got a findings group")
+        calls = (root / "calls.log").read_text().count("x")
+        if calls != 1:
+            return fail(f"link-check ran {calls} times for one report, want 1")
+        if sh(root, sys.executable, str(root / "bin/check-changed"), "--plan").returncode != 0:
+            return fail("--plan failed")
+        plan = sh(root, sys.executable, str(root / "bin/check-changed"), "--plan").stdout
+        if "scope-estimate-scan: work/lead/plan.md" not in plan or "tools/run.py" not in plan:
+            return fail(f"--plan output wrong:\n{plan}")
+        # advisories alone: exit 0, and exit 1 under --strict
+        sh(root, "git", "reset", "-q")
+        sh(root, "git", "clean", "-fdq")
+        put(root, "notes/adv.md", "# Everything is proved\n\nIt holds.\n")
+        r = sh(root, sys.executable, str(root / "bin/check-changed"), "--files", "notes/adv.md")
+        if r.returncode != 0 or "advisory hedge-scan" not in r.stdout:
+            return fail(f"advisory-only run should exit 0 with the listing:\n{r.stdout}{r.stderr}")
+        r = sh(root, sys.executable, str(root / "bin/check-changed"), "--files", "notes/adv.md", "--strict")
+        if r.returncode != 1:
+            return fail("--strict should count advisories")
+        # strength words in the body are counted, not listed; --all lists them
+        put(root, "notes/many.md", "# Notes\n\n" + "".join(f"Step {i} clearly always holds.\n" for i in range(12)))
+        r = sh(root, sys.executable, str(root / "bin/check-changed"), "--files", "notes/many.md")
+        if "more: body" not in r.stdout or "(--all lists every one)" not in r.stdout:
+            return fail(f"body strength words should be counted, not listed:\n{r.stdout}")
+        r2 = sh(root, sys.executable, str(root / "bin/check-changed"), "--files", "notes/many.md", "--all")
+        if "more:" in r2.stdout or r2.stdout.count("[body]") < 12:
+            return fail(f"--all should list every advisory:\n{r2.stdout}")
+        (root / "notes/many.md").unlink()
+        # nothing staged: the working tree is checked; --since names a revision
+        r = sh(root, sys.executable, str(root / "bin/check-changed"))
+        if "working tree" not in r.stdout or "notes/adv.md" not in r.stdout:
+            return fail(f"unstaged fallback missing:\n{r.stdout}")
+        sh(root, "git", "add", ".")
+        sh(root, "git", "commit", "-qm", "adv")
+        r = sh(root, sys.executable, str(root / "bin/check-changed"), "--since", "HEAD~1")
+        if "since HEAD~1" not in r.stdout or "notes/adv.md" not in r.stdout:
+            return fail(f"--since output wrong:\n{r.stdout}")
+        # usage errors exit 2
+        for argv in (["--since", "no-such-rev"], ["--files", "missing.md"]):
+            if sh(root, sys.executable, str(root / "bin/check-changed"), *argv).returncode != 2:
+                return fail(f"{argv} should exit 2")
+        if sh(root, sys.executable, str(root / "bin/check-changed"), "--bogus").returncode != 2:
+            return fail("an unknown option should exit 2")
+
+    with tempfile.TemporaryDirectory() as d:  # a clean change exits 0
+        root = Path(d) / "p"
+        project(root)
+        sh(root, "git", "add", ".")
+        sh(root, "git", "commit", "-qm", "base")
+        put(root, "notes/a.md", "# A note\n\nNothing to report here.\n")
+        put(root, "wiki/conjectures/_index.md", "none yet\n")
+        sh(root, "git", "add", ".")
+        r = sh(root, sys.executable, str(root / "bin/check-changed"))
+        if r.returncode != 0 or "0 problem(s), 0 advisory" not in r.stdout or "clean: notes/a.md" not in r.stdout:
+            return fail(f"clean case should exit 0:\n{r.stdout}{r.stderr}")
+    print("check-changed selftest: ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], add_help=False)
+    ap.add_argument("-h", "--help", action="store_true")
+    ap.add_argument("--files", nargs="+", metavar="FILE")
+    ap.add_argument("--since", metavar="REV")
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    if a.help:
+        print(__doc__)
+        return 0
+    if a.selftest:
+        return selftest()
+    if a.files and a.since:
+        print("check-changed: --files and --since are exclusive", file=sys.stderr)
+        return 2
+    return run_main(ROOT, a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

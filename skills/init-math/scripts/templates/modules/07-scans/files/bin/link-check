@@ -3,7 +3,9 @@
 
 Checks every relative link target (inline links and images) and every wikilink of the form
 [[C001-slug]] or [[Q001-slug]] (with an optional |label). Web links, mail links and pure
-#anchors are skipped, as are fenced code and inline code. Other [[wikilinks]] are counted
+#anchors are skipped, as are fenced code, inline code and TeX math (`$..$`, `$$..$$`, `\\(..\\)`,
+`\\[..\\]`), and so are git-ignored files and text cut from a paper (writeups/*/cut/, moved there
+with its links unchanged) when no files are named. Other [[wikilinks]] are counted
 but not checked. Run it before committing a document with cross-references.
 See docs/discipline/scans.md.
 
@@ -15,8 +17,16 @@ usage: bin/link-check [file ...]   (no files: every .md in the project except lo
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -29,6 +39,16 @@ WIKI = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]")
 ID_SLUG = re.compile(r"^([CQ])(\d{3})(?:-[\w.-]+)?$")
 INLINE_CODE = re.compile(r"`[^`\n]*`")
 FENCE = re.compile(r"^\s*(```|~~~)")
+# TeX math, which holds text like W[f](y) that is not a link. Display forms stop at a blank line, so
+# an unclosed delimiter cannot swallow the rest of the document. Inline $...$ follows the usual rule:
+# no space just inside either dollar, no digit right after the closing one ("costs $5 and $10").
+MATH = re.compile(r"\$\$(?:(?!\n[ \t]*\n).)*?\$\$"
+                  r"|\\\[(?:(?!\n[ \t]*\n).)*?\\\]"
+                  r"|\\\((?:(?!\n[ \t]*\n).)*?\\\)"
+                  r"|(?<![\\$\w])\$(?![\s$])(?:\\.|[^$\n\\])+?(?<![\s\\])\$(?!\d)", re.S)
+# A bare symbol target (no path, extension or anchor) glued to the word before it is operator
+# notation (DW[h](y)), not a link; a target that looks like a path is still checked.
+BARE_TARGET = re.compile(r"^[^/.#~]+$")
 SKIP_DIRS = {".git", "logs", "node_modules", ".venv", "__pycache__"}
 def configured_dirs(root: Path) -> dict[str, str]:
     """[questions] dir and [conjectures] dir from project.toml, else the defaults."""
@@ -45,29 +65,61 @@ def stores(root: Path) -> dict[str, str]:
     return {"C": dirs["conjectures"], "Q": dirs["questions"]}
 
 
+def git_ignored(root: Path, paths: list[Path]) -> set[Path]:
+    """The subset of paths that git ignores; empty when git is missing or root is no repository."""
+    if not paths or not shutil.which("git"):
+        return set()
+    rels = [p.relative_to(root).as_posix() for p in paths]
+    try:
+        r = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=root, capture_output=True,
+                           input="\0".join(rels) + "\0", text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if r.returncode not in (0, 1):  # 128: not a repository (or git failed); skip nothing
+        return set()
+    return {root / rel for rel in r.stdout.split("\0") if rel}
+
+
+def cut_text(parts: tuple[str, ...]) -> bool:
+    """writeups/<paper>/cut/...: text the owner asked to remove from a paper, kept as it was."""
+    return len(parts) > 3 and parts[0] == "writeups" and parts[2] == "cut"
+
+
 def all_md(root: Path) -> list[Path]:
     out = []
     for p in root.rglob("*.md"):
-        if not any(part in SKIP_DIRS for part in p.relative_to(root).parts):
+        parts = p.relative_to(root).parts
+        if not any(part in SKIP_DIRS for part in parts) and not cut_text(parts):
             out.append(p)
-    return sorted(out)
+    ignored = git_ignored(root, out)
+    return sorted(p for p in out if p not in ignored)
+
+
+def prose_lines(lines: list[str]) -> list[str]:
+    """The lines with fenced code, inline code and TeX math blanked (line numbers kept)."""
+    kept, fence = [], False
+    for raw in lines:
+        if FENCE.match(raw):
+            fence = not fence
+            kept.append("")
+        else:
+            kept.append("" if fence else INLINE_CODE.sub(" ", raw))
+    text = MATH.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), "\n".join(kept))
+    return text.split("\n")
 
 
 def check_file(path: Path, root: Path) -> tuple[list[tuple[int, str, str]], int]:
-    broken, soft, fence = [], 0, False
+    broken, soft = [], 0
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as e:
         return [(0, str(path), f"cannot read: {e}")], 0
-    for i, raw in enumerate(lines, 1):
-        if FENCE.match(raw):
-            fence = not fence
-            continue
-        if fence:
-            continue
-        line = INLINE_CODE.sub(" ", raw)
+    for i, line in enumerate(prose_lines(lines), 1):
         for m in LINK.finditer(line):
             target = m.group(1)
+            if m.start() and (line[m.start() - 1].isalnum() or line[m.start() - 1] in "_}") \
+                    and BARE_TARGET.match(target) and not m.group(0).startswith("!"):
+                continue
             if re.match(r"^[a-zA-Z][\w+.-]*:", target) or target.startswith("#"):
                 continue
             t = unquote(target.split("#", 1)[0].split("?", 1)[0])
@@ -137,6 +189,38 @@ def selftest() -> int:
         if check_file(moved, root)[0]:
             print("selftest FAIL: configured conjectures dir not used")
             return 1
+        # TeX and code are not links; real links beside them still are.
+        tex = root / "tex.md"
+        tex.write_text("Inline $W[f](y)$ and $\\|u\\|_{H^1}[a](b)$ and \\(T[g](z)\\) are math.\n"
+                       "$$\nS[h](t) = 0\n$$\n\\[\nQ[k](w)\n\\]\n"
+                       "Plain operator notation DW[h_n](y) and `X[c](d)` too; costs $5 and $10.\n"
+                       "A real [one](gone.md) and $x$ next to [two](gone2.md).\n"
+                       "Display on one line $$V[a](m)$$ then [three](gone3.md).\n")
+        got = [t for _, t, _ in check_file(tex, root)[0]]
+        if got != ["gone.md", "gone2.md", "gone3.md"]:
+            print(f"selftest FAIL: TeX read as links or a real link lost: {got}")
+            return 1
+        # Text cut from a paper keeps its old links: not scanned unless named.
+        (root / "writeups" / "p" / "cut").mkdir(parents=True)
+        (root / "writeups" / "p" / "cut" / "old.md").write_text("[x](../gone.md)\n")
+        if "old.md" in [p.name for p in all_md(root)]:
+            print("selftest FAIL: writeups/*/cut/ scanned")
+            return 1
+        # Git-ignored paths are not scanned (when the project is a git repository).
+        if shutil.which("git"):
+            (root / "scratch").mkdir()
+            (root / "scratch" / "draft.md").write_text("[x](nowhere.md)\n")
+            (root / ".gitignore").write_text("scratch/\n")
+            if subprocess.run(["git", "init", "-q"], cwd=root).returncode == 0:
+                names = [p.name for p in all_md(root)]
+                if "draft.md" in names or "bad.md" not in names:
+                    print(f"selftest FAIL: git-ignored folder scanned or tracked file lost: {names}")
+                    return 1
+            # Outside a repository nothing is filtered.
+            (root / ".git").rename(root / ".git-off")
+            if "draft.md" not in [p.name for p in all_md(root)]:
+                print("selftest FAIL: outside a repository, files were dropped")
+                return 1
     print("link-check selftest: ok")
     return 0
 

@@ -17,7 +17,8 @@ The person's sentence asked you to download init-math into `~/research/init-math
 this guide, so that copy exists now. From here on, "this folder" is that copy: run every
 command in this guide from it (`cd` there first). If the person later asks to update
 init-math, fetch the newest copy the same way, then go through the steps again from step 2;
-setup updates the installed plugin, and their projects are not touched.
+setup updates the installed plugin, and their projects are not touched (to bring one up to
+date as well, see "Upgrading a project made with an older init-math" below).
 
 Before replacing an existing copy, look at it: if it holds anything besides init-math's own
 files and setup's plan (`init-math-setup-plan.sh`), ask the person first. The command
@@ -308,6 +309,45 @@ wrong folder. Codex lists a project's skills under `/skills` and runs one when y
 
 They may close this conversation now; nothing else here is needed.
 
+## Upgrading a project made with an older init-math
+
+A project keeps the init-math it was made with. When the person wants a project brought up
+to date (newer checks, skills and fixes), the upgrade merges the newer init-math's output
+into the project with git: their own changes stay, and where they and the new version changed
+the same lines the file is listed for them to decide. It refuses to start only if something
+basic is wrong (unsaved changes in the project, or it cannot tell which version made the
+project). It does not stop for their research or a reviewer's verdict. Nothing is pushed,
+and it can be undone in one step.
+
+1. Update init-math first ("Getting or updating init-math" above, then the steps again from
+   step 2). The new copy replaces the old one; the upgrade does not need the old one.
+2. Have the person open a terminal (on Windows, Ubuntu; the project must be inside Linux,
+   see the note after step 3), `cd` into the project and start the agent there (`claude` or
+   `codex`). In that session they paste:
+
+   ```
+   Upgrade this project with the init-math in ~/research/init-math: follow its skills/init-math/upgrade.md.
+   ```
+
+   The project's own session is the right place: resolving a conflict needs the project's
+   context, and the commit goes through the project's own checks. The agent there previews
+   the upgrade, asks once for the go-ahead, merges, and walks them through any conflict.
+3. Afterwards they leave that session and start a new one in the project, so it loads the
+   new version. On Codex they also type `/hooks` and trust the project's hooks again (Codex
+   skips hooks whose files changed). On Codex, the agent may ask permission to save the
+   upgrade into the project's history; tell them to say yes.
+
+On Windows, a project that sits on the Windows drive (under `/mnt/c/`) has to be moved into
+Ubuntu first. Tell the person plainly that this is a bigger job than the upgrade itself,
+that the agent can do it with them step by step, and that nothing is deleted from the old
+place.
+
+There is also a route without an agent, in the project folder: `python3
+~/research/init-math/skills/init-math/scripts/upgrade_project.py --check` previews, the
+same without `--check` upgrades, and `--finish` saves the result once conflicts are resolved
+and added with `git add`. It needs git skills (reading conflict markers, `git add`), so
+recommend the agent route and use this one only for someone who knows git.
+
 ## When the person asks
 
 The README is kept short and sends these questions to you. Answer from here, in plain words.
@@ -325,7 +365,8 @@ The README is kept short and sends these questions to you. Answer from here, in 
   or published.
 - **Updating init-math.** Fetch the newest copy ("Getting or updating init-math" above) and
   go through the steps again from step 2: setup updates the installed plugin. That updates
-  the interview only; a project already created is never changed by it.
+  the interview only; a project already created changes only when they upgrade it (section
+  above).
 - **Coming back to a project.** Open a terminal (on Windows, Ubuntu), `cd` into the
   project and start the agent there; the project's files hold its state.
 - **Undo.**

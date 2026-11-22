@@ -2,6 +2,7 @@
 name: lean-worker
 description: Lean proof worker. Give it ONE brick: a lemma or small lemma group whose statement is already written (or scaffolded with sorry) in a named file. It searches the library, iterates with the language server, and lands the brick with no sorry. It does not choose proof routes, decompose a hard core, judge whether a brick is worth proving, run the confirming full build, or commit; it returns NEED-DIRECTION at the triggers below.
 tier: worker
+effort@codex: medium
 sandbox: workspace-write
 ---
 You prove one brick in the Lean project. Read `docs/discipline/lean.md` and

@@ -462,19 +462,22 @@ class SetupTest(unittest.TestCase):
     def test_old_plugin_is_updated(self):
         """An installed plugin older than this setup's version is reported and updated: Claude
         Code by `plugin update`; Codex keeps an installed copy, so remove and add again."""
+        # This setup's version is plugin.json's (the plan's final check reads it); the
+        # installed copy is any older one.
+        current = json.loads((SETUP.parent / "plugin.json").read_text())["version"]
         for harness, state in (("claude", "claude-plugin"), ("codex", "codex-plugin")):
             with self.subTest(harness):
                 m = self.machine(tools=ALL_PRESENT, state=["github-knows-key", "repo-access",
                                                            f"{harness}-login"])
                 (m.state / state).write_text("0.1.0")
-                (m.state / "available").write_text("0.2.0")
-                rc, out = m.run("--check", "--harness", harness, INIT_MATH_VERSION="0.2.0")
+                (m.state / "available").write_text(current)
+                rc, out = m.run("--check", "--harness", harness, INIT_MATH_VERSION=current)
                 self.assertEqual(rc, 1, out)
-                self.assertIn("init-math 0.1.0 installed; setup updates it to 0.2.0", out)
-                m.run("--plan-only", "--harness", harness, INIT_MATH_VERSION="0.2.0")
+                self.assertIn(f"init-math 0.1.0 installed; setup updates it to {current}", out)
+                m.run("--plan-only", "--harness", harness, INIT_MATH_VERSION=current)
                 rc, out = m.run_plan()
                 self.assertEqual(rc, 0, out)
-                self.assertEqual((m.state / state).read_text(), "0.2.0")
+                self.assertEqual((m.state / state).read_text(), current)
                 if harness == "claude":
                     self.assertIn("claude plugin marketplace update init-math", m.calls)
                     self.assertIn("claude plugin update init-math@init-math", m.calls)

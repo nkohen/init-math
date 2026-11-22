@@ -22,6 +22,10 @@ exactly what it printed**. Do not run it again in this pass: a row logged during
 must stay new for the next one. Read `priority: now` friction rows first. If nothing is new,
 say so and stop.
 
+Then `bin/selftest --budget`: it warns when a rule file (AGENTS.md{{#if harness.coordinator_file}},
+{{harness.coordinator_file}}{{/if}}, a discipline doc) has grown more than 15% in words since the project was set up.
+A warning makes consolidating that file one of this pass's fixes (step 4).
+
 Also read `logs/nudges.jsonl`: a nudge that fires often, especially one usually followed by
 the same action anyway, is a cluster like any other. Narrow it if its pattern is too broad
 (AUTO: a repair), or propose removing it (ASK: it removes a mechanism). And read
@@ -38,7 +42,8 @@ Every pass: read the report's `largest main-thread context` line against the
 auto-compaction limit ({{#if harness.is_claude}}`autoCompactWindow` in `.claude/settings.json`{{else}}`model_auto_compact_token_limit` in `.codex/config.toml`{{/if}}; {{harness.auto_compact_tokens}} at
 init, a starting value). When sessions keep reaching the limit, or it has not been revisited
 in several weeks, a lower limit is a candidate ASK fix: give the measured peak, what a
-lower limit saves (cheaper turns, a more focused main thread) and what it risks (details not
+lower limit gains (a more focused main thread; little or no saving, since cheaper turns are
+offset by more compactions, each of which rebuilds the context) and what it risks (details not
 written to disk are lost at each compaction). Do not propose it again after {{owner}}
 declined it unless the numbers changed.
 {{/if}}
@@ -46,12 +51,17 @@ declined it unless the numbers changed.
 ## 2. Cluster
 
 Group the rows by theme: the same failure signature, the same kind of friction, the same
-correction from {{owner}}. Count each cluster. A single row is a cluster of one — note it,
+correction from {{owner}} (cluster their feedback by what they said, not by your reading of it). Count each cluster. A single row is a cluster of one — note it,
 but a rule from one incident is ASK-class at best.
 
-An intake question {{owner}} has answered the same way twice (in the work folders' recorded
-intake answers, or the conversation) is a candidate standing procedure: propose the line for
-`notes/procedures.md`. Always ASK: only {{owner}} edits that file.
+A correction {{owner}} has given twice about how the agents work (two `correction` rows
+saying the same thing, or one repeating a reviewed row: `grep -i "<keyword>" logs/feedback.jsonl`),
+and an intake question {{owner}} has answered the same way twice (in the work folders'
+recorded intake answers, or the conversation), is a candidate standing procedure: propose
+the line for `notes/procedures.md`, under its heading, in {{owner}}'s words. A preference
+about how proofs and papers are written goes under `## Proofs and write-ups`. Always ASK:
+only {{owner}} edits that file. {{#if harness.is_claude}}A hook prints the file to the main session at its start{{else}}AGENTS.md has the coordinator read it at session start{{/if}}, so an approved line
+is in force from the next session on.
 {{#if modules.questions}}
 
 Read the `override:` lines in the work folders' READMEs: tasks {{owner}} ran although the
@@ -64,12 +74,14 @@ time: propose the line for `### Standing exceptions` in `docs/discipline/questio
 ## 3. Place each cluster on the ladder
 
 Search for an existing rule first: `grep -rn "<keyword>" AGENTS.md {{#if harness.coordinator_file}}{{harness.coordinator_file}} {{/if}}docs/ notes/ hooks/`
-and the `REFLECT` lines of the journal (was this proposed and declined before?).
+(`notes/` includes `notes/archive/`, the older journal lines: was this proposed and declined
+before?).
 
 - **No rule yet** → a prose fix (a sentence in a discipline doc or a skill) is usually
   right.
-- **Recurred despite a rule** → propose a mechanism (a nudge hook, a scan, a template
-  field), not the same sentence again. Keeping it prose is allowed if you say why.
+- **Recurred despite a rule** → propose a mechanism (a nudge hook, a scan, a lint rule, a
+  reviewer's check), or propose deleting the rule that did not hold. Never the same
+  sentence again, and never another sentence beside it.
 - **A nudge exists and is ignored, and the failure is costly** → consider a hard check
   (always ASK).
 
@@ -79,8 +91,14 @@ Draft at most four fixes, one per cluster that warrants one; a pass that finds n
 changing says so.
 
 For each fix write: the friction it answers (with the row count), the change, its
-**narrowest scope**, and its **anti-scope** (what it must not gate; its cost). Then route it
-with `notes/reflect-autonomy-heuristics.md`:
+**narrowest scope**, its **anti-scope** (what it must not gate; its cost), and its
+**reader**: the agent or script that will meet it at the moment it applies (the coordinator
+at session start, a named reviewer, a worker through the brief template, a hook or lint). A
+fix no one will read at that moment is not a fix. A fix that adds words to a rule file says
+how many, and names what it removes; one to a file `bin/selftest --budget` warned about
+removes at least as many words as it adds (a consolidation: merge duplicates, cut what a
+check now enforces, move detail to a doc read only when it applies). Then route it with
+`notes/reflect-autonomy-heuristics.md`:
 
 - **AUTO** (all five AUTO conditions hold) → apply it now. A hook change gets its four-branch
   selftest (`docs/discipline/hook-authoring.md`); run `bin/selftest` and proceed only on exit 0.
@@ -98,22 +116,14 @@ with `notes/reflect-autonomy-heuristics.md`:
   bin/journal --propose "<the change in plain words — why — what it costs>" --source reflect
   ```
 
-  It prints the proposal's id (`P…`) and writes the journal line. Then put every pending
-  proposal (`bin/journal --pending`) to {{owner}} with the tradeoff and your recommendation,
-{{#if harness.cap.ask_tool}}
-  with the structured ask tool when there are several to accept or decline,
-{{else}}
-  numbered, so {{owner}} can answer "yes to 1 and 3",
-{{/if}}
-  and run `bin/journal --shown`. On a yes: apply, test and commit in the same turn
-  (`chore(reflect): <what>`), then `bin/journal --decide <id> yes`. On a no:
-  `bin/journal --decide <id> no --reason "<their reason>"`. A "continue" decides nothing:
-  the proposal stays pending, and a reminder at the end of a later turn brings it back.
-  Never record a proposal only in a notes file: the queue is how it reaches {{owner}}.
+  It prints the proposal's id (`P…`) and writes the journal line. Do not ask about it yet:
+  all the proposals go to {{owner}} together, in one message (step 6). Never record a
+  proposal only in a notes file: the queue is how it reaches {{owner}}.
 
 Before sending, reread the proposals as {{owner}} will: someone who knows the project but
 did not see this session. Replace every reference to this session's events, shorthand or
-run names with plain words.
+run names with plain words. Where a proposal rests on {{owner}}'s feedback, quote their
+`feedback` line as written; a paraphrase in your own vocabulary is not their complaint.
 
 ## 5. Audit AUTO routing
 
@@ -130,6 +140,14 @@ bin/journal --mark-reviewed
 ```
 
 `--mark-reviewed` marks only what step 1 printed and inserts the `<!-- reviewed -->`
-marker into the journal at that point. Commit the journal and the heuristics file
-(`chore(reflect): pass <date>`). Report to {{owner}}: what was applied (with how to undo
-it), the pending proposals as a numbered list (step 4), and what was left alone and why.
+marker into the journal at that point. Then `bin/journal --archive` moves the journal lines
+above that marker, and the heuristics tables' rows dated before it, to `notes/archive/`, so
+the files a pass reads stay short. Commit the journal, the heuristics file and
+`notes/archive/` (`chore(reflect): pass <date>`). Report to {{owner}}, in one message: what was applied
+(with how to undo it), what was left alone and why, and, last, **every** pending proposal
+(`bin/journal --pending`: this pass's and any other chat's) as one numbered list, each with
+its id, the tradeoff and your recommendation, so {{owner}} can answer "yes to 1 and 3".
+Then run `bin/journal --shown`. On a yes: apply, test and commit in the same turn
+(`chore(reflect): <what>`), then `bin/journal --decide <id> yes`. On a no:
+`bin/journal --decide <id> no --reason "<their reason>"`. A "continue" decides nothing: the
+proposals stay pending for the next pass, or `bin/journal --pending` at any time.

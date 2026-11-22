@@ -31,6 +31,12 @@ fresh session. bin/exp-pending lists bundles that have no analysis.md yet.
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
 import argparse
 import datetime as _dt
 import json
@@ -188,7 +194,8 @@ def run(root: Path, slug: str, tier: str, note: str) -> int:
              "--json", str(gjson), "--", "/bin/sh", "-c", cmd]
     print(f"exp-run: {slug} --{tier}: {cmd}\n  bundle {bundle.relative_to(root)}/", file=sys.stderr)
     try:
-        r = subprocess.run(guard, cwd=root, env=env, capture_output=True, text=True)
+        r = subprocess.run(guard, cwd=root, env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)  # guard-run passes stdin on; a driver gets none
         rc, verdict = r.returncode, r.stdout.strip() or "ERROR"
     except KeyboardInterrupt:
         rc, verdict = 130, "INTERRUPTED"

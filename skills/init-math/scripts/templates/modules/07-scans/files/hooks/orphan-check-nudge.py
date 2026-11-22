@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """orphan-check nudge (PreToolUse, shell): at `git commit`, catch unindexed artifacts.
 
-Runs `bin/orphan-check`; if any question, conjecture, known result, experiment or work folder is not
+Runs `bin/orphan-check`; if any question, conjecture, known result, experiment, work folder or paper is not
 named in its store's _index.md, refuses once per distinct orphan set. An unindexed artifact
 is invisible to the next agent. Re-issuing the commit proceeds.
 Bypass: ORPHAN_CHECK_OK=1 or HOOKS_QUIET=1. See docs/discipline/scans.md.

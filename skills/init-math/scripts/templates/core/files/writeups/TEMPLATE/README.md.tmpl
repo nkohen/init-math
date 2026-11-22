@@ -1,0 +1,29 @@
+---
+status: draft            # draft | release | submitted | superseded
+root: paper.tex          # the file to compile, relative to this folder
+pdf: build/<paper-slug>.pdf
+pages:                   # written by bin/build-paper
+target-pages:            # the length {{owner}} wants, if any
+---
+# <Title of the paper>
+
+Build: `bin/build-paper writeups/<paper-slug>` (prints the page count and updates `pages:`).
+
+<!-- Copy this folder to writeups/<paper-slug>/, fill this in, and add a row to
+     writeups/_index.md. Rules: docs/discipline/writeups.md. Keep here only the paper's
+     source and this README: edit notes go in commit messages or work/<slug>/, earlier
+     versions stay in git (no paper-v2.tex), the PDF in build/ (git ignores it), and
+     text {{owner}} asked to remove in cut/. Delete this comment once filled. -->
+
+## What it reports
+
+<!-- One paragraph: its main results, and the work folders{{#if modules.conjectures}} and conjecture files{{/if}} they come
+     from. -->
+
+<!-- Goals and Motivation below are {{owner}}'s own words, verbatim. Read them before you
+     write or cut the abstract or the introduction. If either is empty, ask {{owner}} once
+     and write the answer there. -->
+
+## Goals
+
+## Motivation

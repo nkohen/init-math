@@ -1,0 +1,673 @@
+#!/usr/bin/env python3
+"""statement-inventory: a manuscript's numbered statements, where each is proved, what each uses.
+
+selftest: yes
+
+The first step of a whole-paper audit (the `manuscript-audit` skill). No model. Reads TeX or
+Markdown and prints, as Markdown:
+
+  Sections      each section's first line, length in lines, share of the paper, statements;
+  Statements    one row per theorem, lemma, proposition, corollary, claim, conjecture,
+                definition, remark or example: its id, where it is stated, where it is proved
+                (a proof block, "cited" when the statement carries a citation, "no proof"),
+                the statements it uses (references inside its statement or proof), the
+                external sources its proof cites, and its section;
+  Dependency map  for each theorem (or, with no theorem, each statement nothing else uses):
+                every statement it rests on, directly or through others, and every external
+                source those cite; then the statements that only follow from a main one
+                (consequences) and those connected to none (candidates to cut or connect);
+  Problems      missing  a reference to a statement or label that does not exist;
+                circular two or more statements whose proofs use each other (a proof that
+                         cites its own statement, as in an induction, is not reported);
+                unproved a theorem, lemma, proposition, corollary or claim with no proof and
+                         no citation.
+
+usage: bin/statement-inventory [--out FILE] [--strict] [--section TEXT] <file> [file ...]
+       bin/statement-inventory --selftest
+
+TeX: statements are the environments \\newtheorem declares (and the usual names when a file
+has no preamble); a statement's id is its \\label, else "<Kind>@<file>:<line>"; a proof
+belongs to the statement it names ("\\begin{proof}[Proof of Lemma~\\ref{x}]") or else to the
+nearest statement before it in the same file; references are \\ref, \\cref, \\autoref and
+friends (\\eqref counts only for the missing check); citations are \\cite and its variants.
+Files named by \\input or \\include are read too, after the file that names them.
+Markdown: a statement is a line opening, in bold, italics or a heading, with its kind and
+number ("**Lemma 3.1.**", "*Theorem 2.*", "### Lemma 3.1") and runs to the next blank line; its id is "<Kind> <number>"; a proof opens with "Proof." or
+"Proof of Lemma 3.1." (emphasis allowed) and runs to an end mark (a square, \\qed, QED) or the
+next statement or heading; a reference is "Lemma 3.1" in the text ("Lemmas 2 and 3" too), but
+not "Theorem 2 of [5]", "[5, Theorem 2]" or "Theorem 2 in Smith"; citations are [5], [Ab12]
+and [@key]. Several files are one document: pass them in reading order.
+
+--section TEXT keeps the statement rows of the sections whose heading contains TEXT (one
+referee's cluster); the problems and the map stay whole. Advisory: exit 0; --strict exits 1
+when there is a problem. Reads no project.toml. The output is a working file: write it under
+the audit's work folder (--out), never beside the paper.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import contextlib
+import io
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+KINDS = ["Theorem", "Lemma", "Proposition", "Corollary", "Claim", "Conjecture",
+         "Definition", "Remark", "Example"]
+NEEDS_PROOF = {"Theorem", "Lemma", "Proposition", "Corollary", "Claim"}
+DEFAULT_ENVS = {
+    "theorem": "Theorem", "thm": "Theorem", "lemma": "Lemma", "lem": "Lemma",
+    "proposition": "Proposition", "prop": "Proposition", "corollary": "Corollary",
+    "cor": "Corollary", "claim": "Claim", "conjecture": "Conjecture", "conj": "Conjecture",
+    "definition": "Definition", "defn": "Definition", "remark": "Remark", "rem": "Remark",
+    "example": "Example",
+}
+KIND_WORDS = {"theorem": "Theorem", "lemma": "Lemma", "proposition": "Proposition",
+              "corollary": "Corollary", "claim": "Claim", "conjecture": "Conjecture",
+              "definition": "Definition", "remark": "Remark", "example": "Example"}
+
+REF_RE = re.compile(r"\\(?:[cC]ref|[vV]ref|autoref|nameref|ref|labelcref|cpageref|eqref|pageref)\*?\{([^}]*)\}")
+LABEL_RE = re.compile(r"\\label\{([^}]*)\}")
+CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*|cites)\*?(?:\[[^\]]*\]){0,2}\{([^}]*)\}")
+NEWTHM_RE = re.compile(r"\\newtheorem(\*?)\{([^}]*)\}(?:\[[^\]]*\])?\{([^}]*)\}")
+INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]*)\}")
+TEX_SECTION_RE = re.compile(r"\\section\*?\{([^}]*)\}")
+NUM = r"\d+(?:\.\d+)*[a-z]?"
+KIND_ALT = "|".join(KINDS)
+MD_STMT_RE = re.compile(rf"^(?:#{{1,6}}\s*|\*\*|__|\*|_)\s*({KIND_ALT})\s+({NUM})\b", re.M)
+MD_PROOF_RE = re.compile(rf"^(?:#{{1,6}}\s*)?(?:\*\*|__|\*|_)?\s*Proof(?:\s+of\s+({KIND_ALT})\s+({NUM}))?\b",
+                         re.M | re.I)
+MD_REF_RE = re.compile(rf"\b({KIND_ALT})s?\s+({NUM}(?:\s*(?:,|and|&)\s*{NUM})*)", re.I)
+MD_CITE_RE = re.compile(r"\[(?:@([\w:.-]+)|(\d+)|([A-Z][A-Za-z]{0,6}\+?\d{2,4}[a-z]?))(?:\s*[,;][^\]]*)?\](?!\()")
+END_MARK_RE = re.compile(r"□|∎|\\square|\\qed|\\blacksquare|\bQED\b|\\Box\b")
+EXTERNAL_AFTER = re.compile(r"\s*(?:\)|,)?\s+(?:of|in|from)\s+(?:the\s+)?"
+                            r"(?!Section|Appendix|Chapter|Part\b)(?:\[|\\cite|[A-Z])")
+
+
+def blank(m: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", m.group(0))
+
+
+def clean_tex(text: str) -> str:
+    text = re.sub(r"(?<!\\)%[^\n]*", blank, text)
+    return re.sub(r"\\begin\{(verbatim|lstlisting|minted|comment)\}.*?\\end\{\1\}", blank, text, flags=re.S)
+
+
+def clean_md(text: str) -> str:
+    text = re.sub(r"<!--.*?-->", blank, text, flags=re.S)
+    return re.sub(r"^(```|~~~).*?^\1[^\n]*$", blank, text, flags=re.S | re.M)
+
+
+def line_of(text: str, off: int) -> int:
+    return text.count("\n", 0, off) + 1
+
+
+def oneline(s: str, n: int = 70) -> str:
+    s = re.sub(r"\\label\{[^}]*\}", "", s)
+    s = re.sub(r"\*\*|__", "", s)
+    s = " ".join(s.split()).replace("|", "\\|")
+    return s if len(s) <= n else s[: n - 3].rstrip() + "..."
+
+
+class Stmt:
+    def __init__(self, sid, kind, file, line, start, end, text, section):
+        self.id, self.kind, self.file, self.line = sid, kind, file, line
+        self.start, self.end, self.text, self.section = start, end, text, section
+        self.proofs: list[tuple[str, int, int]] = []   # (file, first line, last line)
+        self.refs: list[tuple[str, str, int, bool]] = []  # (target id, file, line, in proof)
+        self.cites: list[str] = []
+        self.cited_in_statement = False
+
+
+class Doc:
+    def __init__(self):
+        self.stmts: list[Stmt] = []
+        self.labels: set[str] = set()
+        self.missing: list[str] = []
+        self.sections: list[dict] = []
+        self.total_lines = 0
+
+    def by_id(self) -> dict[str, Stmt]:
+        return {s.id: s for s in self.stmts}
+
+
+def section_at(sections: list[tuple[int, str]], off: int) -> str:
+    name = "(before the first section)"
+    for o, n in sections:
+        if o <= off:
+            name = n
+    return name
+
+
+def add_sections(doc: Doc, fname: str, text: str, marks: list[tuple[int, str]], nstmt_of) -> None:
+    total = text.count("\n") + (0 if text.endswith("\n") else 1)
+    bounds = [(0, "(before the first section)")] + marks if (not marks or marks[0][0] > 0) else marks
+    for i, (off, name) in enumerate(bounds):
+        end = bounds[i + 1][0] if i + 1 < len(bounds) else len(text)
+        a, b = line_of(text, off), (line_of(text, end) - 1 if i + 1 < len(bounds) else total)
+        if name == "(before the first section)" and not text[off:end].strip():
+            continue
+        doc.sections.append({"name": name, "file": fname, "first": a, "lines": max(0, b - a + 1),
+                             "stmts": nstmt_of(fname, name)})
+
+
+# --- TeX ------------------------------------------------------------------------------------
+
+def tex_envs(texts: list[str]) -> dict[str, str]:
+    envs: dict[str, str] = {}
+    for t in texts:
+        for m in NEWTHM_RE.finditer(t):
+            word = m.group(3).strip().lower()
+            envs[m.group(2).strip()] = KIND_WORDS.get(word, m.group(3).strip())
+    return envs or dict(DEFAULT_ENVS)
+
+
+def parse_tex(doc: Doc, fname: str, text: str, envs: dict[str, str], pending: list) -> None:
+    marks = [(m.start(), m.group(1).strip()) for m in TEX_SECTION_RE.finditer(text)]
+    env_alt = "|".join(re.escape(e) for e in sorted(envs, key=len, reverse=True))
+    stmt_re = re.compile(rf"\\begin\{{({env_alt})\}}(\[[^\]]*\])?(.*?)\\end\{{\1\}}", re.S)
+    proof_re = re.compile(r"\\begin\{proof\}(\[[^\]]*\])?(.*?)\\end\{proof\}", re.S)
+    mine: list[Stmt] = []
+    for m in stmt_re.finditer(text):
+        kind = envs[m.group(1)]
+        lab = LABEL_RE.search(m.group(3))
+        line = line_of(text, m.start())
+        sid = lab.group(1) if lab else f"{kind}@{fname}:{line}"
+        s = Stmt(sid, kind, fname, line, m.start(), m.end(), m.group(3), section_at(marks, m.start()))
+        head = m.group(2) or ""
+        s.cited_in_statement = bool(CITE_RE.search(head) or CITE_RE.search(m.group(3)))
+        for c in CITE_RE.finditer(head + m.group(3)):
+            s.cites += [k.strip() for k in c.group(1).split(",") if k.strip()]
+        for r in REF_RE.finditer(m.group(3)):
+            for t in r.group(1).split(","):
+                pending.append((s, t.strip(), fname, line_of(text, m.start(3) + r.start()), False))
+        mine.append(s)
+    for m in proof_re.finditer(text):
+        head, body = m.group(1) or "", m.group(2)
+        a, b = line_of(text, m.start()), line_of(text, m.end())
+        target = None
+        hr = REF_RE.search(head)
+        if hr:
+            target = hr.group(1).split(",")[0].strip()
+        else:
+            before = [s for s in mine if s.end <= m.start()]
+            target = before[-1] if before else None
+        for c in CITE_RE.finditer(body):
+            keys = [k.strip() for k in c.group(1).split(",") if k.strip()]
+            pending.append((target, "@cite", keys, 0, True))
+        pending.append((target, "@proof", fname, a, b))
+        for r in REF_RE.finditer(body):
+            for t in r.group(1).split(","):
+                pending.append((target, t.strip(), fname, line_of(text, m.start(2) + r.start()), True))
+    # references outside statements and proofs count only for the missing check
+    spans = [(s.start, s.end) for s in mine] + [(m.start(), m.end()) for m in proof_re.finditer(text)]
+    for r in REF_RE.finditer(text):
+        if not any(x <= r.start() < y for x, y in spans):
+            for t in r.group(1).split(","):
+                pending.append((None, t.strip(), fname, line_of(text, r.start()), False))
+    doc.labels |= {m.group(1).strip() for m in LABEL_RE.finditer(text)}
+    doc.stmts += mine
+    doc.total_lines += text.count("\n") + 1
+    add_sections(doc, fname, text, marks,
+                 lambda f, n: sum(1 for s in mine if s.file == f and s.section == n))
+
+
+# --- Markdown -------------------------------------------------------------------------------
+
+def md_external(text: str, m: re.Match) -> bool:
+    if EXTERNAL_AFTER.match(text, m.end()):
+        return True
+    before = text[max(0, m.start() - 40): m.start()]
+    return bool(re.search(r"\[[^\]\n]*,\s*$", before) or re.search(r"\\cite\[\s*$", before))
+
+
+def parse_md(doc: Doc, fname: str, text: str, pending: list) -> None:
+    heads = [(m.start(), len(m.group(1)), m.group(2).strip()) for m in re.finditer(r"^(#{1,6})\s+(.*)$", text, re.M)
+             if not MD_STMT_RE.match(m.group(0)) and not MD_PROOF_RE.match(m.group(0))]
+    levels = sorted({lv for _, lv, _ in heads})
+    sec_level = next((lv for lv in levels if sum(1 for _, x, _ in heads if x == lv) > 1), levels[0] if levels else 0)
+    marks = [(o, n) for o, lv, n in heads if lv == sec_level]
+    stops = sorted([m.start() for m in MD_STMT_RE.finditer(text)] + [m.start() for m in MD_PROOF_RE.finditer(text)]
+                   + [o for o, _, _ in heads] + [len(text)])
+    mine: list[Stmt] = []
+    anchors: list[tuple[int, Stmt]] = []  # each statement and restatement, for attaching proofs
+    head_spans: list[tuple[int, int]] = []
+    for m in MD_STMT_RE.finditer(text):
+        nxt = next(x for x in stops if x > m.start())
+        para = text.find("\n\n", m.start())
+        end = min(nxt, para if para >= 0 else len(text))
+        kind, num = m.group(1).capitalize(), m.group(2)
+        head_spans.append((m.start(), m.end()))
+        known = next((x for x in doc.stmts + mine if x.id == f"{kind} {num}"), None)
+        if known:  # a restatement (the introduction states it, a later section proves it)
+            anchors.append((m.start(), known))
+            continue
+        s = Stmt(f"{kind} {num}", kind, fname, line_of(text, m.start()), m.start(), end,
+                 text[m.end():end], section_at(marks, m.start()))
+        s.cited_in_statement = bool(MD_CITE_RE.search(text[m.start():end]) or CITE_RE.search(text[m.start():end]))
+        s.cites = [next(g for g in c.groups() if g) for c in MD_CITE_RE.finditer(text[m.start():end])]
+        mine.append(s)
+        anchors.append((m.start(), s))
+    proof_spans: list[tuple[int, int, object]] = []
+    for m in MD_PROOF_RE.finditer(text):
+        nxt = next(x for x in stops if x > m.start())
+        em = END_MARK_RE.search(text, m.end(), nxt)
+        end = text.find("\n", em.end()) if em else nxt
+        end = len(text) if end < 0 else end
+        head_spans.append((m.start(), m.end()))
+        if m.group(1):
+            target = f"{m.group(1).capitalize()} {m.group(2)}"
+        else:
+            before = [st for o, st in anchors if o < m.start()]
+            target = before[-1] if before else None
+        proof_spans.append((m.end(), end, target))
+        pending.append((target, "@proof", fname, line_of(text, m.start()), line_of(text, end)))
+        keys = [next(g for g in c.groups() if g) for c in MD_CITE_RE.finditer(text, m.end(), end)]
+        if keys:
+            pending.append((target, "@cite", keys, 0, True))
+    for r in MD_REF_RE.finditer(text):
+        if any(a <= r.start() < b for a, b in head_spans) or md_external(text, r):
+            continue
+        owner, in_proof = None, False
+        for a, b, t in proof_spans:
+            if a <= r.start() < b:
+                owner, in_proof = t, True
+        if owner is None:
+            owner = next((s for s in mine if s.start <= r.start() < s.end), None)
+        kind = r.group(1).capitalize()
+        for num in re.findall(NUM, r.group(2)):
+            pending.append((owner, f"{kind} {num}", fname, line_of(text, r.start()), in_proof))
+    doc.stmts += mine
+    doc.total_lines += text.count("\n") + 1
+    add_sections(doc, fname, text, marks,
+                 lambda f, n: sum(1 for s in mine if s.file == f and s.section == n))
+
+
+# --- the whole document ---------------------------------------------------------------------
+
+def is_tex(name: str, text: str) -> bool:
+    return name.endswith(".tex") or ("\\begin{" in text and not name.endswith(".md"))
+
+
+def expand_inputs(paths: list[Path]) -> list[Path]:
+    out: list[Path] = []
+
+    def visit(p: Path) -> None:
+        if p in out or not p.is_file():
+            return
+        out.append(p)
+        if p.suffix == ".tex":
+            for m in INPUT_RE.finditer(clean_tex(p.read_text(encoding="utf-8", errors="replace"))):
+                q = (p.parent / m.group(1).strip())
+                visit(q if q.suffix else q.with_suffix(".tex"))
+    for p in paths:
+        visit(p)
+    return out
+
+
+def build(files: list[tuple[str, str]]) -> Doc:
+    doc = Doc()
+    pending: list = []
+    tex_texts = [clean_tex(t) for n, t in files if is_tex(n, t)]
+    envs = tex_envs(tex_texts) if tex_texts else {}
+    for name, raw in files:
+        if is_tex(name, raw):
+            parse_tex(doc, name, clean_tex(raw), envs, pending)
+        else:
+            parse_md(doc, name, clean_md(raw), pending)
+    ids = doc.by_id()
+    tex_ids = {s.id for s in doc.stmts if not re.fullmatch(rf"(?:{KIND_ALT}) {NUM}", s.id)}
+
+    def resolve(t):
+        return t if isinstance(t, Stmt) else ids.get(t) if t else None
+
+    for item in pending:
+        owner = resolve(item[0])
+        if item[1] == "@proof":
+            if owner:
+                owner.proofs.append((item[2], item[3], item[4]))
+            continue
+        if item[1] == "@cite":
+            if owner:
+                owner.cites += item[2]
+            continue
+        target, fname, line, in_proof = item[1], item[2], item[3], item[4]
+        if not target:
+            continue
+        if target in ids:
+            if owner and owner.id != target:
+                owner.refs.append((target, fname, line, in_proof))
+            continue
+        if target in doc.labels or target in tex_ids:
+            continue  # an equation, section or figure label
+        if re.fullmatch(rf"(?:{KIND_ALT}) {NUM}", target):
+            num = target.split(" ", 1)[1]
+            other = [s.kind for s in doc.stmts if s.id.endswith(f" {num}") and s.id != target]
+            note = f" (number {num} is a {other[0]})" if other else ""
+            doc.missing.append(f"missing: {fname}:{line}: \"{target}\": there is no {target}{note}")
+        else:
+            doc.missing.append(f"missing: {fname}:{line}: \\ref" + "{" + target + "} names no label in these files")
+    for s in doc.stmts:
+        s.cites = sorted(set(s.cites))
+    return doc
+
+
+def cycles(doc: Doc) -> list[list[Stmt]]:
+    """Strongly connected groups (two or more statements) of the proof-use graph, each as a
+    cycle through them, in document order."""
+    ids = doc.by_id()
+    graph = {s.id: sorted({t for t, _, _, p in s.refs if p and t in ids and t != s.id}) for s in doc.stmts}
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on: set[str] = set()
+    comps: list[list[str]] = []
+    counter = [0]
+
+    def strong(v: str) -> None:
+        index[v] = low[v] = counter[0]
+        counter[0] += 1
+        stack.append(v)
+        on.add(v)
+        for w in graph[v]:
+            if w not in index:
+                strong(w)
+                low[v] = min(low[v], low[w])
+            elif w in on:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            comp = []
+            while True:
+                w = stack.pop()
+                on.discard(w)
+                comp.append(w)
+                if w == v:
+                    break
+            if len(comp) > 1:
+                comps.append(comp)
+
+    sys.setrecursionlimit(max(1000, 4 * len(graph) + 100))
+    for s in doc.stmts:
+        if s.id not in index:
+            strong(s.id)
+    order = {s.id: i for i, s in enumerate(doc.stmts)}
+    out = []
+    for comp in comps:
+        members = set(comp)
+        start = min(comp, key=order.get)
+        path, seen = [start], {start}
+        while True:  # walk inside the group until it returns to the start
+            nxt = [w for w in graph[path[-1]] if w in members]
+            back = [w for w in nxt if w == start]
+            if back and len(path) > 1:
+                break
+            fresh = [w for w in nxt if w not in seen]
+            if not fresh:
+                break
+            w = min(fresh, key=order.get)
+            path.append(w)
+            seen.add(w)
+        out.append([ids[x] for x in path])
+    return sorted(out, key=lambda c: order[c[0].id])
+
+
+def ref_line(a: Stmt, b: Stmt) -> str:
+    for t, f, line, p in a.refs:
+        if t == b.id and p:
+            return f"{f}:{line}"
+    return "?"
+
+
+def problems(doc: Doc) -> list[str]:
+    out = list(doc.missing)
+    for cyc in cycles(doc):
+        ring = cyc + [cyc[0]]
+        steps = "; ".join(f"the proof of {x.id} uses {y.id} at {ref_line(x, y)}" for x, y in zip(ring, ring[1:]))
+        out.append(f"circular: {' -> '.join(s.id for s in ring)}: {steps}")
+    for s in doc.stmts:
+        if s.kind in NEEDS_PROOF and not s.proofs and not s.cited_in_statement:
+            out.append(f"unproved: {s.id} ({s.kind}, {s.file}:{s.line}) has no proof and cites no source")
+    return out
+
+
+def closure(doc: Doc, s: Stmt) -> list[Stmt]:
+    ids, seen, todo = doc.by_id(), [], [t for t, *_ in s.refs]
+    while todo:
+        t = todo.pop(0)
+        if t in ids and t != s.id and ids[t] not in seen:
+            seen.append(ids[t])
+            todo += [x for x, *_ in ids[t].refs]
+    order = {x.id: i for i, x in enumerate(doc.stmts)}
+    return sorted(seen, key=lambda x: order[x.id])
+
+
+def render(doc: Doc, files: list[str], section: str | None) -> str:
+    out = ["# Statement inventory", "",
+           f"Files: {', '.join(files)} ({doc.total_lines} lines). {len(doc.stmts)} statements, "
+           f"{sum(len(s.proofs) for s in doc.stmts)} proofs. A working file: never part of the paper.", "",
+           "## Sections", "", "| section | starts | lines | share | statements |", "|---|---|---|---|---|"]
+    for sec in doc.sections:
+        share = f"{100 * sec['lines'] / doc.total_lines:.0f}%" if doc.total_lines else "-"
+        out.append(f"| {oneline(sec['name'], 50)} | {sec['file']}:{sec['first']} | {sec['lines']} | {share} | {sec['stmts']} |")
+    out += ["", "## Statements", "", "| id | kind | stated | proved | uses | cites | section | statement |",
+            "|---|---|---|---|---|---|---|---|"]
+    for s in doc.stmts:
+        if section and section.lower() not in s.section.lower():
+            continue
+        if s.proofs:
+            proved = ", ".join(f"{f}:{a}-{b}" for f, a, b in s.proofs)
+        elif s.cited_in_statement:
+            proved = "cited"
+        else:
+            proved = "no proof" if s.kind in NEEDS_PROOF else "-"
+        uses = ", ".join(dict.fromkeys(t for t, *_ in s.refs)) or "-"
+        out.append(f"| {s.id} | {s.kind} | {s.file}:{s.line} | {proved} | {uses} | {', '.join(s.cites) or '-'} "
+                   f"| {oneline(s.section, 30)} | {oneline(s.text)} |")
+    out += ["", "## Dependency map", ""]
+    used = {t for s in doc.stmts for t, *_ in s.refs}
+    mains = [s for s in doc.stmts if s.kind == "Theorem" and not (s.cited_in_statement and not s.proofs)]
+    mains = mains or [s for s in doc.stmts if s.id not in used and s.kind in NEEDS_PROOF]
+    rested: set[str] = set()
+    for s in mains:
+        deps = closure(doc, s)
+        rested |= {d.id for d in deps}
+        ext = sorted({c for x in [s] + deps for c in x.cites})
+        direct = list(dict.fromkeys(t for t, *_ in s.refs))
+        out.append(f"- **{s.id}** ({s.kind}, {s.file}:{s.line}): uses {', '.join(direct) or 'nothing numbered'}; "
+                   f"rests on {', '.join(f'{d.id} ({d.kind})' for d in deps) or 'no other statement'}; "
+                   f"external: {', '.join(ext) or 'none'}")
+    loose = [s for s in doc.stmts if s.kind in NEEDS_PROOF and s not in mains and s.id not in rested
+             and not (s.cited_in_statement and not s.proofs)]
+    main_ids = {m.id for m in mains} | rested
+    after = [s.id for s in loose if any(d.id in main_ids for d in closure(doc, s))]
+    alone = [s.id for s in loose if s.id not in after]
+    out.append(f"- Consequences of a main statement: {', '.join(after) or 'none'}")
+    out.append(f"- Connected to no main statement: {', '.join(alone) or 'none'}")
+    probs = problems(doc)
+    out += ["", "## Problems", ""] + ([f"- {p}" for p in probs] or ["None found."])
+    return "\n".join(out) + "\n"
+
+
+def run(paths: list[str], out: str | None, strict: bool, section: str | None) -> int:
+    if paths:
+        ps = expand_inputs([Path(p) for p in paths])
+        missing = [p for p in paths if not Path(p).is_file()]
+        if missing:
+            print(f"statement-inventory: no such file: {', '.join(missing)}", file=sys.stderr)
+            return 2
+        files = [(str(p), p.read_text(encoding="utf-8", errors="replace")) for p in ps]
+    else:
+        files = [("<stdin>", sys.stdin.read())]
+    doc = build(files)
+    text = render(doc, [n for n, _ in files], section)
+    if out:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(text, encoding="utf-8")
+        n = len(problems(doc))
+        print(f"statement-inventory: {len(doc.stmts)} statements, {n} problem(s); written to {out}")
+    else:
+        sys.stdout.write(text)
+    return 1 if strict and problems(doc) else 0
+
+
+# --- selftest -------------------------------------------------------------------------------
+
+TEX_OK = r"""\documentclass{amsart}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\begin{document}
+\section{Results}
+\begin{theorem}\label{thm:main}
+Every tree with $n$ vertices has $n-1$ edges.
+\end{theorem}
+\begin{definition}\label{def:leaf}
+A leaf is a vertex of degree one.
+\end{definition}
+\section{Proofs}
+\begin{lemma}[{\cite{Di17}}]\label{lem:leaf}
+Every finite tree with at least two vertices has a leaf.
+\end{lemma}
+\begin{lemma}\label{lem:del}
+Deleting a leaf from a tree leaves a tree.
+\end{lemma}
+\begin{proof}
+A path through the leaf would end there (Definition~\ref{def:leaf}). % \ref{lem:nothere}
+\end{proof}
+\begin{proof}[Proof of Theorem~\ref{thm:main}]
+Induction on $n$, by Lemmas~\ref{lem:leaf} and~\ref{lem:del} and \eqref{eq:count}; see also
+\cite[Theorem 1.5.1]{Di17}. By Theorem~\ref{thm:main} for $n-1$, the count follows.
+\begin{equation}\label{eq:count} e = n - 1 \end{equation}
+\end{proof}
+\begin{corollary}\label{cor:forest}
+A forest with $k$ components has $n-k$ edges.
+\end{corollary}
+\begin{proof}
+Apply Theorem~\ref{thm:main} to each component.
+\end{proof}
+\end{document}
+"""
+
+
+def selftest() -> int:
+    fails: list[str] = []
+
+    def check(cond: bool, what: str) -> None:
+        if not cond:
+            fails.append(what)
+
+    doc = build([("a.tex", TEX_OK)])
+    ids = doc.by_id()
+    check(set(ids) == {"thm:main", "def:leaf", "lem:leaf", "lem:del", "cor:forest"}, f"tex ids {sorted(ids)}")
+    check(problems(doc) == [], f"clean tex has problems: {problems(doc)}")
+    check([p[1] for p in ids["thm:main"].proofs] == [25], f"deferred proof: {ids['thm:main'].proofs}")
+    check([t for t, *_ in ids["thm:main"].refs] == ["lem:leaf", "lem:del"], f"uses {ids['thm:main'].refs}")
+    check(ids["thm:main"].cites == ["Di17"], "external citation of a proof")
+    check(ids["lem:leaf"].cited_in_statement and not ids["lem:leaf"].proofs, "a cited lemma")
+    check([t for t, *_ in ids["cor:forest"].refs] == ["thm:main"], "corollary uses theorem")
+    rendered = render(doc, ["a.tex"], None)
+    check("rests on def:leaf (Definition), lem:leaf (Lemma), lem:del (Lemma); external: Di17" in rendered,
+          "dependency map closure")
+    check("- Consequences of a main statement: cor:forest" in rendered, "a corollary is a consequence")
+    check("| Results |" in rendered and "| Proofs |" in rendered, "sections table")
+    check("None found." in rendered, "no problems line")
+
+    bad = (TEX_OK.replace("(Definition~\\ref{def:leaf})", "(Lemma~\\ref{lem:sep})")
+           .replace("Deleting a leaf from a tree leaves a tree.\n\\end{lemma}\n\\begin{proof}\n",
+                    "Deleting a leaf from a tree leaves a tree.\n\\end{lemma}\n\\begin{proof}\nBy Corollary~\\ref{cor:forest}. ")
+           .replace("Every finite tree with at least two vertices has a leaf.",
+                    "Every finite tree with at least two vertices has a leaf.\n\\end{lemma}\n\\begin{lemma}\\label{lem:bare}\nA tree has a vertex."))
+    probs = problems(build([("a.tex", bad)]))
+    check(any(p.startswith("missing: a.tex:") and "lem:sep" in p for p in probs), f"missing ref: {probs}")
+    check(any(p.startswith("circular: cor:forest -> thm:main -> lem:del -> cor:forest") for p in probs)
+          or any(p.startswith("circular: thm:main -> lem:del -> cor:forest -> thm:main") for p in probs),
+          f"cycle: {probs}")
+    check(any(p.startswith("unproved: lem:bare") for p in probs), f"unproved: {probs}")
+    check(len(probs) == 3, f"exactly three problems: {probs}")
+
+    md = """# Paths
+
+## 1. Setting
+
+**Definition 1.** A path is a sequence of distinct adjacent vertices.
+
+**Theorem 2.** Every connected graph has a spanning tree.
+
+## 2. Proofs
+
+**Lemma 3.** A connected graph with a cycle stays connected after deleting a cycle edge.
+
+*Proof.* A path through the edge reroutes around the cycle (Definition 1). By Lemma 4 the
+rerouting is a path. $\\square$
+
+**Lemma 4.** A walk between two vertices contains a path between them.
+
+*Proof.* Shorten at repeated vertices, as in Theorem 1.2 of [7] and [7, Lemma 9]; this is
+Lemma 2 in Smith's book. Compare Lemma 3. □
+
+*Proof of Theorem 2.* Delete cycle edges by Lemmas 3 and 4 until none is left; see Lemma 8. □
+
+**Corollary 5** [Ab12]. A connected graph on $n$ vertices has at least $n-1$ edges.
+"""
+    doc = build([("p.md", md)])
+    ids = doc.by_id()
+    check(set(ids) == {"Definition 1", "Theorem 2", "Lemma 3", "Lemma 4", "Corollary 5"}, f"md ids {sorted(ids)}")
+    check([t for t, *_ in ids["Theorem 2"].refs] == ["Lemma 3", "Lemma 4"], f"md uses {ids['Theorem 2'].refs}")
+    check(ids["Lemma 4"].cites == ["7"], f"md cites {ids['Lemma 4'].cites}")
+    probs = problems(doc)
+    check(any(p.startswith("missing: p.md:") and "Lemma 8" in p for p in probs), f"md missing: {probs}")
+    check(any("Lemma 2" in p for p in probs) is False, "a reference to another work's lemma is external")
+    check(any(p.startswith("circular: Lemma 3 -> Lemma 4 -> Lemma 3") for p in probs), f"md cycle: {probs}")
+    check(len(probs) == 2, f"md: exactly two problems: {probs}")
+    check("rests on Lemma 3 (Lemma), Definition 1 (Definition), Lemma 4 (Lemma)" in render(doc, ["p.md"], None)
+          or "rests on Definition 1 (Definition), Lemma 3 (Lemma), Lemma 4 (Lemma)" in render(doc, ["p.md"], None),
+          "md dependency map")
+    check("| Lemma 3 |" not in render(doc, ["p.md"], "Setting") and "| Theorem 2 |" in render(doc, ["p.md"], "Setting"),
+          "--section filter")
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "main.tex"
+        root.write_text(TEX_OK.replace("\\section{Proofs}", "\\input{proofs}").split("\\begin{lemma}[")[0]
+                        + "\\end{document}\n", encoding="utf-8")
+        (Path(d) / "proofs.tex").write_text("\\section{Proofs}\n\\begin{lemma}\\label{lem:x}\nA.\n\\end{lemma}\n"
+                                            "\\begin{proof}\nBy Theorem~\\ref{thm:main}.\n\\end{proof}\n",
+                                            encoding="utf-8")
+        out = Path(d) / "inv.md"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = run([str(root)], str(out), True, None)
+        text = out.read_text(encoding="utf-8")
+        check(rc == 1 and "proofs.tex" in text and "lem:x" in text, f"\\input followed, --strict: rc={rc}")
+    if fails:
+        for f in fails:
+            print(f"statement-inventory selftest FAIL: {f}")
+        return 1
+    print("statement-inventory selftest: ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="\n".join(__doc__.splitlines()[2:]))
+    ap.add_argument("files", nargs="*", help="manuscript files (.tex or .md), in reading order; stdin if none")
+    ap.add_argument("--out", help="write the inventory here instead of standard output")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when a problem is found")
+    ap.add_argument("--section", help="keep only the statement rows of sections whose heading contains this")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    return run(a.files, a.out, a.strict, a.section)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

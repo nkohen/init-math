@@ -29,12 +29,24 @@ failure that is easy to cause and slow to notice.
 7. **Small out.** Ask for a headline, the evidence and the exact commands; not a transcript.
 8. **State the prior art.** Name what is already known, including known symmetries and
    trivial cases of the object, so the agent does not rediscover them as findings.
+{{#if modules.known_results}}
+   On a worker or proof brief, add `Known-results checked: <records | none relevant>`; a
+   record that covers the task goes in as "cite, don't re-prove", or with the reason to
+   re-prove.
+{{/if}}
 9. **Tier and return contract.** Say which tier runs it and that it ends with DONE,
    PARTIAL or NEED-DIRECTION, plus a `CLAIM:` line on a proof or construction brick.
 10. **Brief a sub-goal, not a reputation.** Give the concrete statement and the known facts.
    Keep difficulty adjectives ("famous", "open", "notoriously hard") out of the task; state
    the problem's status only as a fact in the Known line ("no proof is recorded in the
    sources searched on <date>"). A model told a problem is famously open may not really try.
+{{#if modules.reflect}}
+{{#if harness.is_codex}}
+11. **Chat id for the logs.** "Add `--root-session <id>` to every `bin/journal` call", with
+   the id `bin/journal --session-id` prints in your own shell, so the agent's friction and
+   feedback rows group with the owner's chat.
+{{/if}}
+{{/if}}
 
 ## When the agent is hunting for a pattern or relation
 

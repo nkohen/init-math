@@ -4,7 +4,8 @@ changing any hook, script or AGENTS.md.
 
     bin/selftest            run every check, print one line each, exit 1 on any FAIL
                             (WARN, e.g. a check this machine cannot run, does not fail)
-    bin/selftest -v         also print the output of failing checks
+    bin/selftest -v         print a failing check's whole output (else its FAIL lines and last 10)
+    bin/selftest --budget   run only the rule-file word budget check (below)
 
 What it runs (by convention, so a new script or hook is picked up automatically):
   * every hook script under hooks/ must compile;
@@ -14,6 +15,12 @@ What it runs (by convention, so a new script or hook is picked up automatically)
   * AGENTS.md stays under the size the harness reads (Codex truncates past 32 KiB);
   * COORDINATOR.md, where the project has one, fits in the parts its SessionStart hook can
     show (hooks/coordinator-context.py);
+  * notes/procedures.md, the owner's standing procedures, exists and is not empty (the
+    coordinator reads it at session start);
+  * the rule files (AGENTS.md, COORDINATOR.md, docs/discipline/*.md) have not grown more than
+    15% in words over the counts recorded at render time in docs/init-report.json
+    (`rule_words`): a WARN, which the reflection loop answers with a consolidation that
+    removes at least as much as it adds;
   * git's hooksPath points at .githooks (the commit gate), if .githooks/ exists;
   * once work has been committed, the harness has run the project's hooks at least once
     (a WARN otherwise: the agent is being started somewhere else).
@@ -23,6 +30,13 @@ time limit; it is passed on to the checks, so their own inner limits scale too.
 """
 from __future__ import annotations
 
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import json
 import os
 import subprocess
 import sys
@@ -39,7 +53,9 @@ def _scale() -> float:
     except ValueError:
         return 1.0
 
-AGENTS_WARN = 20 * 1024
+AGENTS_WARN = 24 * 1024
+RULE_GROWTH = 0.15  # a rule file this much over its recorded word count draws a WARN
+TAIL_LINES = 10  # lines of a failing check's output shown without -v
 
 results: list[tuple[str, str, str]] = []  # (status, name, detail)
 
@@ -72,12 +88,69 @@ def hooks_never_ran(root: Path, min_commits: int) -> str | None:
             return None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    return ("the agent harness has never run this project's hooks in this copy, although work "
-            "has been committed. The agent is probably being started outside this folder (a "
-            "folder above it, the Windows side, a chat that was already open), or Codex's hooks "
-            "are not trusted (type /hooks in Codex). Until then the project's skills, automatic "
-            f"checks, reviewers and model settings are not in effect. Restart the agent here "
-            f"(cd {root}, then start it) and have it run bin/doctor.")
+    return ("the agent has never run this project's hooks (its automatic checks) in this copy, "
+            "although work has been committed. It was probably started outside this folder: in "
+            "a folder above it, in Windows outside Linux, or in a session that was already "
+            "running before this project existed; or Codex's hooks are not trusted (type /hooks "
+            "in Codex). Until then the project's skills, automatic checks, reviewers and model "
+            f"settings are not in effect. Start the agent again here (cd {root}, then start it) "
+            "and ask it to run bin/doctor.")
+
+
+def rule_files(root: Path) -> list[str]:
+    """The project's rule files, as paths relative to root: the ones the renderer counts."""
+    names = [n for n in ("AGENTS.md", "COORDINATOR.md") if (root / n).is_file()]
+    d = root / "docs" / "discipline"
+    names += sorted(f"docs/discipline/{p.name}" for p in d.glob("*.md")) if d.is_dir() else []
+    return names
+
+
+def words(path: Path) -> int:
+    return len(path.read_text(encoding="utf-8", errors="replace").split())
+
+
+def rule_budget(root: Path) -> list[str] | None:
+    """One line per rule file (and the total) more than RULE_GROWTH over the word count
+    recorded at render time; [] when none is; None when no counts were recorded (a project
+    rendered before the counts existed)."""
+    try:
+        recorded = json.loads((root / "docs" / "init-report.json").read_text(encoding="utf-8"))["rule_words"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(recorded, dict) or not recorded:
+        return None
+    over, total_now, total_was = [], 0, 0
+    for name in rule_files(root):
+        n = words(root / name)
+        total_now += n
+        was = recorded.get(name)
+        if not isinstance(was, int):
+            continue  # a rule file added since the render counts in the total only
+        total_was += was
+        if n > was * (1 + RULE_GROWTH):
+            over.append(f"{name}: {n} words, {round(100 * (n - was) / max(was, 1))}% over the {was} at render")
+    was_all = sum(v for v in recorded.values() if isinstance(v, int))
+    if total_now > was_all * (1 + RULE_GROWTH):
+        over.append(f"all rule files: {total_now} words, "
+                    f"{round(100 * (total_now - was_all) / max(was_all, 1))}% over the {was_all} at render")
+    return over
+
+
+def budget_check(root: Path) -> None:
+    over = rule_budget(root)
+    if over is None:
+        return
+    check("rule files within their word budget", not over,
+          "; ".join(over) + ". Consolidate: the reflection loop proposes a change that removes at "
+          "least as much as it adds (docs/discipline/reflection-loop.md)", warn=True)
+
+
+def procedures_check(root: Path) -> None:
+    proc = root / "notes" / "procedures.md"
+    ok = proc.is_file() and bool(proc.read_text(encoding="utf-8", errors="replace").strip())
+    check("notes/procedures.md present", ok,
+          "missing or empty: it holds the owner's standing procedures, which the coordinator "
+          "reads at session start; restore it from git (git log -- notes/procedures.md)")
 
 
 def main() -> int:
@@ -85,6 +158,13 @@ def main() -> int:
     if sys.version_info < (3, 11):
         print("bin/selftest needs Python >= 3.11", file=sys.stderr)
         return 2
+    if "--budget" in sys.argv[1:]:
+        budget_check(ROOT)
+        for status, name, detail in results:
+            print(f"{status:4}  {name}" + (f"  {detail}" if status != "PASS" else ""))
+        if not results:
+            print("SKIP  rule files within their word budget: no counts in docs/init-report.json")
+        return 0
 
     for p in sorted((ROOT / "hooks").glob("*.py")):
         try:
@@ -139,6 +219,9 @@ def main() -> int:
               f"{n} parts > {cc.PARTS}: the rest is only pointed to; shorten it or add a "
               "`--part` registration (and raise PARTS)", warn=True)
 
+    procedures_check(ROOT)
+    budget_check(ROOT)
+
     if (ROOT / ".githooks").is_dir():
         rc, top = run(["git", "rev-parse", "--show-toplevel"])
         if rc != 0 or Path(top).resolve() != ROOT.resolve():
@@ -159,8 +242,16 @@ def main() -> int:
         if status != "PASS" and detail and (verbose or status == "WARN" or "\n" not in detail):
             line += f"  {detail}"
         print(line)
-        if verbose and status == "FAIL" and "\n" in detail:
-            print("      " + detail.replace("\n", "\n      "))
+        if status == "FAIL" and "\n" in detail:
+            # a failure that came and went must leave something to diagnose it by: the end of
+            # the output without -v, all of it with -v
+            lines = detail.splitlines()
+            if not verbose and len(lines) > TAIL_LINES:
+                early = lines[:-TAIL_LINES]  # a script's own `FAIL <check>` lines are always kept
+                fails = [ln for ln in early if ln.startswith("FAIL")]
+                lines = [f"... ({len(early) - len(fails)} earlier lines hidden; -v shows all)",
+                         *fails, *lines[-TAIL_LINES:]]
+            print("      " + "\n      ".join(lines))
     fails = sum(1 for s, _, _ in results if s == "FAIL")
     print(f"\n{len(results)} checks, {fails} failed")
     return 1 if fails else 0

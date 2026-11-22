@@ -7,7 +7,7 @@ it summarizes; otherwise the review fails on a header while the body is honest.
 Advisory: always exits 0. See docs/discipline/scans.md.
 
 selftest: yes
-usage: bin/hedge-scan <file> [file ...]   |   bin/hedge-scan < draft.md   |   --diff   |   --selftest
+usage: bin/hedge-scan <file> [file ...]   |   bin/hedge-scan < draft.md   |   --diff   |   --paper   |   --selftest
 
 --diff reads the staged changes (`git diff --cached`) and reports, within each changed hunk:
   removed hedge     a removed line carrying "heuristically", "conjecturally", "morally", an
@@ -21,9 +21,44 @@ usage: bin/hedge-scan <file> [file ...]   |   bin/hedge-scan < draft.md   |   --
                     its evidence has a REFUTED or NARROWED entry, with no `repair:` line added;
   stronger copy     an added line in another file calling a conjecture proved, a theorem or
                     supported while its ledger status is lower.
+Text moved into a paper's cut/ folder (writeups/<paper>/cut/, what the owner asked to remove)
+is kept, not claimed: lines added there are not scanned, and a line removed from the paper
+that reappears there is not a removed hedge.
 The commit gate prints these; nothing refuses. See docs/discipline/informal-arguments.md.
+
+--paper <file.tex|file.md> [...]   (or on stdin) scans a MANUSCRIPT, not a finding; no model:
+  concession        a phrase that gives away more about the paper's novelty or contribution than
+                    the facts support: the present result "merely recovers", "is already contained
+                    in", "bears directly on" or "is a minor variant of" someone else's, "we claim
+                    no originality", "probably known to experts", "only a slight improvement",
+                    "little more than a restatement". The subject must be the paper's own result
+                    (our / this / the present ...), so ordinary prior-work prose ("this extends the
+                    method of [3]", "Theorem 2 of [3] treats ...") never matches. Fix it by stating
+                    the exact relation: the problem the cited result concerns, the class of data it
+                    holds on, what it leaves open; and, where a claim of novelty rests on a search,
+                    "to our knowledge".
+  abstract citation a citation (\\cite..., [3], [Lo83], [@key]) or an author-year or "et al." name
+                    inside the abstract environment (TeX) or the "## Abstract" section (Markdown);
+                    an abstract stands alone
+  symbol table      a table (tabular in TeX, a Markdown table) whose rows are symbol / description
+                    pairs; a paper carries no notation table (bin/notation-register keeps the
+                    register as a working file)
+  internal          what only the project knows: a question, conjecture or attempt id (Q001,
+                    C003, L012), a path into the project's own folders (work/, wiki/, notes/,
+                    scratch/, logs/), or a reference to internal notes or the ledger; a reader
+                    has public sources only
+  review status     a sentence that reports a review ("passed review", "the referee returned
+                    CLEAN", a verdict word such as SOUND or SURVIVED): review status lives in
+                    the project's checkpoints, never in the reviewed text
+Advisory, exit 0.
 """
 from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
 
 import argparse
 import re
@@ -129,6 +164,7 @@ def label_words(root: Path) -> list[str] | None:
     return [str(x).lower() for x in labels] if isinstance(labels, list) else None
 
 
+CUT = re.compile(r"^writeups/[^/]+/cut/")
 RANK = {"open": 0, "testing": 0, "weakly-supported": 1, "supported": 2, "scope-tight": 2, "proved": 3}
 STRONG = re.compile(r"(?<!not )(?<!un)\b(proved|proven|a theorem|supported)\b", re.I)
 CID = re.compile(r"\b(C\d{3})\b")
@@ -143,12 +179,15 @@ def diff_findings(diff: str, settled: set[str], labels: list[str] | None,
     statuses, staged = statuses or {}, staged or {}
     hs = hunks(diff)
     added_all = {a.strip() for _, _, added in hs for a in added}
+    kept = {a.strip() for p, _, added in hs if CUT.match(p) for a in added}
+    hs = [h for h in hs if not CUT.match(h[0])]
     dated = {p for p, _, added in hs if any(DATED_ENTRY.match(a) for a in added)}
     out: list[str] = []
     for path, removed, added in hs:
         for r in removed:
             for m in {x.lower() for x in HEDGE.findall(r)}:
-                if not any(m in a.lower() for a in added) and path not in dated:
+                if not any(m in a.lower() for a in added) and path not in dated \
+                        and r.strip() not in kept:
                     out.append(f"{path}: removed hedge '{m}' with no new evidence entry: {r.strip()[:120]}")
             am = ASSUMES.match(r)
             if am and r.strip() not in added_all:
@@ -221,6 +260,406 @@ def run_diff(root: Path) -> int:
     return 0
 
 
+# --- --paper: a manuscript's concessions, abstract citations and symbol tables -----------
+
+SUBJ = (r"(?:our|this|the present|the current|the main|the following|the above) (?:[a-z]+ ){0,2}?"
+        r"(?:result|theorem|proposition|corollary|lemma|bound|estimate|argument|proof|construction|"
+        r"contribution|observation|note|paper|article|work|approach|method|technique|theory)s?")
+MINOR = r"(?:minor|slight|small|trivial|routine|straightforward|mild|modest|simple|easy)"
+CITED = r"(?:the (?:work|results?|theorems?|methods?|techniques?|papers?|arguments?) (?:of|in) |\[|[A-Z][a-z]+(?:'s)? )"
+CONCESSIONS = [
+    ("is a minor variant of",
+     rf"{SUBJ} (?:is|are|was|can be (?:viewed|seen|regarded) as|may be (?:viewed|seen|regarded) as) "
+     rf"(?:(?:essentially|really|basically|merely|only|just|simply) (?:a|an) (?:{MINOR} )?|(?:a|an) {MINOR} )"
+     r"(?:variant|variation|modification|adaptation|reformulation|restatement|repackaging|rephrasing) of"),
+    ("is a minor extension of",
+     rf"{SUBJ} (?:is|are|was) (?:(?:essentially|really|merely|only|just|simply) )?(?:a|an) {MINOR} "
+     r"(?:extension|generali[sz]ation|refinement|improvement) of"),
+    ("merely recovers",
+     rf"{SUBJ} (?:merely|only|simply|just|essentially|basically) "
+     r"(?:recovers?|reproves?|re-proves?|rederives?|re-derives?|restates?|reproduces?|rephrases?|repackages?)"),
+    ("we merely reprove",
+     r"\b(?:we|the author|the authors) (?:merely|only|simply|just) (?:recover|reprove|re-prove|rederive|re-derive)\b"),
+    ("is already contained in",
+     rf"{SUBJ} (?:is|are|was|were) (?:already|essentially|implicitly|effectively|largely|mostly) "
+     r"(?:contained|implicit|implied|present|covered|known|proved|proven|established|subsumed)"),
+    ("is a straightforward consequence of the work of",
+     rf"{SUBJ} (?:is|are) (?:a|an) (?:straightforward|direct|immediate|easy|trivial|routine|simple) "
+     rf"(?:consequence|corollary|application) of {CITED}"),
+    ("bears directly on",
+     rf"{SUBJ} bears (?:directly|closely|immediately) on {CITED}"),
+    ("no claim of originality",
+     r"\b(?:we|the authors?) (?:make|makes) no claim (?:to|of|for|about) (?:any )?(?:novelty|originality)"
+     r"|\b(?:we|the authors?) (?:do|does) not claim (?:any )?(?:novelty|originality)"
+     r"|\b(?:we|the authors?) claims? (?:no|little) (?:novelty|originality)"
+     r"|\bnone of (?:the|these|our) (?:ideas|results|techniques|arguments|methods) (?:is|are) (?:new|novel|original)"
+     r"|\b(?:the|our) (?:proof|argument|idea|technique|method|approach|result) (?:here )?(?:is|are) "
+     r"(?:not|hardly|by no means) (?:really )?(?:new|novel|original)"),
+    ("probably known to experts",
+     r"\b(?:this|it|our [a-z]+|the (?:result|observation|statement)) is "
+     r"(?:probably|likely|presumably|surely|doubtless|undoubtedly|certainly) (?:well[- ])?"
+     r"(?:known|folklore)\b"),
+    ("only a slight improvement",
+     r"\b(?:is|are|represents?|constitutes?|gives?|yields?|provides?) (?:only|merely|just) (?:a|an) "
+     r"(?:slight|minor|small|modest|incremental|marginal) "
+     r"(?:improvement|extension|generali[sz]ation|variation|variant|refinement|advance)"),
+    ("little more than a restatement",
+     r"\b(?:little|nothing) more than (?:a|an) "
+     r"(?:restatement|reformulation|rephrasing|variant|variation|repackaging|re-?derivation)"),
+]
+CONCESSION_RES = [(label, re.compile(pat.replace(" ", r"\s+"), re.I)) for label, pat in CONCESSIONS]
+# an inline number-citation or a name-year or "et al." in an abstract
+CITE_TEX = re.compile(r"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\]){0,2}\{[^}]*\}")
+ABS_CITES = [
+    ("numbered citation", re.compile(r"\[\d+(?:\s*[,\u2013-]\s*\d+)*\]")),
+    ("bracketed author key", re.compile(r"\[[A-Z][A-Za-z]{0,6}\d{2,4}[a-z]?\]")),
+    ("pandoc citation", re.compile(r"\[@[^\]]+\]")),
+    ("author-year", re.compile(r"\b[A-Z][\w'\u2019-]+(?:\s+(?:and|&)\s+[A-Z][\w'\u2019-]+)?\s*[(\[](?:19|20)\d\d[a-z]?[)\]]"
+                               r"|\b[A-Z][\w'\u2019-]+(?:\s+(?:and|&)\s+[A-Z][\w'\u2019-]+)?,\s*(?:19|20)\d\d\b")),
+    ("et al.", re.compile(r"\b[A-Z][\w'\u2019-]+ et\s+al\b\.?")),
+]
+TEX_MATH = [re.compile(r"\\begin\{(equation|align|alignat|gather|multline|eqnarray|displaymath|math|flalign)\*?\}.*?"
+                       r"\\end\{\1\*?\}", re.S),
+            re.compile(r"\$\$.*?\$\$", re.S), re.compile(r"(?<![\\$])\$(?!\$).*?(?<![\\$])\$", re.S),
+            re.compile(r"\\\(.*?\\\)", re.S), re.compile(r"\\\[.*?\\\]", re.S)]
+
+
+def _blank(m: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", m.group(0))
+
+
+def _paper_clean(text: str, is_tex: bool, keep_math: bool = False) -> str:
+    """Comments, code and (unless keep_math) math blanked; offsets and line numbers kept."""
+    if is_tex:
+        text = re.sub(r"(?<!\\)%[^\n]*", _blank, text)
+        text = re.sub(r"\\begin\{(verbatim|lstlisting|minted|comment)\}.*?\\end\{\1\}", _blank, text, flags=re.S)
+    else:
+        text = re.sub(r"<!--.*?-->", _blank, text, flags=re.S)
+        text = re.sub(r"^(```|~~~).*?^\1[^\n]*$", _blank, text, flags=re.S | re.M)
+        text = re.sub(r"`[^`\n]*`", _blank, text)
+    if not keep_math:
+        for rx in TEX_MATH:
+            text = rx.sub(_blank, text)
+    return text
+
+
+def _plain(text: str, is_tex: bool) -> str:
+    """Prose for phrase matching: citations kept as `[CITE]`, other commands and braces blanked."""
+    if is_tex:
+        text = CITE_TEX.sub(lambda m: "[CITE]".ljust(len(m.group(0))), text)
+        text = re.sub(r"\\[A-Za-z@]+\*?|\\.", lambda m: " " * len(m.group(0)), text)
+        text = text.replace("~", " ").replace("{", " ").replace("}", " ")
+    return text.replace("*", " ").replace("_", " ") if not is_tex else text
+
+
+def _line(text: str, off: int) -> int:
+    return text.count("\n", 0, off) + 1
+
+
+def concession_findings(text: str, is_tex: bool) -> list[tuple[int, str, str]]:
+    plain = _plain(_paper_clean(text, is_tex), is_tex)
+    out: list[tuple[int, str, str]] = []
+    taken: list[tuple[int, int]] = []
+    for label, rx in CONCESSION_RES:
+        for m in rx.finditer(plain):
+            if any(a < m.end() and m.start() < b for a, b in taken):
+                continue
+            taken.append((m.start(), m.end()))
+            quote = " ".join(m.group(0).split())
+            out.append((_line(text, m.start()), "concession",
+                        f'"{quote}" concedes more than the facts support; state the exact relation to the '
+                        "prior result (the problem it concerns, the class of data it holds on, what it "
+                        'leaves open), or use "to our knowledge" for a novelty claim a search backs'))
+    return out
+
+
+def abstract_region(text: str, is_tex: bool) -> tuple[int, int] | None:
+    clean = _paper_clean(text, is_tex, keep_math=True)
+    if is_tex:
+        m = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", clean, re.S)
+        return (m.start(1), m.end(1)) if m else None
+    m = re.search(r"^(#{1,6})\s*abstract\b[^\n]*$", clean, re.I | re.M)
+    if not m:
+        return None
+    nxt = re.search(r"^#{1," + str(len(m.group(1))) + r"}\s", clean[m.end():], re.M)
+    return (m.end(), m.end() + nxt.start() if nxt else len(clean))
+
+
+def abstract_findings(text: str, is_tex: bool) -> list[tuple[int, str, str]]:
+    reg = abstract_region(text, is_tex)
+    if not reg:
+        return []
+    a, b = reg
+    seg = _paper_clean(text, is_tex)[a:b]
+    out, taken = [], []
+    cites = [("citation", m) for m in CITE_TEX.finditer(seg)] if is_tex else []
+    cites += [(lab, m) for lab, rx in ABS_CITES for m in rx.finditer(seg)]
+    for lab, m in sorted(cites, key=lambda c: c[1].start()):
+        if any(x < m.end() and m.start() < y for x, y in taken):
+            continue
+        taken.append((m.start(), m.end()))
+        out.append((_line(text, a + m.start()), "abstract-citation",
+                    f'{lab} "{" ".join(m.group(0).split())[:50]}" in the abstract; an abstract stands alone: '
+                    "state the result, name the prior work in the introduction"))
+    return out
+
+
+HEADER_COL1 = re.compile(r"^(?:symbols?|notations?|terms?|quantit(?:y|ies)|variables?|objects?|names?)$", re.I)
+HEADER_COL2 = re.compile(r"^(?:meanings?|descriptions?|definitions?|denotes|interpretations?|explanations?|"
+                         r"roles?|remarks?|stands for)$", re.I)
+TEX_RULES = re.compile(r"\\(?:hline|toprule|midrule|bottomrule|endhead|endfirsthead|endfoot|endlastfoot)\b|"
+                       r"\\cline\{[^}]*\}|\\cmidrule(?:\([^)]*\))?\{[^}]*\}")
+
+
+def _cell_math(c: str) -> bool:
+    c = c.strip()
+    if not c:
+        return False
+    rest = c
+    for rx in TEX_MATH:
+        rest = rx.sub("", rest)
+    rest = re.sub(r"[\s,;:.]|\band\b|\bor\b|\\[,;:!]", "", rest)
+    return rest != c.replace(" ", "") and len(rest) <= 3
+
+
+def _cell_words(c: str) -> int:
+    for rx in TEX_MATH:
+        c = rx.sub(" ", c)
+    c = re.sub(r"\\[A-Za-z]+\*?", " ", c)
+    return len(re.findall(r"[A-Za-z]{2,}", c))
+
+
+def _table_rows(block: str, is_tex: bool) -> list[list[str]]:
+    rows = []
+    if is_tex:
+        body = TEX_RULES.sub(" ", block)
+        for r in re.split(r"\\\\(?:\[[^\]]*\])?", body):
+            cells = re.split(r"(?<!\\)&", r)
+            if len(cells) >= 2 and "\\multicolumn" not in r:
+                rows.append([c.strip() for c in cells])
+    else:
+        for ln in block.splitlines():
+            ln = ln.strip().strip("|")
+            if re.fullmatch(r"[\s:|-]+", ln):
+                continue
+            cells = [c.strip() for c in re.split(r"(?<!\\)\|", ln)]
+            if len(cells) >= 2:
+                rows.append(cells)
+    return rows
+
+
+def _symbol_table(rows: list[list[str]]) -> int:
+    """The number of symbol/description rows if `rows` is a symbol table, else 0."""
+    if not rows:
+        return 0
+    header = bool(HEADER_COL1.match(re.sub(r"\\[A-Za-z]+\{?|[{}*]", "", rows[0][0]).strip())
+                  and HEADER_COL2.match(re.sub(r"\\[A-Za-z]+\{?|[{}*]", "", rows[0][1]).strip()))
+    data = rows[1:] if header else rows
+    n = sum(1 for r in data if _cell_math(r[0]) and _cell_words(r[1]) >= 2)
+    if (header and n >= 1) or (n >= 3 and n >= 0.6 * len(data)):
+        return n
+    return 0
+
+
+def table_findings(text: str, is_tex: bool) -> list[tuple[int, str, str]]:
+    clean = _paper_clean(text, is_tex, keep_math=True)
+    out = []
+    msg = ("table of {n} symbol / description row(s): a paper carries no notation table; define each symbol "
+           "where it first appears, and keep the register (bin/notation-register) as a working file")
+    if is_tex:
+        for m in re.finditer(r"\\begin\{(tabular\*?|tabularx|longtable|supertabular)\}(.*?)\\end\{\1\}", clean, re.S):
+            n = _symbol_table(_table_rows(m.group(2), True))
+            if n:
+                out.append((_line(text, m.start()), "symbol-table", msg.format(n=n)))
+    else:
+        lines = clean.splitlines()
+        i = 0
+        while i < len(lines):
+            if "|" in lines[i] and i + 1 < len(lines) and re.fullmatch(r"\s*\|?[\s:|-]*-{2,}[\s:|-]*", lines[i + 1]):
+                j = i
+                while j < len(lines) and "|" in lines[j]:
+                    j += 1
+                n = _symbol_table(_table_rows("\n".join(lines[i:j]), False))
+                if n:
+                    out.append((i + 1, "symbol-table", msg.format(n=n)))
+                i = j
+            else:
+                i += 1
+    return out
+
+
+INTERNAL_RES = (
+    ("id", re.compile(r"(?<![\w-])[CQL]\d{3}[a-z]?(?![\w-])")),
+    ("path", re.compile(r"(?<![\w/.-])(?:work|wiki|notes|scratch|logs|\.gates)/[\w./-]+")),
+    # not "the ledger" or "the notes": a paper may mean a blockchain ledger or someone's lecture notes
+    ("internal notes", re.compile(r"\b(?:our|internal|working|scratch) (?:internal |working )?"
+                                  r"(?:notes?|ledger|work folder|checkpoints?|handoff)\b"
+                                  r"|\b(?:attempts?|conjecture|question) ledger\b|\bthe work folder\b", re.I)),
+)
+STATUS_RES = (
+    re.compile(r"\b(?:passed|survived|cleared) (?:(?:the|a|an|its|our) )?(?:review|referee(?:ing)?|audit|"
+               r"red[- ]team(?:ing)?|gate|claim[- ]audit)\b", re.I),
+    re.compile(r"\b(?:has|have|was|were) been (?:reviewed|audited|refereed|red[- ]teamed)\b", re.I),
+    re.compile(r"\b(?:auditor|referee|red[- ]team|reviewer|cold[- ]reader)s? (?:\w+ ){0,2}"
+               r"(?:returned|rated|judged|found|marked)\b", re.I),
+    re.compile(r"(?<![\w-])(?:SOUND|CLEAN-MINOR|SURVIVED|NEEDS-WORK|REFUTED|NARROWED|OVER-CLAIMED)(?![\w-])"),
+)
+LABELS_TEX = re.compile(r"\\(?:label|ref|eqref|cref|Cref|autoref|pageref|input|include)\{[^}]*\}")
+
+
+def internal_findings(text: str, is_tex: bool) -> list[tuple[int, str, str]]:
+    clean = _paper_clean(text, is_tex)
+    if is_tex:
+        clean = LABELS_TEX.sub(_blank, clean)
+    out = []
+    for label, rx in INTERNAL_RES:
+        for m in rx.finditer(clean):
+            out.append((_line(text, m.start()), "internal",
+                        f'{label} "{" ".join(m.group(0).split())[:60]}": a reader has public sources only; '
+                        "cite the published source, or state the fact, instead of the project's own record"))
+    seen = set()
+    for rx in STATUS_RES:
+        for m in rx.finditer(clean):
+            ln = _line(text, m.start())
+            if ln in seen:
+                continue
+            seen.add(ln)
+            out.append((ln, "review-status",
+                        f'"{" ".join(m.group(0).split())[:60]}" reports a review: review status lives in the '
+                        "project's checkpoints, never in the text a reader gets"))
+    return out
+
+
+def paper_findings(text: str, is_tex: bool) -> list[tuple[int, str, str]]:
+    return sorted(concession_findings(text, is_tex) + abstract_findings(text, is_tex)
+                  + table_findings(text, is_tex) + internal_findings(text, is_tex))
+
+
+def paper_is_tex(name: str, text: str) -> bool:
+    if name.endswith(".tex"):
+        return True
+    if name.endswith((".md", ".markdown")):
+        return False
+    return bool(re.search(r"\\(?:begin|section|documentclass|cite)\b", text))
+
+
+def run_paper(files: list[str]) -> int:
+    docs = []
+    if files:
+        for f in files:
+            try:
+                docs.append((f, Path(f).read_text(encoding="utf-8", errors="replace")))
+            except OSError as e:
+                print(f"hedge-scan --paper: cannot read {f}: {e}", file=sys.stderr)
+    else:
+        docs.append(("<stdin>", sys.stdin.read()))
+    for name, text in docs:
+        fs = paper_findings(text, paper_is_tex(name, text))
+        if not fs:
+            print(f"hedge-scan --paper: no findings in {name}.")
+            continue
+        print(f"hedge-scan --paper: {name}: {len(fs)} finding(s).")
+        for ln, kind, msg in fs:
+            print(f"  [{kind}] L{ln}: {msg}")
+    return 0
+
+
+def selftest_paper() -> str | None:
+    """None when the --paper checks hold, else a failure message."""
+    prose = (
+        "\\documentclass{article}\n\\begin{document}\n"
+        "\\begin{abstract}\nWe prove that every $3$-regular graph has a perfect matching in its square, "
+        "answering a question about the structure of cubic graphs.\n\\end{abstract}\n"
+        "\\section{Introduction}\n"
+        "This extends the method of \\cite{lovasz} to graphs of odd order. Theorem 2 of [3] treats the case of "
+        "trees; here we treat all graphs. Our proof follows the argument of Tutte closely, with a minor "
+        "modification in the last step. Our theorem recovers the main result of \\cite{tutte} and extends it "
+        "to hypergraphs. The method is a variant of the greedy algorithm, and this result is a special case of "
+        "Theorem 5.1. This bears on the question raised in~\\cite{erdos}. The proof requires only a minor "
+        "extension of Lemma 3. It was shown in 2019 by Smith and Jones that the bound is sharp, and Lov\\'asz's "
+        "theorem gives the lower bound. The difference is a small improvement over the trivial bound, and the "
+        "table below lists the counts.\n"
+        "\\begin{tabular}{rrr}\\hline $n$ & $a_n$ & $b_n$ \\\\ \\hline $3$ & $4$ & $7$ \\\\ $4$ & $9$ & $11$ \\\\ "
+        "$5$ & $16$ & $25$ \\\\ \\end{tabular}\n"
+        "\\begin{tabular}{ll}\\hline Theorem & Hypothesis \\\\ Main & $n \\ge 3$ \\\\ Lemma & graph is connected "
+        "\\\\ \\end{tabular}\n\\end{document}\n")
+    got = paper_findings(prose, True)
+    if got:
+        return f"false positives on ordinary prose: {got}"
+    planted = (
+        "\\documentclass{article}\n\\begin{document}\n"
+        "\\begin{abstract}\nWe extend a theorem of Smith and Jones (2019) and of Lovasz et al. using \\cite{key}, "
+        "and the bound of [7] is sharp.\n\\end{abstract}\n"
+        "\\section{Introduction}\n"
+        "Our main result is a minor variant of a theorem of Lovasz. The proof is short.\n"
+        "Our theorem merely\nrecovers the main theorem of [3] in this case.\n"
+        "The present result is essentially contained in the work of Tutte.\n"
+        "Our result bears directly on the conjecture of Erdos.\n"
+        "We claim no originality for the argument in Section 3.\n"
+        "This is probably well known to experts.\n"
+        "This is only a slight improvement of the bound of [3]; it is little more than a restatement.\n"
+        "Our theorem is a straightforward consequence of the work of Brooks.\n"
+        "\\section{Notation}\n"
+        "\\begin{table}\\begin{tabular}{ll}\\hline Symbol & Meaning \\\\ \\hline $G$ & the input graph \\\\ "
+        "$n$ & number of vertices \\\\ $\\chi(G)$ & the chromatic number of $G$ \\\\ \\end{tabular}\\end{table}\n"
+        "% Our result is a minor variant of a commented theorem.\n"
+        "\\end{document}\n")
+    f = paper_findings(planted, True)
+    by: dict[str, list[tuple[int, str]]] = {}
+    for ln, kind, msg in f:
+        by.setdefault(kind, []).append((ln, msg))
+    conc = by.get("concession", [])
+    quotes = " | ".join(m for _, m in conc).lower()
+    for want in ("minor variant of", "merely recovers", "essentially contained", "bears directly on",
+                 "claim no originality", "probably well known", "only a slight improvement",
+                 "little more than a restatement", "straightforward consequence of the work"):
+        if want not in quotes:
+            return f"concession not flagged: {want!r}\n{f}"
+    if len(conc) != 9:
+        return f"expected 9 concession hits, got {len(conc)}: {conc}"
+    if any(ln == 18 for ln, _ in conc):
+        return "a commented-out line was flagged"
+    if [ln for ln, m in conc if "merely recovers" in m] != [8]:
+        return f"a phrase broken across lines is reported at its first line: {conc}"
+    abs_ = [m for _, m in by.get("abstract-citation", [])]
+    kinds = " ".join(abs_)
+    for want in ("author-year", "et al.", "citation \"\\cite{key}\"", "numbered citation"):
+        if want not in kinds:
+            return f"abstract citation not flagged: {want!r}: {abs_}"
+    if any(ln > 5 for ln, _ in by.get("abstract-citation", [])):
+        return "a citation outside the abstract was flagged as an abstract citation"
+    tabs = by.get("symbol-table", [])
+    if len(tabs) != 1 or "3 symbol" not in tabs[0][1] or tabs[0][0] != 17:
+        return f"symbol table: {tabs}"
+    md = ("# Title\n\n## Abstract\n\nWe show it, extending Smith (2019) and [4].\n\n## Introduction\n\n"
+          "See [4]. Our result is only a slight improvement on the known bound, and is already\nessentially contained in "
+          "[5]? Our result is already contained in [5].\n\n"
+          "| Symbol | Description |\n|---|---|\n| $G$ | the graph |\n\n"
+          "| $n$ | number of vertices |\n| $m$ | number of edges |\n| $k$ | the number of colors |\n\n"
+          "| n | count |\n|---|---|\n| 3 | 4 |\n| 4 | 9 |\n| 5 | 16 |\n")
+    fm = paper_findings(md, False)
+    kinds_md = [(k, ln) for ln, k, _ in fm]
+    if kinds_md.count(("abstract-citation", 5)) != 2:
+        return f"markdown abstract citations: {fm}"
+    if ("abstract-citation", 9) in kinds_md or any(k == "abstract-citation" and ln > 5 for k, ln in kinds_md):
+        return f"markdown: citation outside the abstract flagged: {fm}"
+    if sum(1 for k, _ in kinds_md if k == "concession") != 2:
+        return f"markdown concessions: {fm}"
+    if [ln for k, ln in kinds_md if k == "symbol-table"] != [12]:
+        return f"markdown symbol table (header row -> flagged once; numeric table not): {fm}"
+    if paper_findings("Our result is already contained in [5].\n", True)[0][1] != "concession":
+        return "stdin-style text without a document environment is scanned"
+    leaky = ("\\section{Proof}\\label{C004}\nBy conjecture C003 (see work/caps/notes.md and our internal notes), "
+             "the bound holds.\nThis proof passed review, and the referee returned CLEAN.\n"
+             "Spends are visible on the ledger; the notes of Smith's lecture agree.\n"
+             "Lemma 3.1 and Section 2 follow; see \\ref{Q002}.\n")
+    got = [(ln, k) for ln, k, _ in paper_findings(leaky, True)]
+    want = [(2, "internal"), (2, "internal"), (2, "internal"), (3, "review-status")]
+    if got != want:
+        return f"internal ids, paths, notes and review status: {got} != {want}"
+    return None
+
+
 def selftest() -> int:
     doc = ("# The bound holds in general\n\nVerdict: proved for all n.\n\n"
            "**This is settled.**\n\nIn the sampled range it holds.\n```\nalways\n```\n")
@@ -267,6 +706,17 @@ def selftest() -> int:
     if any("label" in x for x in diff_findings(diff, set(), None)):
         print("selftest FAIL: with no [arguments] labels the label words are not checked")
         return 1
+    cut = ("diff --git a/writeups/p/main.tex b/writeups/p/main.tex\n--- a/writeups/p/main.tex\n"
+           "+++ b/writeups/p/main.tex\n@@ -4 +3,0 @@\n-Heuristically the bound is sharp.\n"
+           "diff --git a/writeups/p/cut/sharpness.tex b/writeups/p/cut/sharpness.tex\n"
+           "--- /dev/null\n+++ b/writeups/p/cut/sharpness.tex\n@@ -0,0 +1,2 @@\n"
+           "+Heuristically the bound is sharp.\n+ARGUED (moral) the bound is sharp.\n")
+    if diff_findings(cut, set(), ["heuristic"]):
+        print(f"selftest FAIL: text moved to cut/ was scanned: {diff_findings(cut, set(), ['heuristic'])}")
+        return 1
+    if not diff_findings(cut.split("diff --git a/writeups/p/cut")[0], set(), ["heuristic"]):
+        print("selftest FAIL: a hedge removed from the paper and kept nowhere must be reported")
+        return 1
     d2 = ("diff --git a/led/C004-y.md b/led/C004-y.md\n--- a/led/C004-y.md\n+++ b/led/C004-y.md\n"
           "@@ -1 +1 @@\n-# C004: every graph has a matching\n+# C004: every bipartite graph has a matching\n"
           "diff --git a/w/sum.md b/w/sum.md\n--- a/w/sum.md\n+++ b/w/sum.md\n@@ -0,0 +1,3 @@\n"
@@ -287,18 +737,26 @@ def selftest() -> int:
     if "changed after" in "\n".join(diff_findings(d3, set(), None, {"C004": "open"}, staged)):
         print("selftest FAIL: a repair: line excuses the narrowing")
         return 1
+    msg = selftest_paper()
+    if msg:
+        print(f"selftest FAIL (--paper): {msg}")
+        return 1
     print("hedge-scan selftest: ok")
     return 0
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--diff", action="store_true")
+    ap.add_argument("--paper", action="store_true",
+                    help="scan a manuscript: concessions, abstract citations, symbol tables")
     a = ap.parse_args(argv)
     if a.selftest:
         return selftest()
+    if a.paper:
+        return run_paper(a.files)
     if a.diff:
         return run_diff(Path(__file__).resolve().parent.parent)
     if not a.files:
