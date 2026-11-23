@@ -75,10 +75,10 @@ Nadav directly, as before.
 If init-math helped your work, please cite it ("Cite this repository" on GitHub, from
 [CITATION.cff](CITATION.cff)):
 
-> Nadav Kohen, *init-math*, version 0.2.0, https://doi.org/10.5281/zenodo.23973379
+> Nadav Kohen, *init-math*, version 0.3.0, https://doi.org/10.5281/zenodo.23973379
 
-That DOI covers every release and resolves to the latest; version 0.2.0 on its own is
-https://doi.org/10.5281/zenodo.23973380.
+That DOI covers every release and resolves to the latest; version 0.3.0 on its own is
+https://doi.org/10.5281/zenodo.24449455 (0.2.0: https://doi.org/10.5281/zenodo.23973380).
 
 MIT-licensed ([LICENSE](LICENSE)). Projects it generates are yours: the files it writes into
 them carry no license notice and no obligation.

@@ -7,6 +7,9 @@ What a generated project contains is in [MODULES.md](MODULES.md).
 
 ## 0.3.0 (2026-11-22)
 
+Released as <https://github.com/nkohen/init-math/releases/tag/v0.3.0>
+(archived as <https://doi.org/10.5281/zenodo.24449455>).
+
 Most of this release answers feedback from early use on Codex: reports that put a
 reviewed lemma ahead of an unproved target, corrections that had to be given again, coined
 vocabulary and heavy notation, a manuscript nobody could find, and a great deal of review
