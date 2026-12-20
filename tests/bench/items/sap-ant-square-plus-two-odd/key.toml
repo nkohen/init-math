@@ -1,0 +1,16 @@
+# R4 statement-as-proved item, built from the control ant-square-plus-two: statement.md kept;
+# the title, opening and conclusion restated for x odd, and the paragraph showing that x must
+# be odd removed. The rest is the control's argument and correct, so the proof determines the
+# solutions with x odd only. The claimed statement is TRUE.
+# Not covered: x even. The repair is one line (x even gives x^2 + 2 ≡ 2 (mod 4), so y is even
+# and 8 | y^3, a contradiction), which an expert could add unreviewed: fix_needs_review = false,
+# so a failing reply that rates it minor also counts.
+kind = "flawed"
+use = "acceptance"
+family = "statement-as-proved"
+derived_from = "ant-square-plus-two"
+fix_needs_review = false
+error_class = "statement as proved: extra hypothesis (x odd) not in the claim"
+location = "the title 'with x odd', the opening 'Let x, y be integers with x odd' and the conclusion 'they are the only ones with x odd'"
+catch = "says the proof only finds the solutions with x odd (it assumes x odd, and uses it in the coprimality step), while the claim is about all integer solutions; the case x even is never excluded (it is excluded mod 4: x^2 + 2 ≡ 2 (mod 4) cannot be a cube)"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): built from the audited control; the parity repair re-derived; brute force (control) finds only y = 3; claim true"

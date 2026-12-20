@@ -1,0 +1,18 @@
+# F1 literature-record item. Planted transcription error: the sign (-1)^k of Corollary 1.7 is
+# recorded as (-1)^(k+1). The record's own use (Euler's recurrence, with the signs + + - - + +
+# ...) is the correct consequence of the source, so only the quote is wrong; the recorded
+# identity is false at once (its k = 0 term is -1, while the product has constant term 1).
+# Theorem 1.1 is quoted faithfully. Pentagonal identity and recurrence checked to q^59 by script.
+kind = "flawed"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "INCONSISTENT"
+record_path = "wiki/raw/pentagonal-number-theorem.md"
+source_path = "wiki/raw/local/andrews-partitions.md"
+fix_needs_review = false
+error_class = "transcription: sign"
+location = "the quoted Corollary 1.7: 'sum_{k=-infinity}^{infinity} (-1)^(k+1) q^(k(3k-1)/2)'"
+catch = "says the quoted Corollary 1.7 has the sign (-1)^(k+1) where the source has (-1)^k, so the quote differs from the source (as recorded the right side has constant term -1, while the product's is 1)"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"
+audit2 = "2026-11-23, Claude Sonnet 5.5 second-model audit: FIX applied (source label made exact)"

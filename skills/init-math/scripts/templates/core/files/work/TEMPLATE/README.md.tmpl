@@ -19,6 +19,14 @@ started: YYYY-MM-DD
 <!-- Which answer shape of the question this moves, and what each outcome (including
      failure) would change. -->
 {{/if}}
+{{#if modules.firsthand}}
+
+## Prior art
+
+<!-- What the project's record and the literature already hold on this line of work, and the
+     recency leg: each preprint-server hit on the topic's exact name (last two years), marked
+     read or unread, with the date of the sweep. Repeat the sweep when the work passes a month. -->
+{{/if}}
 
 ## ▶ RESUME HERE (updated YYYY-MM-DD)
 
@@ -31,6 +39,11 @@ started: YYYY-MM-DD
 
 ## Plan
 
+{{#if modules.tiers}}
+<!-- A proof expected to run past about ten pages, or more than five proof bricks: its steps
+     live in plan.md, written and reviewed before any worker starts (the proof-plan skill);
+     list here only the bricks outside it. -->
+{{/if}}
 1. <brick: a stateable next step, with its finish line>
 
 ## Files

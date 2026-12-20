@@ -17,9 +17,9 @@ import re
 from dataclasses import dataclass, field
 
 # Semantic hook actions used in module.toml -> per-harness tool matchers.
-ACTIONS = ("shell", "edit", "spawn", "ask", "wakeup", "skill")
+ACTIONS = ("shell", "edit", "spawn", "ask", "wakeup", "skill", "search", "web")
 EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionStart",
-          "SubagentStart", "SubagentStop", "SessionEnd")
+          "SubagentStart", "SubagentStop", "SessionEnd", "UserPromptSubmit")
 
 
 @dataclass
@@ -47,7 +47,7 @@ class HookReg:
 # Compact the main thread's context once it reaches this many tokens, whatever the model's
 # window: a long session past this point costs more per turn and steers worse, and durable
 # state lives on disk anyway. A starting value, not a tuned one; the reflection loop puts
-# tightening it to the owner (colleague trial on Codex, 2026-10-22: one session reached
+# tightening it to the owner (early Codex trial, 2026-10-22: one session reached
 # 605k input tokens after its window was raised).
 AUTO_COMPACT_TOKENS = 300_000
 
@@ -72,14 +72,23 @@ class Adapter:
     SETTINGS_AUTO_COMPACT: str | None = None
     # Environment variables the hook config file sets for every session in the project.
     SETTINGS_ENV: dict[str, str] = {}
+    # The session's reasoning effort, set in the hook config file (the coordinator's level; agents
+    # that pin their own effort keep it), or None to leave it to the person's settings.
+    SETTINGS_EFFORT: str | None = None
     skills_dir = ""
     context_files: tuple[str, ...] = ()
     # The coordinator's own rules file, given to the main session only (render.py), or "" when
     # the harness cannot do that and AGENTS.md carries the coordinator's rules itself.
     coordinator_file = ""
 
-    def __init__(self, tiers: dict[str, str]):
+    def __init__(self, tiers: dict[str, str], project_slug: str = "", project_name: str = ""):
         self.tiers = tiers
+        self.project_slug = project_slug or "project"
+        self.project_name = project_name or self.project_slug
+
+    def extra_files(self) -> dict[str, str]:
+        """Harness-specific support files emitted alongside agents/hooks (relpath -> content)."""
+        return {}
 
     # -- agents ---------------------------------------------------------
     def agent_path(self, agent: Agent) -> str:
@@ -140,6 +149,8 @@ class Adapter:
         cfg: dict = {"model": self.model_for("strong")} if self.SETTINGS_MODEL else {}
         if self.SETTINGS_AUTO_COMPACT:
             cfg[self.SETTINGS_AUTO_COMPACT] = AUTO_COMPACT_TOKENS
+        if self.SETTINGS_EFFORT:
+            cfg["effortLevel"] = self.SETTINGS_EFFORT
         if self.SETTINGS_ENV:
             cfg["env"] = dict(sorted(self.SETTINGS_ENV.items()))
         if allow:

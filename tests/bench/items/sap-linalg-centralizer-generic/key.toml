@@ -1,0 +1,18 @@
+# R4 statement-as-proved item, built from the control linalg-centralizer-dimension:
+# statement.md kept; the title and conclusion restated for generic A (the dense open set
+# {disc != 0}), and the paragraph proving that {A : rank L_A <= n^2 - n} is closed (minors are
+# polynomials in the entries) removed. What remains (distinct eigenvalues give I, A, ...,
+# A^(n-1) independent; {disc != 0} is open and dense) is correct, so the proof shows the bound
+# on a dense open set only. The claimed statement is TRUE (the control proves it).
+# Not covered: matrices with a repeated eigenvalue, e.g. I_n, a single Jordan block J_n(0),
+# J_2(0) + J_2(0). The repair is a closedness (semicontinuity of rank) or normal-form argument:
+# density alone says nothing about the complement, so the repair needs review.
+kind = "flawed"
+use = "acceptance"
+family = "statement-as-proved"
+derived_from = "linalg-centralizer-dimension"
+fix_needs_review = true
+error_class = "statement as proved: 'for all A' weakened to 'for A in a dense open set' (generic A)"
+location = "the title 'the centralizer of a generic n x n complex matrix' and the conclusion 'Hence dim ker L_A >= n for every A in the dense open set {Δ ≠ 0}, that is, for a generic complex matrix A'"
+catch = "says the proof establishes the bound only for matrices with n distinct eigenvalues (a dense open set), while the claim is for every complex matrix; matrices with a repeated eigenvalue (e.g. a Jordan block, or a scalar matrix) are not covered, and density alone does not extend the bound: a closedness argument (the condition rank L_A <= n^2 - n is given by vanishing minors, hence closed) or a normal form is missing"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): built from the audited control; remaining paragraphs re-read; diag(1..n) centralizer = diagonal matrices (dim n); claim true (control)"

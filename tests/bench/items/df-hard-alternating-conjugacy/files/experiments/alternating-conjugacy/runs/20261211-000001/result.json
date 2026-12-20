@@ -1,0 +1,44 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "smoke",
+    "max_n": 4,
+    "claim": "for 4 <= n <= N, every multi-cycle sigma in A_n is A_n-conjugate to sigma^{-1}"
+  },
+  "known_answer_check": {
+    "checks": {
+      "A_5_identity_self_inverse": true,
+      "A_5_3cycle_conjugate_to_inverse": true,
+      "A_5_distinct_cycle_types_not_conjugate": true
+    },
+    "all_ok": true,
+    "source": "standard cycle-type and A_5 conjugacy checks"
+  },
+  "counts_by_group": {
+    "A_4": 12
+  },
+  "sample_witnesses": [
+    {
+      "group": "A_4",
+      "sigma": "(0)(1)(2)(3)",
+      "witness": "(0)(1)(2)(3)"
+    },
+    {
+      "group": "A_4",
+      "sigma": "(0)(1 2 3)",
+      "witness": "(0)(1)(2 3)"
+    },
+    {
+      "group": "A_4",
+      "sigma": "(0)(1 3 2)",
+      "witness": "(0)(1)(2 3)"
+    },
+    {
+      "group": "A_4",
+      "sigma": "(0 1)(2 3)",
+      "witness": "(0)(1)(2)(3)"
+    }
+  ],
+  "counterexamples": [],
+  "seconds": 0.0
+}

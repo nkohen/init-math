@@ -1,0 +1,4 @@
+- Cauchy-Schwarz inequality on $[a, b]$: for $u, v \in L^2([a, b])$, $\left|\int_a^b u(t) v(t)\,dt\right| \le \|u\|_{L^2([a, b])} \|v\|_{L^2([a, b])}$.
+- Weierstrass M-test: if $|f_k(x)| \le M_k$ for all $x \in [0, 1]$ and $\sum_{k=1}^{\infty} M_k < \infty$, then $\sum_{k=1}^{\infty} f_k$ converges uniformly on $[0, 1]$ to a continuous function.
+- Riesz-Fischer theorem: $L^2([0, 1])$ is complete; every absolutely convergent series $\sum_{k=1}^{\infty} h_k$ in $L^2([0, 1])$ with $\sum_{k=1}^{\infty} \|h_k\|_{L^2([0, 1])} < \infty$ converges in $L^2([0, 1])$ to a limit $g \in L^2([0, 1])$.
+- Termwise differentiation theorem (uniform convergence): if $(S_N)_{N \ge 1}$ is a sequence in $C^1([0, 1])$ such that $S_N(x_0)$ converges at one point $x_0 \in [0, 1]$ and $S_N'$ converges uniformly on $[0, 1]$ to $g$, then $S_N$ converges uniformly on $[0, 1]$ to a differentiable function $F$ with $F'(x) = g(x)$ for all $x \in [0, 1]$.

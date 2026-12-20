@@ -1,0 +1,2 @@
+- The derangement formula, by inclusion–exclusion (Stanley, Enumerative Combinatorics, Vol. 1, 2nd ed., §2.2): D(n) = n! · sum_{k=0}^{n} (−1)^k / k!.
+- The alternating series estimate (Leibniz): if a_1 ≥ a_2 ≥ ... > 0 and a_k → 0, then the series sum_{k≥1} (−1)^(k−1) a_k converges, and its sum S satisfies 0 < S < a_1.

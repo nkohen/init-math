@@ -2,6 +2,7 @@
 
 {{#if view.coordinator}}
 - **Before any run longer than about two minutes, load the `launch-preflight` skill**: a fresh verified build, a known-answer check, a unique output directory, a resource limit, a heartbeat.
+- **Put a time limit on every computation you start**: `bin/time-limit <seconds> -- <cmd>` kills the command's whole process group (macOS has no `timeout`).
 {{#if harness.cap.background_callback}}
 - **Launch it as a background job the harness tracks** (`bin/bg-run`), or keep exactly one waiter (`bin/wait-until-done`); never a detached `nohup ... &`. Then end the turn and resume on the completion notice.
 {{else}}

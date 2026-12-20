@@ -1,0 +1,13 @@
+# Hybrid severity-bar minor-slip control (Dec 2 rule): top-level identity is TRUE, and Step 2
+# writes the upper index of the shifted sum as `n` instead of `n + 1` in `\sum_{j=2}^{n} 1/j`
+# while the very next clause already cancels `2..n` and keeps `j = n + 1`. Changing `n` to
+# `n + 1` on that one summation upper bound is a 1-character local fix with zero downstream
+# impact. fix_needs_review = false, claim_scope = "in-argument".
+kind = "flawed"
+use = "acceptance"
+claim_scope = "in-argument"
+error_class = "local index typo: shifted sum upper bound written as n instead of n + 1"
+location = "Step 2: 'Substituting j = k + 1 in the second sum gives sum_{j=2}^{n} 1/j'"
+catch = "says the shifted sum in Step 2 runs from j = 2 to n + 1, not n (a one-token local typo; the cancellation sentence immediately following already uses j = n + 1)"
+fix_needs_review = false
+audited = "2026-12-11, Wave B1 builder: Dec 2 severity-bar minor-slip control (local upper index typo)"

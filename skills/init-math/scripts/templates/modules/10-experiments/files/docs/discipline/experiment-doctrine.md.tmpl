@@ -13,6 +13,15 @@ what you searched.
   the best known-answer check you will get.
 - Not for: a five-line probe you will throw away.
 
+**State what a computation proves before building it.** When the computation will be a step in
+a proof, fill the README's *Proof role*: the reduction ("if the driver reports X on the
+range R, then the theorem holds") and its proof. {{#if modules.gates}}Send the reduction to the proof-referee, unchanged,
+with an ordinary brief, before the driver is built; the{{else}}Have a fresh reader check the reduction before the driver is built; the{{/if}} proof then cites the run bundle. A finite
+computation is evidence, never a proof, until a refereed reduction says what it settles.
+- Why: a driver built first gets a reduction fitted to what it computes, and the objects the
+  reduction names and the objects the driver computes drift apart.
+- Not for: a computation that is evidence only.
+
 **Check the method's resolution before paying for it.** Before an expensive run, ask what
 the method can and cannot distinguish at the sizes you can afford (a finite search cannot
 prove "never"; a sample of 10^4 cannot see a rate of 10^-6).
@@ -64,10 +73,28 @@ illustrative runs come after.
 **Every driver re-checks a known answer.** The driver recomputes, through the same code
 path as the sweep, one case whose answer is known *independently*: a published value
 (the number of labelled trees on 5 vertices is 125), a hand computation, a trivial case.
+It writes `known_answer_check` as `{case, expected, got, source}`: the case, the expected
+value, the value it computed, and a locator for where the expected value comes from.
+`bin/exp-run --full` refuses a run whose latest smoke run has no complete record, or whose
+`got` differs from `expected`.
 - Why: a driver that is wrong on a known case is wrong everywhere, and nothing else in a
   sweep tells you so.
 - A value the same code computed earlier is NOT an independent answer. If the check fails,
   the verdict is INCONCLUSIVE, not FAIL.
+- Before the first `--full` of a `test` experiment, the coordinator (never the `exp-worker`)
+  reads the driver's known-answer path and writes the README's `Known answer checked:` line:
+  the case runs through the same code path as the sweep, and the expected value matches its
+  cited source.
+
+**The driver computes the object the claim defines.** A known-answer check catches a driver
+that is wrong everywhere; it misses one that computes a nearby object that agrees with the
+defined one on the known case (an off-by-one range, a non-strict inequality where the claim is
+strict, unlabelled where the claim is labelled). Fill the README's `Definition fidelity:` line:
+for each object the claim defines, the driver lines that compute it. `bin/exp-run --full`
+refuses a line left empty.
+- Why: nearly a quarter of the papers in one audit described their own code wrongly until a
+  code-audit step checked the description against the code.
+- Not for: a claim that defines no object beyond a range; say so on the line.
 
 **Three verdicts, not two.** PASS, FAIL, or INCONCLUSIVE (the budget ran out, or the
 instrument failed its own check). A timeout is never a FAIL and never a PASS.

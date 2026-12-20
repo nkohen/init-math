@@ -12,15 +12,20 @@ import re
 import unicodedata
 from pathlib import Path
 
-HARNESSES = ("claude", "codex")
+HARNESSES = ("claude", "codex", "antigravity")
+ANTIGRAVITY_TIERS = ("inherit", "pro", "flash", "flash_lite")
 RESEARCH_KINDS = ("theory", "experiment", "formalization")
 PROOF_ASSISTANTS = ("lean", "none")
 
 DEFAULT_TIERS = {
     "claude": {"strong": "opus", "worker": "sonnet"},
     # Codex: Astra is the frontier tier, Luna the fast, cheap one. Workers carry out
-    # well-specified units, so they run on Luna (colleague trial on Codex, 2026-10-22).
+    # well-specified units, so they run on Luna (early Codex trial, 2026-10-22).
     "codex": {"strong": "gpt-6-astra", "worker": "gpt-6-luna"},
+    # Antigravity agent files accept only model tiers (inherit/pro/flash/flash_lite; P0 probe
+    # 2026-12-09). `inherit` keeps reviewers at the owner's chosen frontier model so they are
+    # never weaker than the author; `flash` runs worker tasks cheaply (provisional).
+    "antigravity": {"strong": "inherit", "worker": "flash"},
 }
 
 # Failure patterns used when the answers give none (the key is absent): messages with which
@@ -74,6 +79,21 @@ _MOVE_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The kinds of support an argued claim may name (docs/discipline/informal-arguments.md); a
 # project adds its own through `arguments.labels`.
 DEFAULT_LABELS = ("heuristic", "moral", "conditional", "model-only", "analogy")
+# Computer-algebra systems, by the words their names are written with (lower case): a tool
+# named with one of them turns stack.computer_algebra on by default (questions.md, "Computable
+# parts"). Not emitted; a rendered project never names these.
+CAS_NAMES = {"pari", "gp", "magma", "gap", "macaulay2", "sage", "sagemath", "maple",
+             "mathematica", "wolfram", "singular", "maxima"}
+
+
+def names_cas(tools: list) -> bool:
+    """True when one of the named tools is a computer-algebra system (PARI/GP, SageMath, ...)."""
+    return any(w in CAS_NAMES for t in tools for w in re.split(r"[^a-z0-9]+", str(t).lower()))
+
+
+# Reviews of one document by one reviewer per review cycle (the re-review limit), unless the
+# interview records another number; the owner raises it later in project.toml [review] limit.
+DEFAULT_REVIEW_LIMIT = 3
 # How a name in SEARCH-ALIASES.md's "Problem names" table relates to the project's problem.
 PROBLEM_RELATIONS = ("same problem", "special case", "more general", "different problem")
 # The kinds of example a question's examples bank keeps (its `## Examples` lines).
@@ -175,14 +195,73 @@ def validate(a: dict) -> dict:
         "init_date": str(p.get("init_date", "")),
     }
 
-    harness = _req(a, "harness", str, "answers")
-    if harness not in HARNESSES:
-        raise AnswersError(f"harness must be one of {HARNESSES}")
-    out["harness"] = harness
+    has_h = "harness" in a and a["harness"] is not None
+    has_hs = "harnesses" in a and a["harnesses"] is not None
+    if not has_h and not has_hs:
+        _req(a, "harness", str, "answers")
+    if has_hs:
+        raw_hs = _req(a, "harnesses", list, "answers")
+        if not raw_hs or not all(isinstance(x, str) for x in raw_hs):
+            raise AnswersError(f"harnesses must be a non-empty subset of {HARNESSES}")
+        harnesses: list[str] = []
+        for x in raw_hs:
+            if x not in HARNESSES:
+                raise AnswersError(f"harnesses must be a non-empty subset of {HARNESSES}, got {x!r}")
+            if x not in harnesses:
+                harnesses.append(x)
+        if has_h:
+            h = _req(a, "harness", str, "answers")
+            if h not in HARNESSES:
+                raise AnswersError(f"harness must be one of {HARNESSES}")
+            if h != harnesses[0]:
+                raise AnswersError(f"harness {h!r} must match harnesses[0] {harnesses[0]!r}")
+    else:
+        h = _req(a, "harness", str, "answers")
+        if h not in HARNESSES:
+            raise AnswersError(f"harness must be one of {HARNESSES}")
+        harnesses = [h]
+    if "codex" in harnesses and "antigravity" in harnesses:
+        raise AnswersError(
+            "dual codex + antigravity is deferred (Antigravity's 24,000-byte rule cap and "
+            "Codex's unsplit AGENTS.md); use antigravity alone or claude + antigravity"
+        )
+    out["harness"] = harnesses[0]
+    out["harnesses"] = harnesses
 
-    tiers = dict(DEFAULT_TIERS[harness])
-    tiers.update({k: v for k, v in (a.get("tiers") or {}).items() if k in ("strong", "worker") and v})
-    out["tiers"] = tiers
+    raw_tiers = a.get("tiers") or {}
+    if not isinstance(raw_tiers, dict):
+        raise AnswersError("tiers must be an object")
+    raw_tbh = a.get("tiers_by_harness") or {}
+    if not isinstance(raw_tbh, dict):
+        raise AnswersError("tiers_by_harness must be an object")
+    for k in raw_tbh:
+        if k not in HARNESSES:
+            raise AnswersError(f"tiers_by_harness: unknown harness {k!r}")
+    per_harness_tiers = bool(raw_tbh) or any(k in HARNESSES for k in raw_tiers)
+    tiers_by_harness: dict[str, dict[str, str]] = {}
+    for idx, h in enumerate(harnesses):
+        t = dict(DEFAULT_TIERS[h])
+        if per_harness_tiers:
+            ht = raw_tbh.get(h) if h in raw_tbh else raw_tiers.get(h)
+            if ht is not None and not isinstance(ht, dict):
+                raise AnswersError(f"tiers.{h} must be an object")
+            if ht:
+                t.update({k: v for k, v in ht.items() if k in ("strong", "worker") and v})
+            elif idx == 0 and not any(k in HARNESSES for k in raw_tiers):
+                t.update({k: v for k, v in raw_tiers.items() if k in ("strong", "worker") and v})
+        elif idx == 0:
+            # Legacy flat `tiers` bind ONLY to the primary/legacy harness so adding a second
+            # harness to an existing project never leaks e.g. `opus` into Antigravity agents.
+            t.update({k: v for k, v in raw_tiers.items() if k in ("strong", "worker") and v})
+        if h == "antigravity":
+            for role in ("strong", "worker"):
+                if t[role] not in ANTIGRAVITY_TIERS:
+                    raise AnswersError(
+                        f"antigravity tiers.{role} must be one of {ANTIGRAVITY_TIERS}, got {t[role]!r}"
+                    )
+        tiers_by_harness[h] = t
+    out["tiers"] = dict(tiers_by_harness[out["harness"]])
+    out["tiers_by_harness"] = tiers_by_harness
 
     # Codex only: may sandboxed agents run `git commit`? Codex's workspace-write sandbox
     # keeps .git read-only; the default (True) renders a permission profile that reopens it.
@@ -220,7 +299,15 @@ def validate(a: dict) -> dict:
     driver = str(s.get("driver") or "") or default_driver(run_cmd)
     if "/" in driver or not driver.strip():
         raise AnswersError(f"stack.driver must be a bare file name, got {driver!r}")
+    # True when the person has computable questions and chose a computer-algebra tool for the
+    # agents to use (the interview offers one). Left out, it is on when a tool they named is a
+    # computer-algebra system (CAS_NAMES), as the interview would have set it, else off: answers
+    # stored before the question existed get the value the interview gives now.
+    cas = s.get("computer_algebra", names_cas(s.get("tools") or []))
+    if not isinstance(cas, bool):
+        raise AnswersError("stack.computer_algebra must be true or false")
     out["stack"] = {
+        "computer_algebra": cas,
         "tools": [str(t) for t in s.get("tools") or []],
         "run_cmd": run_cmd,
         "driver": driver,
@@ -408,6 +495,14 @@ def validate(a: dict) -> dict:
     labels = list(DEFAULT_LABELS) + [x.strip().lower() for x in extra if x.strip().lower() not in DEFAULT_LABELS]
     out["arguments"] = {"labels": labels}
 
+    rv = {} if a.get("review") is None else a["review"]
+    if not isinstance(rv, dict) or set(rv) - {"limit"}:
+        raise AnswersError("review is an object with one key, limit")
+    lim = rv.get("limit", DEFAULT_REVIEW_LIMIT)
+    if isinstance(lim, bool) or not isinstance(lim, int) or lim < 1:
+        raise AnswersError(f"review.limit must be a whole number of reviews, at least 1, got {lim!r}")
+    out["review"] = {"limit": lim}
+
     ex = {} if a.get("experiments") is None else a["experiments"]
     if not isinstance(ex, dict):
         raise AnswersError("experiments must be an object")
@@ -531,17 +626,35 @@ def stored_answers(given: dict, ans: dict) -> dict:
     value the interview left to init-math's defaults (the model tiers, the run limits, the
     failure patterns, the driver name) stays unset. Re-rendered by the same init-math, it
     gives the same project; re-rendered by a later one (an upgrade), it takes that version's
-    defaults instead of freezing these (colleague trial, 2026-10-22: workers stayed on the
+    defaults instead of freezing these (early Codex trial, 2026-10-22: workers stayed on the
     old default model)."""
     out = json.loads(json.dumps(ans))
-    out["tiers"] = {k: v for k, v in (given.get("tiers") or {}).items()
-                    if k in ("strong", "worker") and v}
+    out.pop("tiers_by_harness", None)
+    if not given.get("harnesses"):
+        out.pop("harnesses", None)
+    raw_tiers = given.get("tiers") or {}
+    raw_tbh = given.get("tiers_by_harness") or {}
+    if raw_tbh or any(k in HARNESSES for k in raw_tiers):
+        kept: dict[str, dict[str, str]] = {}
+        for h in ans["harnesses"]:
+            src_ht = raw_tbh.get(h) if h in raw_tbh else raw_tiers.get(h)
+            ht = {k: v for k, v in (src_ht or {}).items()
+                  if k in ("strong", "worker") and v}
+            if ht:
+                kept[h] = ht
+        if raw_tbh:
+            out["tiers_by_harness"] = kept
+            out["tiers"] = {k: v for k, v in raw_tiers.items() if k in ("strong", "worker") and v}
+        else:
+            out["tiers"] = kept
+    else:
+        out["tiers"] = {k: v for k, v in raw_tiers.items() if k in ("strong", "worker") and v}
     s = given.get("stack") or {}
     if s.get("failure_signatures") is None:
         del out["stack"]["failure_signatures"]
     if not s.get("driver"):
         del out["stack"]["driver"]
-    for key in ("field_profile", "questions", "arguments"):
+    for key in ("field_profile", "questions", "arguments", "review"):
         if not given.get(key):
             del out[key]  # left to this init-math's defaults; a later one may change them
     lim = (given.get("experiments") or {}).get("limits") or {}

@@ -1,0 +1,7 @@
+# guard-run: ["/bin/sh", "-c", "python3 experiments/leafy-trees/driver.py"] time_s=120.0 mem_mb=1500.0 start=2026-11-23T02:35:45
+corners {'path on 6 has 2 leaves': True, 'star on 6 has 5 leaves': True}
+n=6: 216 of 1296 trees have more leaves than non-leaves (0.167)
+n=7: 5887 of 16807 trees have more leaves than non-leaves (0.350)
+verdict PASS
+
+# verdict=OK rc=0 elapsed_s=0.0 peak_rss_mb=0.0

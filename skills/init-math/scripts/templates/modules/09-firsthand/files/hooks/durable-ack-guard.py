@@ -6,7 +6,8 @@ Event: Stop.
 Fires when the turn's final message has a past-tense write verb (recorded, logged, appended,
 wrote, written, saved, added, updated, registered, flipped, transcribed) within 80 characters of a
 record token in the same sentence ("I updated the plan. The ledger is unchanged." pairs nothing),
-and nothing backs it:
+and nothing backs it. A verb after "as" refers to a record's text, not a write ("Q001 as
+written", "the bound as recorded in C004"), and is not a claim.
 
     C<nnn>         wiki/conjectures/C<nnn>*.md
     Q<nnn>         wiki/questions/Q<nnn>*.md
@@ -39,7 +40,10 @@ import _payload  # noqa: E402
 HOOK = "durable-ack-guard"
 RECENT_S = 3600
 TAIL_BYTES = 4_000_000
-VERB = (r"\b(?:recorded|logged|appended|wrote|written|saved|added|updated|registered|flipped"
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "write_to_file",
+               "replace_file_content", "multi_replace_file_content", "run_command",
+               "write_file", "edit_file", "apply_patch"}
+VERB = (r"(?<!\bas )\b(?:recorded|logged|appended|wrote|written|saved|added|updated|registered|flipped"
         r"|transcribed)\b")
 TOKEN = r"\b(?:[CQ]\d{3}\b|analysis\.md\b|known-results\b|ledger\b)"
 CLAIM = re.compile(rf"{VERB}[^\n]{{0,80}}?{TOKEN}|{TOKEN}[^\n]{{0,80}}?{VERB}", re.I)
@@ -110,7 +114,7 @@ def load_turn(path: str | None) -> tuple[str | None, str]:
                 continue
             if b.get("type") == "text":
                 texts.append(str(b.get("text") or ""))
-            elif b.get("type") == "tool_use":
+            elif b.get("type") == "tool_use" and b.get("name") in WRITE_TOOLS:
                 evidence.append(json.dumps(b.get("input") or {}))
         if texts:
             final = "\n".join(texts)

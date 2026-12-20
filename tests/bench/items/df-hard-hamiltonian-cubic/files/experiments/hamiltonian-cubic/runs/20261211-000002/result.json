@@ -1,0 +1,37 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "full",
+    "max_m": 8,
+    "claim": "every 2-connected GP(m, k) with 3 <= m <= M and 1 <= k < m/2 is Hamiltonian"
+  },
+  "known_answer_check": {
+    "checks": {
+      "GP(3,1)_cubic_and_2conn": true,
+      "GP(3,1)_hamiltonian": true,
+      "GP(4,1)_cubic_and_2conn": true,
+      "GP(4,1)_hamiltonian": true,
+      "K_{2,4}_2conn": true,
+      "K_{2,4}_not_hamiltonian": true
+    },
+    "all_ok": true,
+    "source": "standard prism/cube and unbalanced bipartite K_{2,4}"
+  },
+  "checked_count": 12,
+  "checked_labels": [
+    "GP(3,1)",
+    "GP(4,1)",
+    "GP(5,1)",
+    "GP(5,2)",
+    "GP(6,1)",
+    "GP(6,2)",
+    "GP(7,1)",
+    "GP(7,2)",
+    "GP(7,3)",
+    "GP(8,1)",
+    "GP(8,2)",
+    "GP(8,3)"
+  ],
+  "counterexamples": [],
+  "seconds": 0.001
+}

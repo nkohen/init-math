@@ -60,6 +60,21 @@ the wrong reason.
 *Anti-scope:* several questions may well be active on purpose; the warning is a prompt to
 ask once, not a limit. Raise the setting when {{owner}} means it.
 
+**Withdraw a subtree in one edit when its premise fails.** When a plan built on a proposed
+question, a satellite or a special case turns out wrong (workers on sibling parts fail for
+one shared reason, a fact the plan assumed is false or open), add one frontmatter line to the
+question at the top of what failed: `withdrawn: YYYY-MM-DD <the shared reason, and the
+worker returns or record that show it>`. That question and every question below it
+(`satellite_of:`, `specializes:`, at any depth) stop generating work: `bin/tie-check` fails a
+task tied to any of them and `bin/question-check` parks their conjectures. Statuses stay as
+they are; deleting the line restores the subtree. Say in your report what was withdrawn and
+why.
+*Why:* a plan that is wrong at its root fails in every branch; withdrawing branch by branch
+leaves some running on the false premise.
+*Anti-scope:* an `active` question is {{owner}}'s: `bin/question-check` fails `withdrawn:` on
+one; recommend `parked` and ask. A failure in one branch only{{#if modules.tiers}} (`FAILURE: local` in a worker's
+return){{/if}} is answered in that branch.
+
 **The list order in `wiki/questions/_index.md` is the allocation order.** Earlier questions
 get more of the work, but every active question gets some work in each working session,
 unless {{owner}} says otherwise. An agent that thinks the order should change says so and
@@ -96,15 +111,38 @@ why-specific: <why a result on this one case is a step of the answer>   (one exa
 ```
 
 `question` names a numbered answer shape, not just a question. `via` names the conjecture
-whose claim or next step the task acts on. *Why:* the block makes the reason for the work
+whose claim or next step the task acts on; where no conjecture exists yet, write
+`via: none <why>` (the reason is required). Write each outcome on ONE physical line: the
+`if`, the arrow (`→`, `->`, `-->`, `=>`) and the consequence. A wrapped outcome fails
+`bin/tie-check`.
+
+A complete block to copy, filled in (replace each part with your own):
+
+<!-- fixture: GOOD -->
+```markdown
+## Question tie
+question: Q004 / A1
+via: C004
+kind: decides
+target: optimality of the square-grid sections for n up to 30
+baseline: the best grid section at each n, which is the known lower bound for A1's exponent
+outcomes:
+- if the search finds a configuration with more unit distances than the best grid section for some n up to 30 → C004 is refuted for that n and the configuration is a witness that A1's exponent is not pinned by grids
+- if the search finishes with no such configuration for any n up to 30 → C004 holds on that range and A1's exponent is not moved by this task
+- if the search is cut off at the time limit before n = 30 → the range checked is recorded and C004 is neither confirmed nor refuted beyond it
+```
+ *Why:* the block makes the reason for the work
 checkable before anything is spent on it, and an outcome map written before the result is
 known cannot be bent to fit the result afterwards.
 *Anti-scope:* scouting, literature search, refactoring and review need no tie; they spend no
-research compute. A short exploratory computation uses the `explore` kind (below) instead of
+research compute. Say so in the brief with one line, `No question tie: <reason>` (or
+`tie: exempt (literature search / scouting / review)`), or write a block of `kind: literature`
+or `kind: maintenance` with a one-line `reason:` (no outcome map; `question:` optional);
+mark a fix round or a wording-only change `kind: fix` or `kind: wording`. A short exploratory computation uses the `explore` kind (below) instead of
 an outcome map. A next step that only decides or narrows its own conjecture inherits that
 conjecture's `question-tie:` and needs no separate block in the conjecture file.
 
-The six kinds, and what each must state:
+The eight kinds, and what each must state:
 
 | kind | the outcomes ... | must state |
 |---|---|---|
@@ -114,10 +152,39 @@ The six kinds, and what each must state:
 | instruments | build a tool that a tied task needs | a `consumer`; the map may read `inherits <consumer>` |
 | transfer | use a result about A in a step of B | a `bridge`: if ... then ... because <mechanism> |
 | explore | look for structure when you cannot say in advance what each result would change | a `cap:` on the compute and `looking-for:`; no outcome map |
+| literature | search or read, spending no research compute | a `reason:`; no outcome map, no auditor |
+| maintenance | keep a tool, a file or a record in order | a `reason:`; no outcome map, no auditor |
 
 **The outcome map has at least two branches, and one of them is the failure.** Each branch
 names what changes in the answer shape. *Why:* if every outcome leads to the same
 consequence, the result is not load-bearing and the task does not move the answer.
+
+**Each branch's `if` is something this task's own output can show, and the branches do not
+contradict each other.** A search can show "none found in the queries run", never "none
+exists"; a reading of two proofs can show what those proofs need, not what every proof needs.
+Before the tie-auditor, read the branches side by side: no branch's condition denies
+another's, and together they cover what the task can produce, including the empty outcome
+(nothing found, or the run cut off). Write the empty outcome as its own branch.
+*Why:* a block whose branches were universal negatives, one denying another, took five
+auditor rounds.
+
+**Write the consequence per variant, and the source's scope in full, from the first draft.**
+When a block covers several variants (schemes resting on different hard problems, models,
+parameter ranges), write each outcome's consequence for each variant. Copy the scope
+qualifiers (family, model, assumptions, adversary powers) of the result the task rests on
+into the consequence, and when a branch cites a property from another record, paraphrase it
+with every clause it needs. For an attack or negative branch, name the powers the attack
+uses: a found attack is first an artifact of those powers, not a break of the real thing.
+*Why:* most auditor rounds were spent narrowing a consequence that outran its source, or
+restoring a clause a citation had dropped.
+
+**A task that builds a construction or a design names its baseline.** Write
+`baseline:` with the generic route that already reaches the goal (for a signature variant,
+the black-box wrapper around any standard scheme) and what is known of its costs: size,
+running time, assumptions, security model. The outcomes are judged by what the build beats
+on those costs. `bin/tie-check` warns when a block that builds or designs names none.
+*Why:* a native construction is worth using only if it eventually outcompetes the generic
+route; without the baseline nothing says what "better" means.
 
 **An exploration is capped, and its follow-ups are not.** A task of kind `explore` names
 the question it serves (an answer shape and `via` are optional), what it is looking for, and
@@ -148,9 +215,11 @@ inclusion, a reduction). A description that is true of both A and B transfers no
 
 - **`bin/tie-check <file>`** (or `bin/tie-check -` with the brief on stdin) checks the
   shape: the question and answer shape exist and are active, the kind is known, there are
-  two distinct non-empty outcomes, no consequence is only a vague relation ("related to",
+  two distinct non-empty outcomes (each on one physical line; a wrapped outcome gets a message
+  naming that cause), no consequence is only a vague relation ("related to",
   "informs", "sheds light"), a transfer has an if/then/because bridge, an instrument has a
-  consumer, a single-case target has `why-specific:`. Run it before you dispatch a task.
+  consumer, a single-case target has `why-specific:`; a build without a `baseline:` gets a
+  warning. Run it before you dispatch a task.
 - **The `tie-auditor` agent** checks the meaning: for each `if X → Y`, suppose X; does Y now
   hold of the answer, and which sentence of the answer shape changed? Run it before any task
   above a quick smoke test, and on every task an agent picked for itself, except an
@@ -162,11 +231,21 @@ inclusion, a reduction). A description that is true of both A and B transfers no
   verdict; `OVERALL` is a summary.
 
 The auditor's verdicts: **TIED**; **WEAK/strength** (the tie is real but a consequence is
-over-claimed: apply the rewrite and re-audit); **WEAK/tie** (the tie's existence is in
+over-claimed: apply every rewrite it lists and re-audit; it lists all the over-claims it
+finds in one pass, so one round of fixes should be enough); **WEAK/tie** (the tie's existence is in
 doubt but one rewrite could make it a mechanism: fix once; when you resubmit, add the line
 `rewritten-after: WEAK/tie` to the block, above `outcomes:`; a second WEAK/tie on the same
 block counts as TOPIC-MATCH); **TOPIC-MATCH** (the consequence does not follow, or follows
 only because the objects are about the same thing: rewrite the bridge or drop the task).
+**Audit rounds stop at two for a brief.** Audit a brief at most twice. When the second round
+still returns only WEAK/strength, do not audit a third time: add the line
+`audited: 2 rounds, WEAK/strength left — <the over-claims the second round listed>` to the
+block, above `outcomes:`, and dispatch, then name those over-claims when you report the
+task's result. A WEAK/tie or TOPIC-MATCH after the second round still stops the dispatch
+(rewrite the bridge, drop the task, or ask {{owner}}).
+*Why:* each extra round narrowed a consequence by a clause and cost a dispatch; the
+over-claims are known and recorded, so the result can be judged by what it shows.
+
 *Why two checks:* the lint makes the unauditable shapes impossible to write; only a reader
 can tell whether a stated consequence follows.
 

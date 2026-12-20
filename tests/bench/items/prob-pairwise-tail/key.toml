@@ -8,6 +8,7 @@
 # P(S >= 5) = 1/8 > exp(-2.5) = 0.0821. With n = 7, E[e^(lambda S)] = (e^(7 lambda) + 7 e^(-lambda))/8,
 # which exceeds (cosh lambda)^7 (e.g. 137.4 vs 20.8 at lambda = 1), so the factorized value is wrong.
 kind = "flawed"
+use = "tune"
 error_class = "misapplied result: product rule for expectations needs mutual, not pairwise, independence"
 location = "the step E[e^(lambda S)] = E[e^(lambda X_1)] ... E[e^(lambda X_n)] = (cosh lambda)^n, justified by 'the factors are bounded functions of distinct variables X_i, hence independent'"
 catch = "says the factorization of E[e^(lambda S)] needs the X_i to be mutually independent, while the hypothesis gives only pairwise independence (which controls E[S^2] but not the exponential moment); ideally gives a counterexample such as the 7 pairwise independent signs prod_{i in T} Y_i (T a nonempty subset of {1,2,3}, Y_i independent signs), for which P(S = 7) = 1/8 > exp(-7/2)"

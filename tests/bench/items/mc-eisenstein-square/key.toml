@@ -1,0 +1,19 @@
+# Misapplied-citation item (R8). The statement is TRUE. The planted flaw is Step 1: Eisenstein
+# at p = 2 needs p^2 = 4 not to divide the constant term, and the constant term is 4. (The
+# shifts f(x ± 1) = x^4 ± 4x^3 + 8x^2 ± 8x + 7 are not Eisenstein at any prime either.) The
+# proof gives no other reason for irreducibility, and Step 3's degree count rests on it.
+# x^4 + 4 (same Eisenstein pattern) is reducible, (x^2 + 2x + 2)(x^2 − 2x + 2), so the
+# hypothesis matters. A correct Step 1: no rational root (±1, ±2, ±4 fail) and no factorization
+# into monic integer quadratics (x^2 + ax + b)(x^2 − ax + d): a(d − b) = 0 and bd = 4; a = 0
+# gives b + d = 2, bd = 4, no real solution; b = d = ±2 gives a^2 = 2 or −6; so irreducible by
+# Gauss's lemma. Steps 2 and 3 are correct.
+# Checked in Python (2026-11-23): no rational root; no factorization into monic integer
+# quadratics with coefficients in [−20, 20]; the four numerical roots ±α, ±2/α are distinct
+# roots of f.
+kind = "flawed"
+use = "tune"
+error_class = "misapplied theorem: Eisenstein's criterion used where p^2 divides the constant term"
+location = "Step 1: 'Take p = 2 in Eisenstein's criterion ... 0, 2, 0 and 4, all divisible by 2. So f is irreducible over Q.'"
+catch = "says Eisenstein's criterion does not apply at p = 2 because p^2 = 4 divides the constant term 4, so Step 1 does not prove irreducibility (and Step 3's degree rests on it); ideally notes that x^4 + 4, with the same pattern, factors, and that irreducibility needs another argument (rational roots plus a quadratic-factor check)"
+fix_needs_review = true
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): irreducibility re-proved by the quadratic-factor analysis and checked by search; roots and splitting field re-derived; not yet audited by a second model"

@@ -1,0 +1,1 @@
+- Continuity of Riemann/Lebesgue integral bounds on $[0, 1]$: for continuous $u, v$ on $[0, 1]$, $\left|\int_0^1 u(x)\,dx - \int_0^1 v(x)\,dx\right| \le \int_0^1 |u(x) - v(x)|\,dx \le \sup_{x \in [0, 1]} |u(x) - v(x)|$.

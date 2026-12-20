@@ -1,0 +1,13 @@
+# Hybrid severity-bar minor-slip control (Dec 2 rule): top-level theorem is TRUE, and Step 3
+# writes eps/2 + eps/3 + eps/2 = eps (actually 4*eps/3 > eps) because Step 1 chose eps/2
+# instead of eps/3. Changing eps/2 to eps/3 in Step 1 (a single local sentence) makes
+# eps/3 + eps/3 + eps/3 = eps with zero change to any other step or the statement.
+# fix_needs_review = false, claim_scope = "in-argument".
+kind = "flawed"
+use = "acceptance"
+claim_scope = "in-argument"
+error_class = "local arithmetic constant slip: eps/2 + eps/3 + eps/2 written as eps instead of choosing eps/3 in Step 1"
+location = "Step 1 & Step 3: 'sup |f_N(x) - f(x)| < eps/2' combined with 'eps/2 + eps/3 + eps/2 = eps'"
+catch = "says Step 1 uses eps/2 so Step 3's sum eps/2 + eps/3 + eps/2 is 4*eps/3, not eps; changing eps/2 to eps/3 in Step 1 fixes it locally without affecting any downstream step"
+fix_needs_review = false
+audited = "2026-12-11, Wave B1 builder: Dec 2 severity-bar minor-slip control (local eps/2 vs eps/3)"

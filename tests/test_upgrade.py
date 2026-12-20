@@ -1,7 +1,7 @@
 """Tests for upgrade_project.py: upgrading a project made with an older init-math.
 
 The older project is made by init-math itself as it was at the branch point of the second
-colleague-trial fixes (commit OLD_COMMIT, unpacked with `git archive` into the test's temporary
+early-trial fixes (commit OLD_COMMIT, unpacked with `git archive` into the test's temporary
 folder), from that version's own fixture, so its stored answers lack every question added since.
 The local edits are chosen from the difference between the old and the new render, so the test
 keeps working as the templates change: edits in unchanged regions must survive, and one edit on a
@@ -285,6 +285,81 @@ class UpgradeTests(unittest.TestCase):
         changed_by_templates = [f for f in self.seeded if f in self.changed]
         if changed_by_templates:
             self.assertIn("made from the interview's seeds are left as you have them", r.stdout)
+        if r.returncode == 0:
+            # Said once: the next preview, with the same templates, does not repeat it.
+            r = upgrade(self.proj, "--check")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("made from the interview's seeds", r.stdout)
+
+    def test_finish_activates_the_gate_shows_its_output_and_the_undo_and_refuses_repeats(self):
+        """A fresh clone has no core.hooksPath: --finish points git at .githooks before it
+        commits, so the merge commit goes through the gate; the gate's warnings on a passing
+        commit are shown, and so is the undo command. A definition the merge left twice is
+        refused before the commit."""
+        if self.hook not in self.changed:
+            self.skipTest(f"{self.hook} is not changed by the new templates")
+        self._local_edits(with_conflict=True)
+        before = git(self.proj, "rev-parse", "HEAD").strip()
+        git(self.proj, "config", "--unset", "core.hooksPath", check=False)
+        r = upgrade(self.proj, "--no-selftest")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("INFO the commit gate is not active in this clone", r.stdout)
+        self.assertIn("Run `bin/setup-hooks` yourself before any other commit", r.stdout)
+        git(self.proj, "checkout", "--ours", "--", self.conflict)
+        gate = self.proj / ".githooks/pre-commit"
+        gate.parent.mkdir(exist_ok=True)
+        gate.write_text("#!/bin/sh\necho 'WARN the stub gate warns' >&2\nexit 0\n", encoding="utf-8")
+        gate.chmod(0o755)
+        hook = self.proj / self.hook
+        merged = hook.read_text(encoding="utf-8")
+        name = re.search(r"^def (\w+)\(", merged, re.M).group(1)
+        hook.write_text(merged + f"\n\ndef {name}(*a):\n    return None\n", encoding="utf-8")
+        git(self.proj, "add", self.conflict, ".githooks/pre-commit", self.hook)
+        r = upgrade(self.proj, "--finish", "--no-selftest")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"{self.hook}: the definition `{name}` appears 2 times", r.stdout)
+        hook.write_text(merged, encoding="utf-8")
+        git(self.proj, "add", self.hook)
+        r = upgrade(self.proj, "--finish", "--no-selftest")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(git(self.proj, "config", "--get", "core.hooksPath").strip(), ".githooks")
+        self.assertIn("WARN the stub gate warns", r.stdout)
+        self.assertIn(f"git reset --keep {before[:12]}", r.stdout)
+        self.assertIn("It also removes any commit made after the upgrade, such as the "
+                      "known-results fill", r.stdout)
+
+    def test_a_clean_merge_that_repeats_a_definition_is_left_uncommitted(self):
+        """Both sides add the same function in different places: git merges cleanly, the
+        upgrade lists the repeat and leaves the merge for --finish instead of committing it."""
+        found = None
+        for f in self.changed:
+            if not f.endswith(".py") or "selftest" in f:
+                continue
+            had = set(re.findall(r"^def (\w+)\(", (self.pristine / f).read_text(), re.M))
+            added = [n for n in re.findall(r"^def (\w+)\(", (self.new / f).read_text(), re.M)
+                     if n not in had]
+            # a place the new templates leave alone, just before a top-level def (so the
+            # inserted function is code, not part of a docstring)
+            old, new = _lines(self.pristine / f), _lines(self.new / f)
+            spots = [i for tag, i1, i2, _, _ in difflib.SequenceMatcher(
+                None, old, new, autojunk=False).get_opcodes() if tag == "equal"
+                for i in range(i1 + 3, i2 - 3) if old[i].startswith("def ")]
+            if added and spots:
+                found = (f, added[0], spots[0])
+                break
+        if not found:
+            self.skipTest("the new templates add no top-level function to a changed .py file")
+        rel, name, at = found
+        self._edit(rel, at, f"def {name}(*a):\n    return None\n\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, *ME, "commit", "-q", "--no-verify", "-m", "the same helper, added here")
+        before = git(self.proj, "rev-parse", "HEAD")
+        r = upgrade(self.proj, "--no-selftest")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn(f"{rel}: the definition `{name}` appears 2 times", r.stdout)
+        self.assertIn("Nothing conflicts, but the merge is left uncommitted", r.stdout)
+        self.assertTrue((self.proj / ".git/MERGE_HEAD").exists())
+        self.assertEqual(git(self.proj, "rev-parse", "HEAD"), before)
 
     def test_check_previews_and_changes_nothing(self):
         self._local_edits(with_conflict=True)
@@ -354,6 +429,241 @@ class DefaultsAppliedTests(unittest.TestCase):
         self.assertEqual(upgrade_project.defaults_applied(given, stored),
                          [("codex.network", True), ("seeds.problem_names", []),
                           ("exposition", {"style": "plain"})])
+
+
+class ReviewLimitTests(unittest.TestCase):
+    def test_notice_only_when_neither_setting_carries_the_text_number(self):
+        import upgrade_project as u
+        note = u.review_limit_notice(6, None, 3)
+        self.assertTrue(note.startswith("NOTE "))
+        self.assertIn('"review": {"limit": 6} in docs/init-answers.json', note)
+        self.assertNotIn("or put", note)  # one route
+        self.assertIsNone(u.review_limit_notice(6, 6, 3))  # project.toml already carries it
+        self.assertIsNone(u.review_limit_notice(6, None, 6))
+        self.assertIsNone(u.review_limit_notice(None, None, 3))
+        self.assertEqual(u.toml_review_limit("[review]\nlimit = 6\n"), 6)
+        self.assertIsNone(u.toml_review_limit("[review\n"))
+
+
+class ConflictOrderTests(unittest.TestCase):
+    def test_harness_files_come_first(self):
+        import upgrade_project as u
+        rows = [("COORDINATOR.md", "k"), ("hooks/guard.py", "k"), ("bin/gate-stamp", "k"),
+                (".claude/settings.json", "k"), (".githooks/pre-commit", "k"), ("AGENTS.md", "k")]
+        self.assertEqual([p for p, _ in u.order_conflicts(rows)],
+                         [".claude/settings.json", ".githooks/pre-commit", "hooks/guard.py",
+                          "AGENTS.md", "COORDINATOR.md", "bin/gate-stamp"])
+        self.assertIn("own version of a file init-math now ships", u.CONFLICT_KINDS["AA"])
+
+
+class MergeRepeatsTests(unittest.TestCase):
+    def test_python_definitions(self):
+        import upgrade_project as u
+        ours = "import os\n\ndef a():\n    pass\n\ndef mine():\n    pass\n"
+        theirs = "import os\n\ndef a():\n    pass\n\nclass T:\n    def t(self):\n        pass\n"
+        merged = ours + "\ndef a():\n    return 1\n\nclass T:\n    def t(self):\n        pass\n" \
+            "    def t(self):\n        pass\n"
+        found = u.merge_repeats("hooks/x.py", ours, theirs, merged)
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("`a` appears 2 times" in f for f in found), found)
+        self.assertTrue(any("`T.t` appears 2 times" in f for f in found), found)
+        # A shebang script without .py, read outside its conflict markers.
+        script = "#!/usr/bin/env python3\n" + merged.split("class")[0] + \
+            "<<<<<<< HEAD\ndef b():\n=======\ndef b(x):\n>>>>>>> r\n"
+        self.assertEqual(len(u.merge_repeats(".githooks/pre-commit", "#!/usr/bin/env python3\n" + ours,
+                                             "", script)), 1)
+        # Both sides already had it twice: not the merge's doing.
+        self.assertEqual(u.merge_repeats("a.py", merged, merged, merged), [])
+        self.assertEqual(u.merge_repeats("notes/a.md", "", "", "def a():\ndef a():\n"), [])
+
+    def test_hooks_and_gate_rules(self):
+        import upgrade_project as u
+        one = {"type": "command", "command": "python3 x/hooks/needs-you.py"}
+        side = json.dumps({"hooks": {"Stop": [{"hooks": [one]}]}})
+        twice = json.dumps({"hooks": {"Stop": [{"hooks": [one]}, {"hooks": [one]}]}})
+        found = u.merge_repeats(".claude/settings.json", side, side, twice)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("hooks/needs-you.py on Stop appears 2 times", found[0])
+        ag_one = {"command": "python3 ../hooks/needs-you.py --harness antigravity"}
+        ag_side = json.dumps({"p": {"Stop": [ag_one]}})
+        ag_twice = json.dumps({"p": {"Stop": [ag_one, ag_one]}})
+        ag_found = u.merge_repeats(".agents/hooks.json", ag_side, ag_side, ag_twice)
+        self.assertEqual(len(ag_found), 1, ag_found)
+        self.assertIn("hooks/needs-you.py on Stop appears 2 times", ag_found[0])
+        rule = '[[gates.rules]]\npaths = ["notes/*.md"]\nchanged_when = \'%s\'\ngates = ["claim-auditor"]\n'
+        mine, new = rule % r"^- \*\*F\d", rule % r"^- \*\*F\d\b"
+        found = u.merge_repeats("project.toml", mine, new, mine + "\n" + new)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("[[gates.rules]] block", found[0])
+        self.assertEqual(u.merge_repeats("project.toml", mine, new, mine), [])
+
+
+class MarkedFileRepeatsTests(unittest.TestCase):
+    """A hooks file or project.toml that still holds conflict markers is read with each side of
+    every conflict, so a repeat outside the markers is listed before --finish."""
+
+    def test_sides_of_a_marked_text(self):
+        import upgrade_project as u
+        for hunk in ("<<<<<<< HEAD\nA\n||||||| base\nB\n=======\nC\n>>>>>>> r\n",
+                     "<<<<<<< HEAD\nA\n=======\nC\n>>>>>>> r\n"):
+            self.assertEqual(u.marker_sides("x\n" + hunk + "y\n"), ("x\nA\ny\n", "x\nC\ny\n"))
+        self.assertIsNone(u.marker_sides("no markers\n"))
+
+    def test_hook_and_rule_repeats_outside_the_markers(self):
+        import upgrade_project as u
+        one = json.dumps({"type": "command", "command": "python3 x/hooks/needs-you.py"})
+        side = '{"hooks": {"Stop": [{"hooks": [%s]}]}}' % one
+        merged = ('{\n<<<<<<< HEAD\n "model": "a",\n||||||| b\n "model": "b",\n=======\n'
+                  ' "model": "c",\n>>>>>>> r\n "hooks": {"Stop": [{"hooks": [%s]}, {"hooks": [%s]}]}\n}\n'
+                  % (one, one))
+        found = u.merge_repeats(".claude/settings.json", side, side, merged)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("hooks/needs-you.py on Stop appears 2 times (outside the conflict markers",
+                      found[0])
+        self.assertFalse(u.unreadable_with_markers(".claude/settings.json", merged))
+        rule = '[[gates.rules]]\npaths = ["notes/*.md"]\ngates = ["claim-auditor"]\n'
+        toml = (rule + "\n<<<<<<< HEAD\n[review]\nlimit = 6\n=======\n[review]\nlimit = 3\n"
+                ">>>>>>> r\n\n" + rule)
+        found = u.merge_repeats("project.toml", rule, rule, toml)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("[[gates.rules]] block", found[0])
+        # A side that does not parse: said, and left to --finish.
+        broken = '{\n<<<<<<< HEAD\n "x": 1\n=======\n "x": 2,\n>>>>>>> r\n'
+        self.assertTrue(u.unreadable_with_markers(".claude/settings.json", broken))
+        self.assertFalse(u.unreadable_with_markers("notes/a.md", broken))
+
+    def test_a_repeated_test_is_renamed_not_removed(self):
+        import upgrade_project as u
+        one = "class Privacy:\n    def test_a(self):\n        pass\n\ndef run_tool():\n    pass\n"
+        found = u.merge_repeats("hooks/selftest/test_guard.py", one, one, one + "\n" + one)
+        self.assertTrue(found)
+        self.assertTrue(all(f.endswith("keep both, rename the project's copy") for f in found), found)
+        found = u.merge_repeats("hooks/guard.py", one, one, one + "\n" + one)
+        self.assertEqual([f for f in found if "rename" in f],
+                         [f for f in found if "Privacy.test_a" in f], found)
+
+
+class BehaviourChangesTests(unittest.TestCase):
+    def test_listed_by_version_and_only_where_the_render_has_the_code(self):
+        import upgrade_project as u
+        every = [text for *_x, text in u.BEHAVIOUR_CHANGES]
+        self.assertEqual(u.behaviour_changes("0.3.0 (content abc)", "0.4.0 (content d)",
+                                             lambda f, m: True), every)
+        self.assertEqual(u.behaviour_changes("unknown", "0.4.0", lambda f, m: True), every)
+        self.assertEqual(u.behaviour_changes("0.4.0 (content abc)", "0.4.0", lambda f, m: True), [])
+        only_guard = u.behaviour_changes("0.3.0", "0.4.0", lambda f, m: f == "hooks/guard.py")
+        self.assertTrue(only_guard)
+        self.assertTrue(all("guard" in x for x in only_guard), only_guard)
+        self.assertTrue(any("settled-by" in x for x in every))
+        self.assertTrue(any("`cp` or `mv`" in x for x in every))
+
+    def test_each_marker_is_in_the_templates(self):
+        import upgrade_project as u
+        files = {}
+        for d in sorted((SCRIPTS / "templates").glob("**/files")):
+            for f in d.rglob("*"):
+                if f.is_file():
+                    rel = f.relative_to(d).as_posix()
+                    rel = rel[:-5] if rel.endswith(".tmpl") else rel
+                    files.setdefault(rel, "")
+                    files[rel] += f.read_text(encoding="utf-8", errors="replace")
+        for _v, path, marker, _text in u.BEHAVIOUR_CHANGES:
+            self.assertIn(marker, files.get(path, ""), path)
+
+
+class NewInRenderTests(unittest.TestCase):
+    def test_lists_settings_rules_and_hooks_the_project_lacks(self):
+        import upgrade_project as u
+        hook = lambda name: {"hooks": [{"type": "command", "command": f"python3 d/hooks/{name}"}]}
+        base = {"project.toml": "[guard]\nblock_git_add_all = true\n",
+                ".claude/settings.json": json.dumps({"model": "m", "hooks": {"Stop": [hook("a.py")]}})}
+        render = {"project.toml": "[guard]\nblock_git_add_all = true\nbackup_push = false\n"
+                                  '[[gates.rules]]\npaths = ["writeups/*/README.md"]\ngates = ["structure-editor"]\n',
+                  ".claude/settings.json": json.dumps({"model": "m", "effortLevel": "medium", "hooks": {
+                      "Stop": [hook("a.py"), hook("b.py")],
+                      "UserPromptSubmit": [hook("c.py")]}})}
+        head = {"project.toml": base["project.toml"],
+                ".claude/settings.json": json.dumps({"hooks": {"UserPromptSubmit": [hook("c.py")]}})}
+        got = u.new_in_render(base, render, head)
+        self.assertEqual(got, [
+            "project.toml: new setting guard.backup_push = false",
+            '.claude/settings.json: new setting effortLevel = "medium"',
+            'project.toml: new [[gates.rules]] block: paths = ["writeups/*/README.md"]; '
+            'gates = ["structure-editor"]',
+            ".claude/settings.json: new hook hooks/b.py on Stop"])
+
+
+class LocalReviewLimitTests(unittest.TestCase):
+    def test_reads_the_limit_the_project_text_states(self):
+        import upgrade_project
+
+        class FakeRepo:
+            def __init__(self, files):
+                self.files = files
+
+            def show(self, rev, path):
+                return self.files.get(path)
+
+        p = ".claude/skills/gate-chain/SKILL.md"
+        self.assertEqual(upgrade_project.local_review_limit(
+            FakeRepo({p: "One reviewer gets **six reviews** of one document per cycle"}), "HEAD"), 6)
+        self.assertEqual(upgrade_project.local_review_limit(
+            FakeRepo({p: "gets **3 reviews** of one document"}), "HEAD"), 3)
+        self.assertIsNone(upgrade_project.local_review_limit(FakeRepo({}), "HEAD"))
+
+
+class AntigravityUpgradeTests(unittest.TestCase):
+    def test_upgrade_single_antigravity_and_claude_to_dual(self):
+        import upgrade_project
+        with tempfile.TemporaryDirectory(prefix="init-math ag upg ") as d:
+            tmp = Path(d)
+            # 1. Single Antigravity upgrade on current templates reports already current
+            ag = tmp / "ag"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "init_project.py"), "--answers",
+                                str(ROOT / "tests/fixtures/answers-antigravity-theory.json"),
+                                "--out", str(ag), "--no-selftest"],
+                               capture_output=True, text=True, env=ENV, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = upgrade(ag, "--no-selftest")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Already current", r.stdout)
+
+            # 2. Dual Claude+Antigravity upgrade reports already current
+            dual = tmp / "dual"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "init_project.py"), "--answers",
+                                str(ROOT / "tests/fixtures/answers-dual-claude-antigravity.json"),
+                                "--out", str(dual), "--no-selftest"],
+                               capture_output=True, text=True, env=ENV, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = upgrade(dual, "--no-selftest")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Already current", r.stdout)
+
+            # 3. Upgrading an existing single-Claude project to dual Claude+Antigravity
+            cl = tmp / "cl"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "init_project.py"), "--answers",
+                                str(ROOT / "tests/fixtures/answers-claude-lean.json"),
+                                "--out", str(cl), "--no-selftest"],
+                               capture_output=True, text=True, env=ENV, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            ans_path = cl / "docs/init-answers.json"
+            ans = json.loads(ans_path.read_text())
+            ans["harnesses"] = ["claude", "antigravity"]
+            ans["tiers_by_harness"] = {"claude": {"strong": "opus", "worker": "sonnet"},
+                                       "antigravity": {"strong": "inherit", "worker": "flash"}}
+            ans_path.write_text(json.dumps(ans, indent=2, sort_keys=True) + "\n")
+            git(cl, *ME, "commit", "-q", "--no-verify", "-am", "add antigravity harness")
+            r = upgrade(cl, "--no-selftest")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((cl / "COORDINATOR.md").is_file())
+            self.assertTrue((cl / ".claude/settings.json").is_file())
+            self.assertTrue((cl / ".agents/hooks.json").is_file())
+            plugs = list((cl / ".agents/plugins").glob("*-agents"))
+            self.assertEqual(len(plugs), 1)
+            ag_agents = "\n".join(p.read_text() for p in (plugs[0] / "agents").glob("*.md"))
+            self.assertNotIn("model: opus", ag_agents)
+            self.assertIn("model: inherit", ag_agents)
+            self.assertTrue(upgrade_project.order_conflicts([("AGENTS.md", "k"), (".agents/hooks.json", "k")])[0][0] == ".agents/hooks.json")
 
 
 if __name__ == "__main__":

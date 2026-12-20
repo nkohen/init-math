@@ -15,19 +15,46 @@ _(What is already known: the theorem, table, paper or earlier experiment that co
 <!-- Q = a research question file in wiki/questions/; A<n> = a numbered answer shape in that
      file; C = a conjecture id. kind, bridge and consumer: see docs/discipline/question-ties.md. -->
 question: Q000 / A1
-via: C000
-kind: decides | narrows | mechanism | instruments | transfer   (definitions: docs/discipline/question-ties.md)
+via: C000   (or `none <why no conjecture exists yet>`)
+kind: decides | narrows | mechanism | instruments | transfer | explore | literature | maintenance   (definitions: docs/discipline/question-ties.md)
 outcomes:
 - if <outcome> → <what changes in the answer>
 - if <failure outcome> → <what changes>
 bridge: (transfer only) if … then … because <mechanism>   (see docs/discipline/question-ties.md)
 consumer: (instruments only) C002 @residue | experiments/<slug>   (see docs/discipline/question-ties.md)
+baseline: (a build or design only) <the generic route that already reaches the goal, and what it costs>
+
+<!-- explore: `cap:` and `looking-for:` instead of outcomes; literature, maintenance: one
+     `reason:` line instead. A filled example follows; delete it once your block is written. -->
+<!-- fixture: GOOD -->
+```markdown
+## Question tie (example)
+question: Q004 / A1
+via: C004
+kind: decides
+target: optimality of the square-grid sections for n up to 30
+baseline: the best grid section at each n, which is the known lower bound for A1's exponent
+outcomes:
+- if the search finds a configuration with more unit distances than the best grid section for some n up to 30 → C004 is refuted for that n and the configuration is a witness that A1's exponent is not pinned by grids
+- if the search finishes with no such configuration for any n up to 30 → C004 holds on that range and A1's exponent is not moved by this task
+- if the search is cut off at the time limit before n = 30 → the range checked is recorded and C004 is neither confirmed nor refuted beyond it
+```
 
 {{/if}}
 ## Goal
 
 _(The statement tested, the family it is about, and what a PASS, a FAIL and an
 INCONCLUSIVE would each mean.)_
+
+## Proof role
+
+<!-- Optional: keep this section only when the computation will be a step in a proof; delete it
+     otherwise. -->
+
+_(The reduction: "if the driver reports X on the range R, then <the theorem> holds", and its
+proof. It goes to the proof-referee, unchanged, before the driver is built; the proof then
+cites the run bundle. The driver must compute the objects the reduction names; see
+Definition fidelity below.)_
 
 ## Prediction
 
@@ -49,7 +76,13 @@ tool to the same contract, then delete `driver.py`.
 - **Family and ranges:** _(the objects and parameter ranges for each tier)_
 - **Hard corners (smoke):** _(the smallest, degenerate and boundary cases, and one at the
   largest size)_
+- **Definition fidelity:** _(for each object the claim defines (the family, the property,
+  the range, strict or non-strict inequality, labelled or unlabelled), the driver lines that
+  compute it)_
 - **Known-answer check:** _(a case whose answer is known independently, and its source)_
+- **Known answer checked:** _(written by the coordinator before the first `--full`, from
+  reading the driver: the case runs through the same code path as the sweep, and the
+  expected value matches its cited source)_
 - **Checker attacked:** _(if a scorer or numerical check decides the verdict: does it test the
   whole claim, is its arithmetic exact, and the command and output of one degenerate input)_
 - **Equivalence:** _(cases that are the same up to symmetry or isomorphism, counted once)_

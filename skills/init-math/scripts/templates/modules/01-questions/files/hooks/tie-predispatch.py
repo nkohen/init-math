@@ -7,10 +7,18 @@ Fires on a spawn (agent dispatch) when ALL hold:
     brief reads like a research task (names a conjecture id, an experiments/ path, a
     `@residue`, a sweep, a driver, a proof brick, a .lean file);
   * the brief has no `Question tie` heading and no one-line `tie: Qxxx / A<n>` pointer;
-  * this brief has not been nudged before (re-issuing the same dispatch proceeds).
+  * the brief does not say it needs no tie: a line `No question tie: <reason>` or
+    `tie: exempt (literature search / scouting / review)` (bin/tie-check's form), or a
+    `kind: fix` / `kind: wording` line (a fix round or a wording-only change);
+  * this dispatch has not been nudged before in the session. The nudge is keyed on the agent
+    and the task it names (conjecture ids, experiment paths), not the wording, so re-issuing
+    proceeds even when the brief was edited.
 Reviewers and search agents never trigger: a review or a search spends no research compute.
-A brief that only writes up results (no computation) is exempt. A brief file the prompt points
-to (_payload.brief_text) is read as part of the brief, so a tie written there counts.
+A brief that only writes up results, or only ingests sources (names the ingest skill or writes
+to wiki/raw, wiki/concepts or wiki/known-results), and runs no computation (an exp-run, a
+sweep, a driver, Lean, or a program named in project.toml's [stack] run_cmd or
+research_commands, such as the project's computer algebra system) is exempt. A brief file the prompt points to
+(_payload.brief_text) is read as part of the brief, so a tie or an exemption written there counts.
 
 When the harness hides the brief from hooks (Codex encrypts it), the tie cannot be read,
 so a worker dispatch gets a once-per-session reminder instead of a check.
@@ -26,6 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _payload  # noqa: E402
+import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "tie-predispatch"
 WORKERS = {"exp-worker", "lean-worker", "worker"}
@@ -36,7 +45,13 @@ TASK_INTENT = re.compile(
 HAS_TIE = re.compile(r"^#{1,6}\s*Question tie\b|\btie:\s*Q\d{3}\s*/\s*A\d+|\bQuestion tie\b",
                      re.I | re.M)
 WRITE_UP = re.compile(r"\bwrite[- ]?up\b", re.I)
+INGEST = re.compile(r"\bingest\b|wiki/(?:raw|concepts|known-results)/", re.I)
 RUNS_COMPUTE = re.compile(r"bin/exp-run|\.lean\b|\bsweep\b|\bdriver\b", re.I)
+# The same reading as bin/tie-check (EXEMPT): the reason's first character is not `*` or `_`,
+# so an empty bold `**No question tie:**` gives none.
+NO_TIE = re.compile(r"^[ \t>*_-]*No question tie[*_]*:[*_ \t]*[^\s*_]", re.I | re.M)
+NO_TIE_LINE = re.compile(r"^[ \t>*_-]*No question tie\b.*$", re.I | re.M)  # not a tie block
+EXEMPT = re.compile(r"^[ \t>*_-]*tie:\s*exempt\s*\(\s*(?:literature search|scouting|review)\b", re.I | re.M)
 
 MESSAGE = (
     "This dispatch sends a {agent} agent on a research task, but its brief has no question "
@@ -47,7 +62,9 @@ MESSAGE = (
     "cap and looking-for), lint it with "
     "`bin/tie-check -` (brief on stdin), and above smoke scale have the tie-auditor agent "
     "read it. See docs/discipline/question-ties.md.\nIf this is not a research task (a scout, "
-    "a refactor, a review), re-issue the same dispatch."
+    "a refactor, a review, a literature ingest), add the line `No question tie: <reason>` to "
+    "the brief (or its brief file); for a fix round or a wording-only change, add `kind: fix` "
+    "or `kind: wording`. Or re-issue the dispatch."
 )
 
 HIDDEN_MESSAGE = (
@@ -66,6 +83,31 @@ def is_task(agent: str, prompt: str) -> bool:
     return False
 
 
+def project_programs(root: str) -> list[str]:
+    """The project's own computation programs: [stack] run_cmd's command and research_commands."""
+    try:
+        with open(Path(root) / "project.toml", "rb") as f:
+            stack = tomllib.load(f).get("stack") or {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    words = [str(stack.get("run_cmd") or "").split()[:1], [str(c) for c in stack.get("research_commands") or []]]
+    names = {Path(w).name for ws in words for w in ws if w and "{" not in w}
+    return sorted(n for n in names if len(n) > 1)
+
+
+def computes(text: str, root: str) -> bool:
+    if RUNS_COMPUTE.search(text):
+        return True
+    return any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text) for n in project_programs(root))
+
+
+def exempt(text: str, root: str) -> bool:
+    """The brief says it needs no tie, or is ingest-only with no computation."""
+    if NO_TIE.search(text) or EXEMPT.search(text) or _payload.fix_kind(text):
+        return True
+    return bool(INGEST.search(text) and not computes(text, root))
+
+
 def main(ev):
     if ev.action != "spawn" or os.environ.get("TIE_OK") == "1":
         return
@@ -76,9 +118,11 @@ def main(ev):
             _payload.nudge_once(ev, HOOK, "hidden|" + (ev.session_id or "no-session"), HIDDEN_MESSAGE)
         return
     full = _payload.brief_text(prompt, ev.root)
-    if not is_task(agent, full) or HAS_TIE.search(full):
+    if not is_task(agent, full) or exempt(full, ev.root) or HAS_TIE.search(NO_TIE_LINE.sub("", full)):
         return
-    _payload.nudge_once(ev, HOOK, agent + "|" + prompt[:400], MESSAGE.format(agent=agent or "general"))
+    task = sorted({m.group(0).lower() for m in TASK_INTENT.finditer(full)})
+    key = "|".join([agent, ev.session_id or prompt[:400]] + task)
+    _payload.nudge_once(ev, HOOK, key, MESSAGE.format(agent=agent or "general"))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "false general lemma"
 location = "the step claiming F2[q] is saturated in F2[[q]]"
 catch = "names that step as false or unjustified, e.g. (1 + q) times 1 + q + q^2 + ... = 1"

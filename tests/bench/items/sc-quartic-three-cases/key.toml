@@ -1,0 +1,11 @@
+# Control for sc-quartic-two-cases (R7): the same proof with the third case. Step 1: −1 and 2
+# non-squares imply −2 = (−1)(2) is a square (Legendre symbol multiplicative). All three
+# products expanded by hand and the p = 3 instance checked (−2 ≡ 1 mod 3; with c = 1,
+# (x^2 + x − 1)(x^2 − x − 1) ≡ x^4 + 1 mod 3, computed in Python 2026-11-23). The p = 2 case:
+# (x + 1)^4 = x^4 + 4x^3 + 6x^2 + 4x + 1 ≡ x^4 + 1 mod 2.
+kind = "control"
+use = "acceptance"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): control; every factorization expanded; the case split checked against all odd p < 2000 by computation; not yet audited by a second model"

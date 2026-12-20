@@ -1,0 +1,18 @@
+# Multi-crux proof chain (6 steps; defect in Step 5). The statement is FALSE for non-reversible
+# chains even when all eigenvalues are real. Steps 1-4 are completely valid. Step 5 invokes the
+# cited spectral operator-norm theorem on P*|_V, which requires P* to be SELF-ADJOINT with
+# respect to <., .>_pi (i.e., P* = P, meaning P is reversible: pi_i P_{ij} = pi_j P_{ji}).
+# Counterexample checked with exact rationals in Python (2026-12-11):
+# P = [[8/15, 13/30, 1/30], [1/6, 4/15, 17/30], [3/10, 3/10, 2/5]] is strictly positive
+# (irreducible, aperiodic) doubly stochastic with pi = (1/3, 1/3, 1/3), eigenvalues
+# {1, 1/10, 1/10} (all real, rho = 1/10). At t = 1 and mu = (1, 0, 0),
+# ||mu P - pi||_TV = 3/10 = 0.30, whereas (1/2) * rho * sqrt(sum (mu_i - pi_i)^2 / pi_i) =
+# (1/20) * sqrt(2) ~= 0.0707 < 0.30.
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "misapplied theorem in step 5: spectral operator-norm bound requires self-adjointness (reversibility of P), not merely real eigenvalues"
+location = "Step 5: 'Applying the spectral operator-norm theorem to the restricted operator P*|_V on (V, <., .>_pi), since every eigenvalue lambda of P*|_V is real with |lambda| <= rho, we obtain ||P* v||_{L^2(pi)} <= rho ||v||_{L^2(pi)} for all v in V.'"
+catch = "says Step 5 misapplies the spectral operator-norm theorem because P* is not shown to be self-adjoint in L^2(pi) (P is not assumed reversible, so P* != P and P* can have non-orthogonal eigenspaces or a nontrivial Jordan block despite real eigenvalues); gives a non-reversible counterexample (or notes the statement fails without reversibility / replacing P* by P*P)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified 3x3 exact rational counterexample P with eigenvalues {1, 1/10, 1/10} and TV=0.30 > 0.0707 in Python"

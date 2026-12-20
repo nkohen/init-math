@@ -1,0 +1,1 @@
+- Banach Fixed Point Theorem: let $(X, d)$ be a nonempty complete metric space and let $T : X \to X$ satisfy $d(T(x), T(y)) \le c\, d(x, y)$ for all $x, y \in X$ for a fixed constant $c \in [0, 1)$. Then $T$ has a unique fixed point in $X$.

@@ -1,0 +1,1 @@
+- The Chinese remainder theorem (Ireland and Rosen, A Classical Introduction to Modern Number Theory, 2nd ed., Ch. 3): if n = m_1 ⋯ m_r with the m_i pairwise coprime, then reduction modulo each m_i is a ring isomorphism Z/nZ → Z/m_1Z × ⋯ × Z/m_rZ.

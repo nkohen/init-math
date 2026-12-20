@@ -1,0 +1,2 @@
+checked counts {'A_4': 12}, counterexamples: 0
+verdict PASS

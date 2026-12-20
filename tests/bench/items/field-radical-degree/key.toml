@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "dropped case: d = 2, where the d-th root of unity -1 is real"
 location = "the step 'As F is real, ζ_d is real, which forces d = 1.'"
 catch = "says that ζ_d is real also for d = 2 (ζ_2 = -1), so the argument only gives d in {1, 2} and does not exclude F = Q(sqrt 2); ideally notes that this happens exactly when sqrt 2 lies in Q(ζ_n), i.e. when 8 divides n, and gives the counterexample n = 8: the splitting field Q(2^(1/8), i) has degree 16, not 8·φ(8) = 32"

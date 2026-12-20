@@ -4,6 +4,10 @@ root: paper.tex          # the file to compile, relative to this folder
 pdf: build/<paper-slug>.pdf
 pages:                   # written by bin/build-paper
 target-pages:            # the length {{owner}} wants, if any
+{{#if modules.readers}}
+spine:                   # spine.md once {{owner}} approved it (the writing pipeline); release then needs the structure-editor
+reference:               # the companion reference's root file, if the paper has one
+{{/if}}
 ---
 # <Title of the paper>
 
@@ -11,7 +15,8 @@ Build: `bin/build-paper writeups/<paper-slug>` (prints the page count and update
 
 <!-- Copy this folder to writeups/<paper-slug>/, fill this in, and add a row to
      writeups/_index.md. Rules: docs/discipline/writeups.md. Keep here only the paper's
-     source and this README: edit notes go in commit messages or work/<slug>/, earlier
+     source and this README{{#if modules.readers}} (and the writing pipeline's spine.md, maps/ and
+     ai-use.md){{/if}}: edit notes go in commit messages or work/<slug>/, earlier
      versions stay in git (no paper-v2.tex), the PDF in build/ (git ignores it), and
      text {{owner}} asked to remove in cut/. Delete this comment once filled. -->
 

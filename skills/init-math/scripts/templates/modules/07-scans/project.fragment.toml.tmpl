@@ -13,3 +13,6 @@ rules = [
 define_ok = []
 # Terms bin/term-scan should treat as known (a coined name the owner accepted, a proper name).
 term_ok = []
+# Words bin/hedge-scan and bin/math-hygiene-scan should leave alone in this project (a word the
+# field uses in another sense, e.g. "classical" in cryptography). Lower case.
+allow_words = []

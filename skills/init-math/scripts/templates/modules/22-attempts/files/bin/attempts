@@ -13,12 +13,20 @@ ever appends to a record's log.
 Usage:
   bin/attempts                          one line per target, with flags (same as --summary)
   bin/attempts new TARGET "APPROACH" [--from-return -] [--moves ID,ID] [--budget N]
-                   [--small-cases informative|not-informative]
-  bin/attempts log ID "TEXT" [--from-return -] [--session | --repair | --refuted-by "WITNESS"]
+                   [--small-cases informative|not-informative] [--parent LNNN] [--shape TAG]
+  bin/attempts show ID                  the whole record, as written
+  bin/attempts log ID "TEXT" [--from-return -] [--session | --repair | --refinement
+                              | --refuted-by "WITNESS"]
+      The log entry gets today's date: write TEXT without one (a leading date is dropped).
+      --refinement adds a line to a SUCCEEDED record (a sharper statement, a better bound);
+      nothing else may be logged on one.
   bin/attempts extend ID --because "THE SIGN OF PROGRESS" [--by N]
-  bin/attempts set-aside ID --broke "STEP" --kind method|execution|unknown --revive "IF"
+  bin/attempts set-aside ID --broke "STEP" --kind method|execution|policy-refusal|capability-cap|unknown --revive "IF"
                          --excludes "WHAT FAILED, ON WHICH CLASS" --fails needed|sufficient
-                         [--established "WHAT"] [--contributed ID,ID]
+                         [--checked "HOW"] [--established "WHAT"] [--contributed ID,ID]
+      --kind method needs --checked: how a worker's "this step is false" complaint was
+      verified (the red-team on the counterexample, the adjudicator or a hand check on a
+      no-go argument). An unverified complaint is --kind unknown.
       --fails says whether the statement the proof needs failed, or only a stronger
       sufficient condition (a cruder bound) did: then the needed one may still hold.
   bin/attempts refute ID --statement "THE PRECISE STATEMENT DISPROVED" [--contributed ID,ID]
@@ -27,7 +35,9 @@ Usage:
   bin/attempts succeed ID --recorded-at PATH [--contributed ID,ID]
   bin/attempts --target ID              the records for one target (work/<slug> matches its bricks)
   bin/attempts --obstructions ID        one line per set-aside or refuted record of a target
-                                        (paste it into a brief's "Already ruled out")
+                                        (paste it into a brief's "Already ruled out"); a
+                                        question id also lists the records of the conjectures
+                                        that answer it
   bin/attempts --moves [--scores] [--seed S]
                                         the registered moves, best first, with noise (below)
   bin/attempts --gate                   only the flagged lines (the commit gate prints these)
@@ -64,6 +74,9 @@ Flags in the summary:
               approach, step down a rung, or set it aside (the attack skill, section Budgets).
   STALE       an active line has had no log entry while [attempts] stale_after entries
               landed on other lines of the same target: set it aside, or log where it stands.
+  REPAIR CAP  an active line has reached [attempts] repair_limit consecutive --repair
+              entries without an intervening --refinement or status change: switch
+              representation or run the stall audit instead of patching further.
 """
 from __future__ import annotations
 
@@ -84,9 +97,11 @@ import tomllib
 from pathlib import Path
 
 STATUSES = ("active", "set-aside", "refuted", "dormant", "succeeded")
-KINDS = ("method", "execution", "unknown")
+KINDS = ("method", "execution", "policy-refusal", "capability-cap", "unknown")
+NON_MATH_KINDS = ("execution", "policy-refusal", "capability-cap")
 TARGET = re.compile(r"^(Q\d{3}|C\d{3}|work/[a-z0-9][a-z0-9-]*#\d+|lemma:[a-z0-9][a-z0-9-]*)$")
 REC_FILE = re.compile(r"^(L\d{3,})-[a-z0-9-]+\.md$")
+PARENT_ID = re.compile(r"^L\d{3,}$")
 ENTRY = re.compile(r"^- (\d{4}-\d{2}-\d{2}): (.*)$")
 CITE = re.compile(r"@principle:([a-z0-9-]+)\s+(?:—|--|-)\s*(.*?)\s*$")
 CITE_SKIP = re.compile(r"@principle-skipped:([a-z0-9-]+)\s+(?:—|--|-)\s*(.*?)\s*$")
@@ -99,7 +114,7 @@ REQUIRED = {"set-aside": ("Where it broke", "Revive if"),
 DEFAULTS = {"dir": "wiki/attempts", "registry": "docs/principles.toml",
             "audit_after": 3, "stale_after": 5, "budget_returns": 4,
             "move_noise": 1.0, "move_miss_penalty": 0.25, "move_half_life_closes": 20,
-            "construction_bonus": 0.5}
+            "construction_bonus": 0.5, "repair_limit": 4}
 SMALL_CASES = ("default", "informative", "not-informative")
 FAILS = {"needed": "the statement the proof needs failed",
          "sufficient": "only a stronger sufficient condition failed; the needed statement may still hold"}
@@ -115,16 +130,21 @@ def load_config(root: Path) -> dict:
     except (OSError, tomllib.TOMLDecodeError):
         cfg = {}
     a = {**DEFAULTS, **cfg.get("attempts", {})}
-    a["harness"] = cfg.get("project", {}).get("harness", "")
+    proj = cfg.get("project", {})
+    a["harness"] = proj.get("harness", "")
+    hs = proj.get("harnesses")
+    a["harnesses"] = list(hs) if isinstance(hs, list) and hs else ([a["harness"]] if a["harness"] else [])
+    a["conjectures_dir"] = cfg.get("conjectures", {}).get("dir", "wiki/conjectures")
     a["construction"] = cfg.get("field_profile", {}).get("construction", False) is True
     return a
 
 
 def skill_ref(cfg: dict, section: str) -> str:
     """Where the next step lives, in the harness's own words."""
-    if cfg.get("harness") == "codex":
+    hs = cfg.get("harnesses") or ([cfg["harness"]] if cfg.get("harness") else [])
+    if "codex" in hs and "claude" not in hs and "antigravity" not in hs:
         return f"$attack, section {section}"
-    if cfg.get("harness") == "claude":
+    if "claude" in hs or "antigravity" in hs:
         return f"load the attack skill, section {section}"
     return f"the attack skill, section {section}"
 
@@ -168,7 +188,7 @@ def parse(text: str) -> tuple[dict, str, dict[str, list[str]]]:
 
 def render(meta: dict, title: str, sections: dict[str, list[str]]) -> str:
     keys = ("id", "target", "status", "status-since", "dormant-reason", "recorded-at",
-            "small-cases", "budget", "moves")
+            "parent", "shape", "small-cases", "budget", "moves")
     out = ["---"] + [f"{k}: {meta[k]}" for k in keys if meta.get(k)]
     out += [f"{k}: {v}" for k, v in meta.items() if k not in keys and v]
     out += ["---", title, ""]
@@ -218,6 +238,16 @@ class Record:
         base = int(b) if b.isdigit() else int(cfg["budget_returns"])
         return base + sum(int(m.group(1)) for _, t in self.entries() for m in [EXTENDED.match(t)] if m)
 
+    def consecutive_repairs(self) -> int:
+        """Consecutive --repair entries from the tail, broken only by --refinement or a status change."""
+        n = 0
+        for _, text in reversed(self.entries()):
+            if text.startswith("repair:"):
+                n += 1
+            elif text.startswith("refinement:") or text.startswith("status → "):
+                break
+        return n
+
     def moves(self) -> list[str]:
         return id_list(self.meta.get("moves", "").strip("[]"))
 
@@ -236,7 +266,14 @@ class Record:
         e = self.entries()
         return e[-1][0] if e else self.meta.get("status-since", "")
 
+    def obstruction_kind(self) -> str:
+        broke = " ".join(self.sections.get("Where it broke", []))
+        m = re.search(r"obstruction is to:\s*([a-z-]+)", broke)
+        return m.group(1) if m else ""
+
     def counted(self) -> bool:
+        if self.status == "set-aside" and self.obstruction_kind() in NON_MATH_KINDS:
+            return False
         return self.status in ("set-aside", "refuted") or \
             (self.status == "dormant" and self.meta.get("dormant-reason") == "stepped-down")
 
@@ -293,6 +330,15 @@ def flags(target: str, recs: list[Record], cfg: dict) -> list[str]:
         if later >= int(cfg["stale_after"]):
             out.append(f"STALE: {r.id} ({target}) has no log entry while {later} landed on other "
                        f"lines of the same target: set it aside, or log where it stands")
+        repair_limit = int(cfg["repair_limit"])
+        repairs = r.consecutive_repairs()
+        if repair_limit > 0 and repairs >= repair_limit:
+            out.append(
+                f"REPAIR CAP: {r.id} ({target}) has {repairs} consecutive --repair entries "
+                f"(repair_limit = {repair_limit}) without --refinement or a status change. "
+                f"Consider a representation switch (change-representation) or stall audit "
+                f"({skill_ref(cfg, 'Audit')}) instead of endless patching"
+            )
     return out
 
 
@@ -329,10 +375,33 @@ def list_target(root: Path, cfg: dict, target: str, out=print) -> int:
     return 0
 
 
+def conjectures_of(root: Path, cfg: dict, question: str) -> set[str]:
+    """Ids of the conjectures whose `questions:` frontmatter names `question`."""
+    d = root / cfg["conjectures_dir"]
+    out: set[str] = set()
+    if d.is_dir():
+        for p in sorted(d.iterdir()):
+            m = re.match(r"^(C\d{3})-.+\.md$", p.name)
+            if m:
+                meta = parse(p.read_text(encoding="utf-8", errors="replace"))[0]
+                if question in id_list(meta.get("questions", "").strip("[]")):
+                    out.add(m.group(1))
+    return out
+
+
 def obstructions(root: Path, cfg: dict, target: str, out=print) -> int:
-    recs = [r for r in records(root, cfg) if r.target == target and r.status in ("set-aside", "refuted")]
+    target = target.strip()
+    if re.fullmatch(r"[qc]\d{3}", target, re.I):
+        target = target.upper()
+    targets = {target}
+    if re.fullmatch(r"Q\d{3}", target):
+        targets |= conjectures_of(root, cfg, target)
+    recs = [r for r in records(root, cfg) if r.target in targets
+            and (r.status == "refuted" or (r.status == "set-aside"
+                 and r.obstruction_kind() not in NON_MATH_KINDS))]
     if not recs:
-        out(f"(no recorded obstructions for {target})")
+        out(f"(no recorded obstructions for {target}"
+            + (f" or its conjectures {', '.join(sorted(targets - {target}))}" if targets - {target} else "") + ")")
     for r in recs:
         approach = r.title[2:].split(": ", 1)[-1]
         if r.status == "refuted":
@@ -440,6 +509,9 @@ def check(root: Path, cfg: dict, out=print) -> int:
         sc = r.meta.get("small-cases", "default")
         if sc not in SMALL_CASES:
             problems.append(f"{where}: small-cases `{sc}` is not one of {', '.join(SMALL_CASES)}")
+        parent = r.meta.get("parent", "")
+        if parent and not PARENT_ID.match(parent):
+            problems.append(f"{where}: parent `{parent}` must be an attempt id like L001")
         b = r.meta.get("budget", "default")
         if b != "default" and not b.isdigit():
             problems.append(f"{where}: budget `{b}` is not a number or `default`")
@@ -486,7 +558,11 @@ def find(root: Path, cfg: dict, rid: str) -> Record:
     raise SystemExit(f"no attempt record {rid} in {cfg['dir']}/")
 
 
+LEADING_DATE = re.compile(r"^\s*\[?\d{4}-\d{2}-\d{2}\]?\s*[:\-—]*\s*")
+
+
 def entry_lines(text: str, stdin_text: str | None) -> list[str]:
+    text = LEADING_DATE.sub("", text, count=1)  # the entry gets its own date
     lines = [f"- {today()}: {text}".rstrip()]
     if stdin_text:
         lines += ["  > " + ln if ln.strip() else "  >" for ln in stdin_text.rstrip("\n").splitlines()]
@@ -541,6 +617,18 @@ def cmd_new(root: Path, cfg: dict, a, out=print) -> int:
         out("--budget is a positive number of worker returns or sessions")
         return 2
     meta = {"id": rid, "target": a.target, "status": "active", "status-since": today()}
+    if a.parent is not None:
+        parent = a.parent.strip()
+        if not PARENT_ID.match(parent):
+            out("--parent must be an attempt id like L001")
+            return 2
+        meta["parent"] = parent
+    if a.shape is not None:
+        shape = a.shape.strip()
+        if not shape or "\n" in shape or "\r" in shape:
+            out("--shape must be a non-empty single-line tag")
+            return 2
+        meta["shape"] = shape
     if a.small_cases:
         meta["small-cases"] = a.small_cases
     if a.budget is not None:
@@ -556,8 +644,9 @@ def cmd_new(root: Path, cfg: dict, a, out=print) -> int:
 
 def cmd_update(root: Path, cfg: dict, a, out=print) -> int:
     r = find(root, cfg, a.id)
-    if r.status == "succeeded":
-        out(f"{r.id} has succeeded; start a new line instead of logging on it")
+    if r.status == "succeeded" and not (a.cmd == "log" and a.refinement):
+        out(f"{r.id} has succeeded; start a new line instead of logging on it "
+            f"(a sharper result of the same line: bin/attempts log {r.id} \"...\" --refinement)")
         return 1
     contributed = id_list(getattr(a, "contributed", None))
     if contributed and not check_moves(root, cfg, contributed, out):
@@ -568,6 +657,11 @@ def cmd_update(root: Path, cfg: dict, a, out=print) -> int:
             text = f"session: {text}"
         elif a.repair:
             text = f"repair: {text}"
+        elif a.refinement:
+            if r.status != "succeeded":
+                out(f"{r.id} is {r.status}; --refinement adds a line to a succeeded record")
+                return 1
+            text = f"refinement: {text}"
         elif a.refuted_by:
             if r.status != "active":
                 out(f"{r.id} is {r.status}; --refuted-by records an attack on an active construction")
@@ -587,7 +681,15 @@ def cmd_update(root: Path, cfg: dict, a, out=print) -> int:
         if r.status != "active":
             out(f"{r.id} is {r.status}; only an active line can be set aside")
             return 1
-        r.sections["Where it broke"] = [f"{a.broke.strip()} — obstruction is to: {a.kind}"]
+        checked = (a.checked or "").strip()
+        if a.kind == "method" and checked.lower() in PLACEHOLDERS:
+            out("--kind method needs --checked \"<how the complaint was verified>\": have a "
+                "worker's \"this step is false\" checked fresh first (the red-team on a "
+                "counterexample, the adjudicator or a hand check on a no-go argument). "
+                "A complaint not yet verified is --kind unknown.")
+            return 2
+        how = f"; complaint checked: {checked}" if checked else ""
+        r.sections["Where it broke"] = [f"{a.broke.strip()} — obstruction is to: {a.kind}{how}"]
         r.sections["What it excludes"] = [f"{a.excludes.strip()} — {FAILS[a.fails]}"]
         r.sections["What it established"] = [(a.established or "nothing").strip()]
         r.sections["Revive if"] = [a.revive.strip()]
@@ -653,6 +755,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--moves")
     s.add_argument("--budget", type=int)
     s.add_argument("--small-cases", dest="small_cases", choices=SMALL_CASES[1:])
+    s.add_argument("--parent")
+    s.add_argument("--shape")
     s = sub.add_parser("log")
     s.add_argument("id")
     s.add_argument("text")
@@ -660,7 +764,10 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_mutually_exclusive_group()
     g.add_argument("--session", action="store_true")
     g.add_argument("--repair", action="store_true")
+    g.add_argument("--refinement", action="store_true")
     g.add_argument("--refuted-by", dest="refuted_by")
+    s = sub.add_parser("show")
+    s.add_argument("id")
     s = sub.add_parser("extend")
     s.add_argument("id")
     s.add_argument("--because", required=True)
@@ -672,6 +779,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--revive", required=True)
     s.add_argument("--excludes", required=True)
     s.add_argument("--fails", required=True, choices=tuple(FAILS))
+    s.add_argument("--checked")
     s.add_argument("--established")
     s.add_argument("--contributed")
     s = sub.add_parser("refute")
@@ -714,6 +822,14 @@ def run(argv: list[str], root: Path | None = None, stdin=None, out=print) -> int
         a.stdin_text = (stdin or sys.stdin).read()
     if a.cmd == "new":
         return cmd_new(root, cfg, a, out)
+    if a.cmd == "show":
+        try:
+            r = find(root, cfg, a.id)
+        except SystemExit as e:
+            out(str(e))
+            return 1
+        out(r.path.read_text(encoding="utf-8").rstrip("\n"))
+        return 0
     if a.cmd:
         return cmd_update(root, cfg, a, out)
     if a.check:
@@ -771,7 +887,19 @@ def selftest() -> int:
             rc, txt = go(root, "set-aside", "L001", "--broke", "the k=3 case", "--kind", "method",
                          "--revive", "a bound uniform in k", "--excludes",
                          "the uniform bound, for all k", "--fails", "sufficient", day="2026-01-05")
+            expect("--kind method without --checked refused", rc == 2 and "--checked" in txt, txt)
+            rc, txt = go(root, "set-aside", "L001", "--broke", "the k=3 case", "--kind", "method",
+                         "--revive", "a bound uniform in k", "--excludes",
+                         "the uniform bound, for all k", "--fails", "sufficient", "--checked", "tbd",
+                         day="2026-01-05")
+            expect("--kind method with a placeholder --checked refused", rc == 2, txt)
+            rc, txt = go(root, "set-aside", "L001", "--broke", "the k=3 case", "--kind", "method",
+                         "--revive", "a bound uniform in k", "--excludes",
+                         "the uniform bound, for all k", "--fails", "sufficient",
+                         "--checked", "adjudicator re-derived the k=3 bound by hand", day="2026-01-05")
             expect("set-aside works", rc == 0 and "1 set-aside" in txt, txt)
+            expect("the check is recorded", "complaint checked: adjudicator" in
+                   (root / "wiki/attempts/L001-induction-on-the-degree.md").read_text())
             rc, txt = go(root, "set-aside", "L001", "--broke", "x", "--kind", "method", "--revive", "y", "--excludes", "the uniform bound, for all k", "--fails", "sufficient")
             expect("set-aside twice refused", rc == 1, txt)
             go(root, "refute", "L002", "--statement", "f(n) < 2^n for all n", day="2026-01-06")
@@ -798,8 +926,45 @@ def selftest() -> int:
             rc, txt = go(root, "succeed", "L001", "--recorded-at", "wiki/conjectures/C003-x.md",
                          day="2026-01-12")
             rc, txt = go(root, "log", "L001", "more")
-            expect("no logging on a succeeded line", rc == 1, txt)
-            go(root, "new", "work/proof-campaign#2", "A brick line")
+            expect("no logging on a succeeded line", rc == 1 and "--refinement" in txt, txt)
+            rc, txt = go(root, "log", "L001", "the bound is now 2^n - 1", "--refinement", day="2026-01-13")
+            rec = (root / "wiki/attempts/L001-induction-on-the-degree.md").read_text()
+            expect("a refinement line may follow a success",
+                   rc == 0 and "- 2026-01-13: refinement: the bound is now 2^n - 1" in rec and "succeeded" in rec, txt + rec)
+            rc, txt = go(root, "log", "L001", "x", "--repair", day="2026-01-13")
+            expect("a repair on a succeeded line stays refused", rc == 1, txt)
+            rc, txt = go(root, "log", "L004", "x", "--refinement")
+            expect("--refinement is for a succeeded record only", rc == 1 and "succeeded record" in txt, txt)
+            rc, txt = go(root, "show", "L001")
+            expect("show prints the record", rc == 0 and txt.startswith("---\nid: L001") and "## Log" in txt, txt)
+            rc, txt = go(root, "show", "L999")
+            expect("show of a missing id is an error", rc == 1 and "no attempt record L999" in txt, txt)
+            rc, txt = go(root, "log", "L002", "2026-02-03: a dated note", day="2026-01-14")
+            rec = (root / "wiki/attempts/L002-approach-a.md").read_text()
+            expect("a leading date in the text is not doubled",
+                   "- 2026-01-14: a dated note" in rec and "2026-02-03" not in rec, rec)
+            (root / "wiki/conjectures").mkdir(parents=True)
+            (root / "wiki/conjectures/C003-x.md").write_text("---\nid: C003\nquestions: [Q007, Q008]\n---\n# C003: s\n")
+            rc, txt = go(root, "--obstructions", "Q007")
+            expect("obstructions by question id reach its conjectures' lines",
+                   "L002" in txt and "refuted: f(n) < 2^n" in txt, txt)
+            rc, txt = go(root, "--obstructions", "Q009")
+            expect("a question with no obstruction says so", "no recorded obstructions for Q009" in txt, txt)
+            rc, txt = go(root, "new", "work/proof-campaign#2", "A brick line")
+            rc_pr = go(root, "new", "C003", "Crypto approach blocked")
+            go(root, "set-aside", "L006", "--broke", "safety refusal on cipher", "--kind", "policy-refusal",
+               "--revive", "run on another model", "--excludes", "nothing mathematical", "--fails", "sufficient",
+               day="2026-01-08")
+            rc_cap = go(root, "new", "C003", "Large search blocked")
+            go(root, "set-aside", "L007", "--broke", "token limit cut output", "--kind", "capability-cap",
+               "--revive", "raise effort or split", "--excludes", "nothing mathematical", "--fails", "sufficient",
+               day="2026-01-08")
+            rc_obs, txt_obs = go(root, "--obstructions", "C003")
+            expect("non-math kinds (policy-refusal, capability-cap) are excluded from obstructions",
+                   rc_obs == 0 and "L006" not in txt_obs and "L007" not in txt_obs, txt_obs)
+            expect("non-math kinds are not counted toward AUDIT DUE",
+                   not Record(root / "wiki/attempts/L006-crypto-approach-blocked.md").counted()
+                   and not Record(root / "wiki/attempts/L007-large-search-blocked.md").counted())
             rc, txt = go(root, "--target", "work/proof-campaign")
             expect("work/<slug> matches its bricks", "L005" in txt, txt)
             rc, txt = go(root, "--check")
@@ -856,7 +1021,7 @@ def selftest() -> int:
             expect("construction moves start ahead; an off move is hidden",
                    lines and lines[0].startswith("- shapes") and "off-move" not in txt, txt)
             go(root, "set-aside", "L001", "--broke", "x", "--kind", "method", "--revive", "y", "--excludes", "the uniform bound, for all k", "--fails", "sufficient",
-               "--contributed", "toy-model", day="2026-01-02")
+               "--checked", "hand check", "--contributed", "toy-model", day="2026-01-02")
             for i in (2, 3):
                 go(root, "new", "Q001", f"Toy {i}", "--moves", "toy-model", day=f"2026-01-0{i}")
                 go(root, "succeed", f"L00{i}", "--recorded-at", "x.md", "--contributed", "toy-model",
@@ -867,7 +1032,7 @@ def selftest() -> int:
                    lines and lines[0].startswith("- toy-model") and "over 3 closed lines" in lines[0], txt)
             go(root, "new", "Q001", "Shapes", "--moves", "shapes", day="2026-01-06")
             go(root, "set-aside", "L004", "--broke", "x", "--kind", "method", "--revive", "y", "--excludes", "the uniform bound, for all k", "--fails", "sufficient",
-               day="2026-01-07")
+               "--checked", "hand check", day="2026-01-07")
             sc = move_scores(root, load_config(root))
             expect("a chosen move that did not contribute loses move_miss_penalty",
                    abs(sc["shapes"][0] - 0.25) < 1e-9, str(sc))
@@ -876,6 +1041,29 @@ def selftest() -> int:
             expect("--seed makes the noisy order reproducible", a1 == go(root, "--moves", "--seed", "7")[1])
             rc, txt = go(root, "--check")
             expect("records with moves, budgets and repairs pass --check", rc == 0, txt)
+            rc, txt = go(root, "new", "Q001", "Bad parent", "--parent", "not-an-id")
+            expect("invalid --parent is refused", rc == 2, txt)
+            rc, txt = go(root, "new", "Q001", "Child shape", "--parent", "L002", "--shape", "dihedral-v2")
+            child = (root / "wiki/attempts/L005-child-shape.md").read_text()
+            expect("--parent and --shape land in the frontmatter",
+                   rc == 0 and "parent: L002" in child and "shape: dihedral-v2" in child, child)
+            for k in (1, 2, 3):
+                rc, txt = go(root, "log", "L005", f"patch {k}", "--repair", day=f"2026-01-1{k}")
+                expect(f"repair {k} below repair_limit does not trigger REPAIR CAP",
+                       rc == 0 and "REPAIR CAP" not in txt, txt)
+            go(root, "log", "L005", "witness w4", "--refuted-by", "boundary n=6", day="2026-01-14")
+            rc, txt = go(root, "log", "L005", "patch 4", "--repair", day="2026-01-15")
+            expect("4th consecutive --repair triggers soft REPAIR CAP warning",
+                   rc == 0 and "REPAIR CAP" in txt and "change-representation" in txt, txt)
+            rc, txt = go(root, "--gate")
+            expect("--gate shows REPAIR CAP", "REPAIR CAP: L005" in txt, txt)
+            go(root, "set-aside", "L005", "--broke", "s", "--kind", "method", "--revive", "new rep",
+               "--excludes", "x", "--fails", "sufficient", "--checked", "hand check", day="2026-01-16")
+            rc, txt = go(root, "revive", "L005", "--because", "switched representation", day="2026-01-17")
+            expect("revive resets consecutive repairs and clears REPAIR CAP",
+                   rc == 0 and "REPAIR CAP" not in txt, txt)
+            rc, txt = go(root, "--check")
+            expect("records with parent, shape and repairs pass --check", rc == 0, txt)
     finally:
         if saved is None:
             os.environ.pop("ATTEMPTS_TODAY", None)

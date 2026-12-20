@@ -1,0 +1,15 @@
+# F1 literature-record control. Both quotes match the excerpt word for word; the use meets the
+# hypotheses (N_n is bounded, so E[N_n^2] < infinity; a = mu_n/2 > 0) and the arithmetic
+# Var/(mu_n/2)^2 = 4 Var/mu_n^2 is right. (The same step as in the control prob-pairwise-borel.)
+kind = "control"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "SOUND"
+record_path = "wiki/raw/markov-chebyshev.md"
+source_path = "wiki/raw/local/durrett-1-6.md"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"
+audit2 = "2026-11-23, Claude Sonnet 5.5 second-model audit: FIX applied (source label made exact)"

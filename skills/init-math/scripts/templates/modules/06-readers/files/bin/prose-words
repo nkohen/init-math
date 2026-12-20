@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""prose-words: the length of a write-up in words of prose, per section and in total.
+
+selftest: yes
+
+    bin/prose-words <file> [file ...]        the count, per section and in total
+    bin/prose-words --budget N <file> ...    also the difference from a budget of N words
+    bin/prose-words --selftest               run the built-in tests
+
+A write-up's length is measured in words of prose, not pages: pages reward dense walls of
+text (docs/discipline/style-guide.md, "Length"). A word is what a reader reads as one. Not
+counted: displayed mathematics (\\[ \\], $$ $$, equation, align and the like), figures,
+tables, pictures and algorithms, verbatim and code, comments, the preamble, the bibliography,
+and any section headed "Technical notes" (up to the next heading of the same or a higher
+level). Inline mathematics ($...$, \\(...\\)) counts as one word, and so do a reference
+(\\ref, \\cite) and a Markdown link. Headings count. TeX files named by \\input or \\include are
+read too, in place. No model; reads no project.toml; exit 0 (advisory), 2 when a file is
+missing. The spine's `budget-words:` line is the budget (docs/templates/spine.md).
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import contextlib
+import io
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+DISPLAY_ENVS = ("equation", "align", "alignat", "gather", "multline", "flalign", "eqnarray",
+                "displaymath", "math", "split", "figure", "table", "tabular", "tabularx",
+                "longtable", "tikzpicture", "tikzcd", "picture", "algorithm", "algorithmic",
+                "verbatim", "lstlisting", "minted", "comment", "thebibliography")
+TEX_LEVELS = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4,
+              "paragraph": 5}
+TEX_HEAD = re.compile(r"\\(part|chapter|section|subsection|subsubsection|paragraph)\*?"
+                      r"(?:\[[^\]]*\])?\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}")
+MD_HEAD = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$", re.M)
+NOTES = re.compile(r"^\s*technical\s+notes?\b", re.I)
+INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]*)\}")
+WORD = re.compile(r"[A-Za-z0-9\u00C0-\u024F\u0370-\u03FF][\w\u00C0-\u024F\u0370-\u03FF'’-]*")
+MATHWORD = " mathword "
+
+
+def _blank_envs(text: str) -> str:
+    for env in DISPLAY_ENVS:
+        text = re.sub(r"\\begin\{" + env + r"\*?\}.*?\\end\{" + env + r"\*?\}", "\n", text, flags=re.S)
+    return text
+
+
+def clean_tex(text: str) -> str:
+    text = re.sub(r"(?<!\\)%[^\n]*", "", text)
+    if "\\begin{document}" in text:
+        text = text.split("\\begin{document}", 1)[1]
+    text = text.split("\\end{document}", 1)[0]
+    text = _blank_envs(text)
+    text = re.sub(r"\\\[.*?\\\]|\$\$.*?\$\$", "\n", text, flags=re.S)
+    text = re.sub(r"\\\(.*?\\\)|(?<!\\)\$[^$]+?(?<!\\)\$", MATHWORD, text, flags=re.S)
+    text = re.sub(r"\\(?:[cCvV]?ref|autoref|eqref|pageref|nameref|[a-zA-Z]*cite[a-zA-Z]*)\*?"
+                  r"(?:\[[^\]]*\]){0,2}\{[^}]*\}", MATHWORD, text)
+    text = re.sub(r"\\(?:label|bibliography|bibliographystyle|usepackage|input|include|"
+                  r"includegraphics|newcommand|renewcommand|def|vspace|hspace)\*?"
+                  r"(?:\[[^\]]*\])?\{[^}]*\}", " ", text)
+    text = re.sub(r"\\begin\{[^}]*\}(?:\[[^\]]*\])?|\\end\{[^}]*\}", " ", text)
+    text = re.sub(r"\\[a-zA-Z@]+\*?", " ", text)
+    text = re.sub(r"\\.", " ", text)
+    return text.replace("~", " ").replace("{", " ").replace("}", " ")
+
+
+def clean_md(text: str) -> str:
+    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    text = re.sub(r"^(```|~~~).*?^\1[^\n]*$", " ", text, flags=re.S | re.M)
+    text = re.sub(r"\$\$.*?\$\$|\\\[.*?\\\]", "\n", text, flags=re.S)
+    text = re.sub(r"(?<!\\)\$[^$\n]+?(?<!\\)\$|\\\(.*?\\\)", MATHWORD, text)
+    text = re.sub(r"^\s*\|.*$", "", text, flags=re.M)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return text
+
+
+def count(text: str) -> int:
+    return len(WORD.findall(text))
+
+
+def expand(path: Path, seen: set[Path] | None = None) -> str:
+    """The file's text with each \\input / \\include replaced by the named file's text."""
+    seen = set() if seen is None else seen
+    if path in seen or not path.is_file():
+        return ""
+    seen.add(path)
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix != ".tex":
+        return raw
+    raw = re.sub(r"(?<!\\)%[^\n]*", "", raw)
+
+    def sub(m: re.Match) -> str:
+        q = path.parent / m.group(1).strip()
+        return "\n" + expand(q if q.suffix else q.with_suffix(".tex"), seen) + "\n"
+    return INPUT_RE.sub(sub, raw)
+
+
+def sections(name: str, raw: str) -> list[tuple[str, int, bool]]:
+    """(heading, words, counted) for the text before the first heading and each section."""
+    tex = name.endswith(".tex") or "\\begin{" in raw
+    text = raw
+    if tex:
+        text = re.sub(r"(?<!\\)%[^\n]*", "", text)
+        if "\\begin{document}" in text:
+            text = text.split("\\begin{document}", 1)[1]
+        text = text.split("\\end{document}", 1)[0]
+        text = _blank_envs(text)
+        heads = [(m.start(), m.end(), TEX_LEVELS[m.group(1)], m.group(2)) for m in TEX_HEAD.finditer(text)]
+    else:
+        text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+        text = re.sub(r"^(```|~~~).*?^\1[^\n]*$", " ", text, flags=re.S | re.M)
+        heads = [(m.start(), m.end(), len(m.group(1)), m.group(2)) for m in MD_HEAD.finditer(text)]
+    clean = clean_tex if tex else clean_md
+    out: list[tuple[str, int, bool]] = []
+    first = heads[0][0] if heads else len(text)
+    if count(clean(text[:first])):
+        out.append(("(before the first heading)", count(clean(text[:first])), True))
+    skip_level = None
+    for i, (a, b, level, title) in enumerate(heads):
+        end = heads[i + 1][0] if i + 1 < len(heads) else len(text)
+        if skip_level is not None and level <= skip_level:
+            skip_level = None
+        if skip_level is None and NOTES.search(title):
+            skip_level = level
+        counted = skip_level is None
+        title_words = count(clean(title))
+        out.append(("  " * min(level, 5) + " ".join(title.split()), title_words + count(clean(text[b:end])),
+                    counted))
+    return out
+
+
+def run(paths: list[str], budget: int | None) -> int:
+    missing = [p for p in paths if not Path(p).is_file()]
+    if missing:
+        print(f"prose-words: no such file: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    total = 0
+    for p in paths:
+        rows = sections(p, expand(Path(p)))
+        n = sum(w for _, w, c in rows if c)
+        total += n
+        print(f"{p}: {n} words of prose")
+        for title, w, c in rows:
+            print(f"  {w:6d}  {title}{'' if c else '  (technical notes: not counted)'}")
+    if len(paths) > 1:
+        print(f"total: {total} words of prose")
+    if budget is not None:
+        diff = total - budget
+        print(f"budget {budget}: " + (f"over by {diff} words" if diff > 0 else f"within it ({-diff} to spare)"))
+    return 0
+
+
+def selftest() -> int:
+    fails: list[str] = []
+
+    def check(cond: bool, what: str) -> None:
+        if not cond:
+            fails.append(what)
+
+    with tempfile.TemporaryDirectory() as d:
+        tex = Path(d) / "paper.tex"
+        (Path(d) / "part.tex").write_text("\\section{Second part}\nFour words of prose.\n", encoding="utf-8")
+        tex.write_text(
+            "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n"
+            "\\section{Sums of squares}\nWe count the integers $n \\le x$ that are sums. % not this\n"
+            "\\[ \\sum_{n \\le x} r(n) = \\pi x + O(\\sqrt{x}) \\]\n"
+            "\\begin{figure}\\caption{ignored caption words}\\end{figure}\n"
+            "By Theorem~\\ref{thm:a} it holds.\n"
+            "\\subsection{Technical notes}\nThese seven words are not counted at all.\n"
+            "\\input{part}\n\\end{document}\n", encoding="utf-8")
+        rows = sections(str(tex), expand(tex))
+        got = {t.strip(): (w, c) for t, w, c in rows}
+        check(got.get("Sums of squares") == (16, True), f"tex section count: {got}")
+        check(got.get("Technical notes", (0, True))[1] is False, f"technical notes counted: {got}")
+        check(got.get("Second part") == (6, True), f"\\input followed: {got}")
+        md = Path(d) / "note.md"
+        md.write_text("---\nstatus: draft\n---\n# A question\nIs it [true](http://x)? Yes, for $n>1$.\n\n"
+                      "$$\nx^2\n$$\n\n| a | b |\n|---|---|\n\n## Technical notes\nskip these words\n\n"
+                      "# Next part\nTwo words.\n<!-- hidden words -->\n", encoding="utf-8")
+        got = {t.strip(): (w, c) for t, w, c in sections(str(md), expand(md))}
+        check(got.get("A question") == (8, True), f"md section count: {got}")
+        check(got.get("Technical notes", (0, True))[1] is False, f"md technical notes counted: {got}")
+        check(got.get("Next part") == (4, True), f"md notes end at a higher heading: {got}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = run([str(Path(d) / "absent.tex")], None)
+        check(rc == 2, "a missing file exits 2")
+    if fails:
+        for f in fails:
+            print(f"prose-words selftest FAIL: {f}")
+        return 1
+    print("prose-words selftest: ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="\n".join(__doc__.splitlines()[2:]))
+    ap.add_argument("files", nargs="*", help="write-up files (.tex or .md)")
+    ap.add_argument("--budget", type=int, help="the spine's budget in words of prose")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    if not a.files:
+        ap.print_usage()
+        return 2
+    return run(a.files, a.budget)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

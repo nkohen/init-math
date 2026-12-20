@@ -31,7 +31,8 @@ def main(ev):
     if atp:  # SubagentStop: the subagent's own transcript, with its type from the payload
         items.append((Path(str(atp)), ev.agent_type))
     if tp:
-        items.append((tp, ""))
+        hint = (ev.agent_type or "subagent") if (ev.harness == "antigravity" and (ev.agent_type or ev.raw.get("agent_id"))) else ""
+        items.append((tp, hint))
         if _usage.detect_format(tp) == "claude":  # Claude keeps subagents beside the session
             items += [(p, "") for p in _usage.claude_subagent_files(tp)]
     if not items:

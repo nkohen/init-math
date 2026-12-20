@@ -15,6 +15,35 @@ Once a source is in wiki/raw/, the "Problem names" table in SEARCH-ALIASES.md mu
 row (the first ingest fills it: every name the project's problem goes by, and near-names
 that are different problems).
 
+Each entry of wiki/known-results/ (`### R<n>.`, not SUPERSEDED or NARROWED) carries `version:`,
+`source-kind:` (published | preprint | notes | talk) and `polarity:` (stated | claimed | rejected);
+an entry whose polarity is claimed or rejected is not `read: firsthand` or `corroborated`, since
+no author's statement was read (docs/discipline/known-results.md).
+
+--fill (an entry written before these lines existed) adds what the entry itself settles, and
+lists the rest for the owner; it only inserts lines, before the entry's `read:` line:
+  * `version:` when the source line names exactly one version-bearing id: an arXiv id with its
+    version (`arXiv:2101.01234v2`), a DOI (`doi:10.xxxx/yyyy`), an IACR ePrint id with the
+    source line's access date (`ePrint YYYY/NNN, accessed <date>`: ePrint revises a paper in
+    place) or an edition (`2nd ed.`). Two of them (an arXiv id and a DOI), an arXiv id with no
+    version, or a DOI holding a parenthesis are left;
+  * `source-kind:` when the source line points one way only: an arXiv id, "ePrint" or "preprint"
+    (preprint); a DOI, a journal or proceedings name (published); lecture notes, a thesis or a
+    survey (notes); a talk, slides or a seminar (talk). A line with signs of two kinds (an arXiv
+    id and a journal) or of none is left, and so is one with a dotted abbreviation ("J.",
+    "Proc.") unless it is otherwise published: a journal's or an author's initial;
+  * `polarity: stated` when `read:` starts with firsthand or corroborated (a qualifier may
+    follow: "firsthand (page images)", "firsthand, in the extraction", "firsthand by the
+    coordinator"; not one that takes it back: "firsthand not possible") and the source line
+    names where the author states it (a theorem, lemma, section or page number). `read:
+    checked` is left: we verified it ourselves, so whether an author states it is the owner's
+    call.
+A source line that points back gives no version or kind, unless it names one entry of the same
+file ("same paper as R3", "as in R3"): then that entry's version and kind are copied, as it has
+them or as this fill gives them. "Same paper", "as above" and "ibid." without an R-number are
+left.
+--fill-dry prints the same without writing.
+
 A source deliberately left unsynthesized goes in .wikiignore at the project root, one file
 name per line ("#" starts a comment), with the reason in a comment.
 See docs/discipline/literature-wiki.md.
@@ -22,7 +51,7 @@ See docs/discipline/literature-wiki.md.
 Exit 1 if anything is found, else 0. No wiki/raw/ folder: nothing to check.
 
 selftest: yes
-usage: bin/wiki-check   |   --selftest
+usage: bin/wiki-check   |   --fill   |   --fill-dry   |   --selftest
 """
 from __future__ import annotations
 
@@ -32,6 +61,8 @@ try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py3
 except ImportError:
     pass
 
+import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -76,10 +107,309 @@ def problem_names_empty(root: Path) -> bool:
     return len(rows) <= 2  # the header and its |---| line only
 
 
+SOURCE_KINDS = ("published", "preprint", "notes", "talk")
+POLARITIES = ("stated", "claimed", "rejected")
+
+
+def known_result_entries(text: str) -> list[tuple[str, dict[str, str]]]:
+    """(id, fields) for each live `### R<n>.` entry: a SUPERSEDED or NARROWED one is history."""
+    out: list[tuple[str, dict[str, str]]] = []
+    live = False
+    for line in text.splitlines():
+        h = re.match(r"^#{2,4}\s+((?:SUPERSEDED|NARROWED)\b[^:]*:\s*)?(R\d+)[.:]", line)
+        if h:
+            live = not h.group(1)
+            if live:
+                out.append((h.group(2), {}))
+        elif re.match(r"^#{1,6}\s", line):
+            live = False
+        elif live:
+            f = re.match(r"^\s*[-*]\s*\*\*([A-Za-z-]+):\*\*\s*(.*)$", line)
+            if f:
+                out[-1][1].setdefault(f.group(1).lower(), f.group(2).strip())
+    return out
+
+
+def known_results_problems(root: Path) -> list[str]:
+    d = root / "wiki" / "known-results"
+    out: list[str] = []
+    if not d.is_dir():
+        return out
+    for p in sorted(d.glob("*.md")):
+        if p.name in ("_index.md", "TEMPLATE.md"):
+            continue
+        for rid, f in known_result_entries(p.read_text(encoding="utf-8", errors="replace")):
+            where = f"wiki/known-results/{p.name} {rid}"
+            lacks = [k for k in ("version", "source-kind", "polarity") if not f.get(k)]
+            if lacks:
+                out.append(f"{where}: no `{'`, `'.join(lacks)}` line (the template has them)")
+            kind = f.get("source-kind", "").split()[:1]
+            if kind and kind[0].lower() not in SOURCE_KINDS:
+                out.append(f"{where}: `source-kind:` is '{f['source-kind']}', not one of "
+                           f"{' | '.join(SOURCE_KINDS)}")
+            pol = f.get("polarity", "").split()[:1]
+            if pol and pol[0].lower() not in POLARITIES:
+                out.append(f"{where}: `polarity:` is '{f['polarity']}', not one of "
+                           f"{' | '.join(POLARITIES)}")
+            elif pol and pol[0].lower() != "stated" and read_kind(f.get("read", "")):
+                out.append(f"{where}: polarity {pol[0].lower()} with `read: {f['read']}`: nobody read an "
+                           "author's statement, so it is not firsthand or corroborated")
+    return out
+
+
+# --- --fill: the fields an entry's own lines settle ------------------------------------------
+
+FIELD = re.compile(r"^(\s*[-*]\s*)\*\*([A-Za-z-]+):\*\*\s*(.*?)\s*$")
+ENTRY_HEAD = re.compile(r"^#{2,4}\s+((?:SUPERSEDED|NARROWED)\b[^:]*:\s*)?(R\d+)[.:]")
+ARXIV_VERSIONED = re.compile(r"(?i)\barxiv(?:\.org/(?:abs|pdf)/|:\s*|\s+)"
+                             r"(\d{4}\.\d{4,5}v\d+|[a-z-]+(?:\.[a-z]{2})?/\d{7}v\d+)")
+KIND_SIGNS = {
+    "preprint": re.compile(r"(?i)\barxiv\b|\beprint\b|\bpreprint\b"),
+    "published": re.compile(r"(?i)\bdoi\b|doi\.org/|\bjournal\b|\bproceedings\b|\bannals\b|"
+                            r"\btransactions\b|\bbulletin\b|\bpublished\b|\bconference\b|"
+                            r"\bsymposium\b|\bedition\b|\b\d(?:st|nd|rd|th) ed\.|\bpress\b"),
+    "notes": re.compile(r"(?i)\bnotes\b|\bthesis\b|\bdissertation\b|\bsurvey\b"),
+    "talk": re.compile(r"(?i)\btalk\b|\bslides\b|\bseminar\b|\bvideo\b"),
+}
+# A journal's dotted abbreviation ("J. Algebra", "Proc. AMS") may also be an author's initial
+# ("J. Smith"), so it never sets a kind; it only stops one from being set.
+VENUE_ABBREV = re.compile(r"\b(?:J|Proc|Ann|Trans|Bull|Comm|Invent|Adv|Acta|Compos|Amer|Soc|Math|"
+                          r"Lect|Forum|Duke|Publ|Rev|Bol|Nagoya|Izv|Mat|Sb|Funct|Algebra)\.")
+POINTS_BACK = re.compile(r"(?i)\bsame (?:paper|source|article|book|preprint)\b|\bas above\b|"
+                         r"\bibid\b|\bop\. cit\b|\bas (?:in|for) R\d+\b")
+# An explicit pointer to one entry of the same file: "same paper as R3", "as in R3".
+BACK_TO = re.compile(r"(?i)(?:\bsame (?:paper|source|article|book|preprint) as|\bas (?:in|for))"
+                     r"\s+(?:entry\s+)?R(\d+)\b(?!\s*(?:in|of|from)\b)")
+ARXIV_ANY = re.compile(r"(?i)\barxiv(?:\.org/(?:abs|pdf)/|:\s*|\s+)"
+                       r"(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(v\d+)?|"
+                       r"\b10\.48550/arxiv\.(\d{4}\.\d{4,5})")
+DOI = re.compile(r"(?i)(?:\bdoi:?\s*|doi\.org/)(10\.\d{4,9}/[^\s,;>\]]+)")
+# An IACR ePrint id only after a cue, never a bare "2099/436".
+EPRINT = re.compile(r"(?i)(?:\beprint\b[^\d\n]{0,30}?|\bia\.cr/)(\d{4}/\d{3,5})\b")
+ACCESSED = re.compile(r"(?i)\baccessed:?\s+(\d{4}-\d{2}-\d{2})\b")
+_ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6,
+        "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10}
+EDITION = re.compile(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+(?:ed\.|edition\b)|"
+                     r"\b(" + "|".join(_ORD) + r")\s+edition\b")
+READ_FIRST = re.compile(r"(?i)^[\s*_`]*(firsthand|corroborated)\b(?![-\w])")
+TAKEN_BACK = re.compile(r"(?i)\b(?:not|no|never|without|partial|partly|partially|pending|"
+                        r"planned|todo|unread)\b")
+# Where in the source the author states it: "Thm 2", "Lemma 3.1", "Prop. IV", "§4", "p. 7". The
+# page abbreviation is lower case only and takes digits, so an initial ("P. Vojta") is not one.
+LOCATION = re.compile(r"(?i:\b(?:thm|theorem|lemma|lem|prop|proposition|cor|corollary|section|"
+                      r"sec|chapter|ch|remark|rem|definition|def|example|eq|equation|table|"
+                      r"fig|figure|page|pages)\b\.?\s*)(?:\d|[IVX]+\b|\()|§\s*\d|"
+                      r"\bpp?\.\s*\d")
+
+
+def read_kind(read: str) -> str | None:
+    """'firsthand' or 'corroborated' when a `read:` value starts with that word, with any
+    qualifier after it (in parentheses, after a comma, or "by ..."); None when the qualifier
+    outside parentheses takes it back ("firsthand not possible") or it starts otherwise."""
+    m = READ_FIRST.match(read)
+    if not m or TAKEN_BACK.search(read[m.end():].split("(")[0]):
+        return None
+    return m.group(1).lower()
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _version(src: str) -> tuple[str | None, str]:
+    """(the version a source line names, why none): a value only when the line names exactly
+    one version-bearing id (an arXiv id, a DOI, an ePrint id, an edition) and that id pins a
+    version."""
+    found: dict[str, str | None] = {}  # what the line names -> the version it pins, or None
+    for m in ARXIV_ANY.finditer(src):
+        if m.group(3):
+            found[f"arXiv:{m.group(3)}"] = None
+        else:
+            found[f"arXiv:{m.group(1)}{m.group(2) or ''}"] = (
+                f"arXiv:{m.group(1)}{m.group(2)}" if m.group(2) else None)
+    odd = ""
+    for m in DOI.finditer(src):
+        doi = m.group(1).rstrip(".")
+        while doi.endswith(")") and doi.count(")") > doi.count("("):  # "(doi:10.1000/abc)"
+            doi = doi[:-1].rstrip(".")
+        if "(" in doi or ")" in doi:  # "10.1016/0021-8693(91)90123-P": cut short when read back
+            odd = f"doi:{doi}"
+            found[odd] = None
+        elif not doi.lower().startswith("10.48550/arxiv."):
+            found[f"doi:{doi}"] = f"doi:{doi}"
+    acc = ACCESSED.search(src)
+    for m in EPRINT.finditer(src):
+        found[f"ePrint {m.group(1)}"] = f"ePrint {m.group(1)}, accessed {acc.group(1)}" if acc else None
+    for m in EDITION.finditer(src):
+        n = int(m.group(1)) if m.group(1) else _ORD[m.group(2).lower()]
+        found[f"{_ordinal(n)} ed."] = f"{_ordinal(n)} ed."
+    if not found:
+        return None, "no arXiv id with a version, DOI, ePrint id or edition on the source line"
+    if len(found) > 1:
+        return None, f"the source line names {', '.join(sorted(found))}: which was read is the owner's call"
+    (key, val), = found.items()
+    if val:
+        return val, ""
+    if key == odd:
+        return None, f"{key} holds a parenthesis, which a `version:` line cannot carry whole"
+    if key.startswith("ePrint"):
+        return None, f"{key} with no access date on the source line; ePrint revises a paper in place"
+    return None, f"{key} with no version"
+
+
+def _source_kind(src: str) -> str | None:
+    kinds = [k for k, rx in KIND_SIGNS.items() if rx.search(src)]
+    if VENUE_ABBREV.search(src) and kinds != ["published"]:
+        return None
+    return kinds[0] if len(kinds) == 1 else None
+
+
+def fill_text(text: str, name: str) -> tuple[str, list[str], list[str]]:
+    """(new text, filled, left for the owner) for one known-results file: each live entry
+    gains the missing `version:`, `source-kind:` and `polarity:` lines its own source and
+    read lines settle (see the module docstring). Only inserts lines."""
+    lines = text.splitlines(keepends=True)
+    spans: list[tuple[str, int, int]] = []
+    for i, line in enumerate(lines):
+        h = ENTRY_HEAD.match(line)
+        if h or re.match(r"^#{1,6}\s", line):
+            if spans and spans[-1][2] < 0:
+                spans[-1] = (spans[-1][0], spans[-1][1], i)
+            if h and not h.group(1):
+                spans.append((h.group(2), i, -1))
+    if spans and spans[-1][2] < 0:
+        spans[-1] = (spans[-1][0], spans[-1][1], len(lines))
+    entries = []  # (rid, fields, last_line, want, own values, why not, back-reference)
+    for rid, start, end in spans:
+        fields: dict[str, tuple[int, str, str]] = {}  # key -> (line index, bullet, value)
+        last_line: dict[str, int] = {}
+        cur = None
+        for i in range(start + 1, end):
+            m = FIELD.match(lines[i])
+            if m:
+                cur = m.group(2).lower()
+                fields.setdefault(cur, (i, m.group(1), m.group(3)))
+                last_line[cur] = i
+            elif cur and lines[i].strip() and lines[i][:1] in " \t":  # a wrapped field
+                k = fields[cur]
+                fields[cur] = (k[0], k[1], k[2] + " " + lines[i].strip())
+                last_line[cur] = i
+            else:
+                cur = None
+        want = [k for k in ("version", "source-kind", "polarity")
+                if not fields.get(k, (0, "", ""))[2]]
+        src = fields.get("source", (0, "", ""))[2]
+        read = fields.get("read", (0, "", ""))[2]
+        vals: dict[str, str | None] = {k: fields[k][2] for k in ("version", "source-kind")
+                                       if fields.get(k, (0, "", ""))[2]}
+        why: dict[str, str] = {}
+        back = None
+        for key in want:
+            val, reason = None, ""
+            if key in ("version", "source-kind") and not src:
+                reason = "no source line"
+            elif key in ("version", "source-kind") and POINTS_BACK.search(src):
+                to = {m.group(1) for m in BACK_TO.finditer(src)}
+                if len(to) == 1 and len(set(re.findall(r"\bR(\d+)\b", src))) == 1 \
+                        and ".md" not in src:
+                    back = f"R{to.pop()}"
+                    reason = f"the source line points back to {back}, which has no `{key}:` either"
+                else:
+                    reason = "the source line points back to another entry without naming one R-number"
+            elif key == "version":
+                val, reason = _version(src)
+            elif key == "source-kind":
+                val = _source_kind(src)
+                reason = "the source line shows signs of no kind, or of two"
+            elif read_kind(read) and src and LOCATION.search(src):
+                val = "stated"
+            else:
+                reason = (f"`read: {read.split('(')[0].strip()}`" if not read_kind(read)
+                          else "the source line names no theorem, section or page")
+            if val:
+                vals[key] = val
+            else:
+                why[key] = reason
+        entries.append((rid, fields, last_line, want, vals, why, back))
+    # A back-reference takes the version and kind its entry has or gets ("same paper as R3");
+    # repeated so a chain resolves, and a cycle stays unresolved.
+    known = {rid: vals for rid, _f, _l, _w, vals, _y, _b in entries}
+    for _ in range(len(entries)):
+        changed = False
+        for rid, _f, _l, want, vals, why, back in entries:
+            if not back or back not in known or back == rid:
+                continue
+            for key in ("version", "source-kind"):
+                if key in want and key not in vals and known[back].get(key):
+                    vals[key] = known[back][key]
+                    why.pop(key, None)
+                    changed = True
+        if not changed:
+            break
+    for rid, _f, _l, _w, _v, why, back in entries:
+        if back and back not in known:
+            for key in ("version", "source-kind"):
+                if key in why:
+                    why[key] = f"the source line points back to {back}, which is not a live entry of this file"
+    filled: list[str] = []
+    left: list[str] = []
+    inserts: list[tuple[int, list[str]]] = []
+    for rid, fields, last_line, want, vals, why, _back in entries:
+        if not want:
+            continue
+        where = f"{name} {rid}"
+        new = [(k, vals[k]) for k in want if vals.get(k)]
+        left += [f"{where}: `{k}:` left for the owner ({why[k]})" for k in want if not vals.get(k)]
+        if not new:
+            continue
+        if "read" in fields:
+            at, bullet = fields["read"][0], fields["read"][1]
+        elif "source" in fields:
+            at, bullet = last_line["source"] + 1, fields["source"][1]
+        else:
+            continue
+        eol = "\r\n" if lines[at - 1].endswith("\r\n") else "\n"
+        inserts.append((at, [f"{bullet}**{k}:** {v}{eol}" for k, v in new]))
+        filled.append(f"{where}: {', '.join(f'{k}: {v}' for k, v in new)}")
+    for at, block in sorted(inserts, reverse=True):
+        lines[at:at] = block
+    return "".join(lines), filled, left
+
+
+def fill(root: Path, write: bool) -> int:
+    d = root / "wiki" / "known-results"
+    n_filled = n_left = 0
+    for p in sorted(d.glob("*.md")) if d.is_dir() else []:
+        if p.name in ("_index.md", "TEMPLATE.md"):
+            continue
+        try:
+            text = p.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"wiki/known-results/{p.name}: skipped, not readable as UTF-8 ({e})")
+            continue
+        new, filled, left = fill_text(text, f"wiki/known-results/{p.name}")
+        for f in filled:
+            print(f"filled {f}")
+        for f in left:
+            print(f)
+        n_filled += len(filled)
+        n_left += len(left)
+        if write and new != text:
+            p.write_bytes(new.encode("utf-8"))
+    verb = "filled" if write else "would fill"
+    print(f"wiki-check --fill: {verb} {n_filled} entr{'y' if n_filled == 1 else 'ies'}; "
+          f"{n_left} field(s) left for the owner (listed above)."
+          + (" Read the diff (`git diff wiki/known-results`) before committing it."
+             if write and n_filled else ""))
+    return 0
+
+
 def check(root: Path) -> list[str]:
+    found = known_results_problems(root)
     raw = root / "wiki" / "raw"
     if not raw.is_dir():
-        return []
+        return found
     synth = ""
     for rel in SYNTH:
         d = root / rel
@@ -87,7 +417,7 @@ def check(root: Path) -> list[str]:
             synth += "\n".join(p.read_text(encoding="utf-8", errors="replace")
                                for p in sorted(d.rglob("*.md")) if p.name != "_index.md")
     skip = ignores(root)
-    out = []
+    out = found
     for p in sorted(raw.glob("*.md")):
         if p.name == "_index.md" or p.name in skip:
             continue
@@ -149,6 +479,108 @@ def selftest() -> int:
         expect("a source ingested, Problem names empty", root, ["Problem names\" table is empty"])
         (root / "SEARCH-ALIASES.md").write_text(aliases + "| strict partitions | same problem | distinct parts |\n")
         expect("Problem names filled", root, [])
+        kr = root / "wiki" / "known-results"
+        kr.mkdir()
+        (kr / "_index.md").write_text("# Known results\n")
+        (kr / "TEMPLATE.md").write_text("### R1. <the statement>\n- **kind:** proved\n")
+        entry = ("# Matchings\n\n## Results\n\n### R1. Every such graph has one\n- **kind:** proved\n"
+                 "- **source:** Hall 1935 . Thm 2 . accessed 2026-11-22\n- **read:** firsthand\n")
+        (kr / "matchings.md").write_text(entry)
+        expect("an entry with no version, source kind or polarity", root,
+               ["matchings.md R1: no `version`, `source-kind`, `polarity` line"])
+        full = entry + ("- **version:** doi:10.1000/x\n- **source-kind:** published\n"
+                        "- **polarity:** stated\n")
+        (kr / "matchings.md").write_text(full)
+        expect("a complete stated entry", root, [])
+        (kr / "matchings.md").write_text(full.replace("published", "journal").replace("stated", "likely"))
+        expect("bad source kind and polarity", root, ["`source-kind:` is 'journal'", "`polarity:` is 'likely'"])
+        (kr / "matchings.md").write_text(full.replace("stated", "claimed"))
+        expect("a claimed lemma read firsthand", root, ["polarity claimed with `read: firsthand`"])
+        (kr / "matchings.md").write_text(full.replace("stated", "claimed").replace("firsthand", "checked (by hand)"))
+        expect("a claimed lemma checked by ourselves", root, [])
+        (kr / "matchings.md").write_text("### NARROWED 2026-11-01: R1. Old\n- **kind:** proved\n")
+        expect("a retired entry is history", root, [])
+        # --fill: what each entry's own lines settle; the rest is left for the owner.
+        old = ("# Graphs\n\n## Results\n\n"
+               "### R1. A\n- **kind:** proved\n- **source:** Smith, Caps, arXiv:2101.01234v2 · Thm 2 · "
+               "accessed 2026-11-01\n- **read:** firsthand\n\n"
+               "### R2. B\n- **kind:** proved\n- **source:** Jones, arXiv:1504.07618v7; J. Algebra 4 "
+               "(2016), Lemma 3.1\n  accessed 2026-11-01\n- **read:** corroborated (A; B)\n\n"
+               "### R3. C\n- **kind:** proved\n- **source:** same paper, Prop. 4\n- **read:** checked (by hand)\n\n"
+               "### R4. D\n- **kind:** proved\n- **source:** Lee, lecture notes, p. 7\n"
+               "- **version:** 2nd ed.\n- **source-kind:** notes\n- **polarity:** stated\n- **read:** firsthand\n")
+        got, filled, left = fill_text(old, "g.md")
+        want = old.replace("- **read:** firsthand\n\n### R2", "- **version:** arXiv:2101.01234v2\n"
+                           "- **source-kind:** preprint\n- **polarity:** stated\n- **read:** firsthand\n\n### R2")
+        want = want.replace("- **read:** corroborated", "- **version:** arXiv:1504.07618v7\n"
+                            "- **polarity:** stated\n- **read:** corroborated")
+        checks = [
+            ("R1 filled in full, R2 version and polarity, R3 and R4 untouched", got == want),
+            ("R2's preprint id plus a journal is left", any("R2: `source-kind:`" in x for x in left)),
+            ("R3 points back and is checked by us", sum("g.md R3" in x for x in left) == 3),
+            ("a second fill changes nothing", fill_text(got, "g.md")[0] == got),
+            ("CRLF kept", "\r\n- **version:** arXiv:2101.01234v2\r\n" in
+             fill_text(old.replace("\n", "\r\n"), "g.md")[0]),
+            ("an initial is no venue", _source_kind("J. Doe, manuscript, p. 3") is None
+             and _source_kind("Doe, Ann. of Math. 12 (2001), doi:10.1/x") == "published"),
+            ("an initial is no page", not LOCATION.search("P. Vojta, Diophantine approximations")
+             and bool(LOCATION.search("Vojta, p. 7")) and bool(LOCATION.search("Prop. IV"))),
+        ]
+        # A qualified read line, an ePrint id, an edition, a DOI, and an explicit back-reference.
+        old2 = ("# Graphs II\n\n## Results\n\n"
+                "### R5. E\n- **kind:** proved\n- **source:** Kim, Cryptology ePrint Archive, Paper "
+                "2099/436 · Thm 3 · accessed 2026-11-01\n- **read:** firsthand, page images\n\n"
+                "### R6. F\n- **kind:** proved\n- **source:** same paper as R5, Lemma 2\n"
+                "- **read:** firsthand by the coordinator\n\n"
+                "### R7. G\n- **kind:** proved\n- **source:** Moe, A Course, 2nd edition, p. 40\n"
+                "- **read:** corroborated (A; B)\n\n"
+                "### R8. H\n- **kind:** proved\n- **source:** Doe, doi:10.1000/xyz.12. · Prop. 2\n"
+                "- **read:** firsthand not possible (abstract only)\n\n"
+                "### R9. I\n- **kind:** proved\n- **source:** Roe, arXiv:2101.00002v1, doi:10.1000/abc · §2\n"
+                "- **read:** firsthand\n\n"
+                "### R10. J\n- **kind:** proved\n- **source:** Roe, ePrint 2098/100, Thm 1\n- **read:** checked (by hand)\n\n"
+                "### R11. K\n- **kind:** proved\n- **source:** as above, Thm 2\n- **read:** firsthand\n\n"
+                "### R12. L\n- **kind:** proved\n- **source:** same paper as R13\n- **read:** checked (A)\n\n"
+                "### R13. M\n- **kind:** proved\n- **source:** same source as R12\n- **read:** checked (A)\n")
+        got2, _f2, left2 = fill_text(old2, "i.md")
+        eprint = "- **version:** ePrint 2099/436, accessed 2026-11-01\n- **source-kind:** preprint\n"
+        checks += [
+            ("an ePrint id with an access date, a qualified firsthand", eprint + "- **polarity:** stated\n"
+             "- **read:** firsthand, page images" in got2),
+            ("same paper as R5 copies its version and kind", eprint + "- **polarity:** stated\n"
+             "- **read:** firsthand by the coordinator" in got2),
+            ("an edition", "- **version:** 2nd ed.\n- **source-kind:** published\n- **polarity:** stated\n"
+             "- **read:** corroborated" in got2),
+            ("a DOI; a read taken back gives no polarity", "- **version:** doi:10.1000/xyz.12\n"
+             "- **source-kind:** published\n- **read:** firsthand not possible" in got2
+             and "i.md R8: `polarity:`" in "\n".join(left2)),
+            ("an arXiv id and a DOI: which was read is left", "i.md R9: `version:`" in "\n".join(left2)
+             and "- **polarity:** stated\n- **read:** firsthand\n\n### R10" in got2),
+            ("an ePrint id with no access date is left", "i.md R10: `version:` left for the owner "
+             "(ePrint 2098/100 with no access date" in "\n".join(left2)),
+            ("'as above' names no entry", sum("i.md R11: `" in x for x in left2) == 2),
+            ("a DOI with a parenthesis is left, one in parentheses is read",
+             _version("Doe, doi:10.1016/0021-8693(91)90123-P, Thm 2")[0] is None
+             and _version("Doe (doi:10.1000/abc).")[0] == "doi:10.1000/abc"),
+            ("a cycle of back-references is left", sum("i.md R1" in x and ("R12" in x or "R13" in x)
+                                                       for x in left2) == 6),
+            ("a second fill changes nothing (back-references)", fill_text(got2, "i.md")[0] == got2),
+            ("a qualified read line", [read_kind(x) for x in (
+                "firsthand (via a PDF read)", "firsthand, page images, 2026-11-11",
+                "corroborated (A; B)", "firsthand by the coordinator", "firsthand not possible",
+                "firsthand-ish", "checked (by hand)")] == ["firsthand", "firsthand", "corroborated",
+                                                         "firsthand", None, None, None]),
+        ]
+        for label, ok in checks:
+            if not ok:
+                bad += 1
+                print(f"SELFTEST FAIL --fill: {label}\n{got}\n{left}\n{got2}\n{left2}")
+        (kr / "matchings.md").write_text(entry.replace("Hall 1935", "Hall, arXiv:1101.00001v1"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = fill(root, write=True)
+        if rc != 0 or check(root):
+            bad += 1
+            print(f"SELFTEST FAIL --fill did not complete a fillable entry: {check(root)}")
     print(f"wiki-check selftest: {'ok' if not bad else f'{bad} failed'}")
     return 1 if bad else 0
 
@@ -159,6 +591,8 @@ def main(argv: list[str]) -> int:
         return 0
     if "--selftest" in argv:
         return selftest()
+    if "--fill" in argv or "--fill-dry" in argv:
+        return fill(ROOT, write="--fill" in argv)
     found = check(ROOT)
     for f in found:
         print(f)

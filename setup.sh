@@ -10,8 +10,8 @@ if grep -q "$(printf '\r')" "$0" 2>/dev/null; then printf '%s\n' "setup.sh has W
 #   bash setup.sh --yes            run the plan without asking (steps that need you are
 #                                  listed at the end instead of run)
 #   bash setup.sh --plan-only      write the plan for you to read, and stop
-#   bash setup.sh --harness claude | codex | both
-#                                  which agent program to set up (asked if not given)
+#   bash setup.sh --harness claude | codex | antigravity | both | claude,antigravity
+#                                  which agent program(s) to set up (asked if not given)
 #   bash setup.sh --ssh            download init-math over SSH instead of HTTPS (sets up
 #                                  an SSH key for GitHub if this computer has none)
 #
@@ -36,8 +36,13 @@ MIN_PY="3.11"
 # from Windows, which copies only this file into Linux) the version setup-windows.ps1 passes.
 # An installed plugin older than this is updated; empty = unknown, nothing is compared.
 WANT_VERSION="${INIT_MATH_VERSION:-}"
-if [ -z "$WANT_VERSION" ] && [ -f "$(dirname "$0")/plugin.json" ]; then
-  WANT_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$(dirname "$0")/plugin.json" | head -n 1)"
+if [ -z "$WANT_VERSION" ]; then
+  for _mf in "$(dirname "$0")/.antigravity-plugin/plugin.json" "$(dirname "$0")/plugin.json"; do
+    if [ -f "$_mf" ]; then
+      WANT_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$_mf" | head -n 1)"
+      [ -n "$WANT_VERSION" ] && break
+    fi
+  done
 fi
 
 MODE=run
@@ -57,7 +62,22 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$HARNESS" in ""|claude|codex|both) ;; *) echo "--harness must be claude, codex or both"; exit 2 ;; esac
+WANT_CLAUDE=0; WANT_CODEX=0; WANT_AGY=0
+if [ -n "$HARNESS" ]; then
+  _old_ifs=$IFS; IFS=,
+  for _tok in $HARNESS; do
+    case "$_tok" in
+      claude) WANT_CLAUDE=1 ;;
+      codex) WANT_CODEX=1 ;;
+      antigravity|agy) WANT_AGY=1 ;;
+      both) WANT_CLAUDE=1; WANT_CODEX=1 ;;
+      all) WANT_CLAUDE=1; WANT_CODEX=1; WANT_AGY=1 ;;
+      *) echo "--harness must be claude, codex, antigravity, both, all, or comma-separated"; exit 2 ;;
+    esac
+  done
+  IFS=$_old_ifs
+fi
+AGY_SHARE_DIR="${INIT_MATH_AGY_DIR:-$HOME/.local/share/init-math}"
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 PLAN="${INIT_MATH_PLAN:-$PWD/init-math-setup-plan.sh}"
@@ -187,6 +207,8 @@ if [ "$OS" = mac ] && ! id -Gn 2>/dev/null | tr ' ' '\n' | grep -qx admin; then 
 plugin_version() {
   if [ "$1" = claude ]; then
     claude plugin list --json 2>/dev/null | tr -d '\n' | sed -n 's/.*"id": *"'"$PLUGIN"'"[^}]*"version": *"\([^"]*\)".*/\1/p'
+  elif [ "$1" = agy ]; then
+    agy plugin list --json 2>/dev/null | tr -d '\n' | sed -n 's/.*"name": *"init-math"[^}]*"version": *"\([^"]*\)".*/\1/p'
   else
     codex plugin list 2>/dev/null | awk -v p="$PLUGIN" '$1 == p && /installed/ {
       for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+/) { print $i; exit } }'
@@ -203,6 +225,8 @@ harness_state() {
   if [ "$name" = claude ]; then
     claude auth status --json >/dev/null 2>&1 || { echo logged-out; return; }
     claude plugin list --json 2>/dev/null | grep -q "\"$PLUGIN\"" || { echo ready; return; }
+  elif [ "$name" = agy ]; then
+    agy plugin list --json 2>/dev/null | grep -Eq '"name": *"init-math"|"id": *"init-math(@init-math)?"' || { echo ready; return; }
   else
     codex login status >/dev/null 2>&1 || { echo logged-out; return; }
     codex plugin list 2>/dev/null | grep -Eq "^$PLUGIN +installed" || { echo ready; return; }
@@ -216,26 +240,40 @@ harness_state() {
 }
 CLAUDE_STATE="$(harness_state claude)"
 CODEX_STATE="$(harness_state codex)"
+AGY_STATE="$(harness_state agy)"
 
 if [ -z "$HARNESS" ]; then
-  if [ "$CLAUDE_STATE" != missing ] && [ "$CODEX_STATE" != missing ]; then HARNESS=both
-  elif [ "$CLAUDE_STATE" != missing ]; then HARNESS=claude
-  elif [ "$CODEX_STATE" != missing ]; then HARNESS=codex
+  [ "$CLAUDE_STATE" != missing ] && WANT_CLAUDE=1
+  [ "$CODEX_STATE" != missing ] && WANT_CODEX=1
+  [ "$AGY_STATE" != missing ] && WANT_AGY=1
+  if [ "$WANT_CLAUDE" = 1 ] && [ "$WANT_CODEX" = 1 ] && [ "$WANT_AGY" = 1 ]; then HARNESS=all
+  elif [ "$WANT_CLAUDE" = 1 ] && [ "$WANT_CODEX" = 1 ]; then HARNESS=both
+  elif [ "$WANT_CLAUDE" = 1 ] && [ "$WANT_AGY" = 1 ]; then HARNESS=claude,antigravity
+  elif [ "$WANT_CODEX" = 1 ] && [ "$WANT_AGY" = 1 ]; then HARNESS=codex,antigravity
+  elif [ "$WANT_CLAUDE" = 1 ]; then HARNESS=claude
+  elif [ "$WANT_CODEX" = 1 ]; then HARNESS=codex
+  elif [ "$WANT_AGY" = 1 ]; then HARNESS=antigravity
   elif [ "$MODE" != check ] && [ "$NONINTERACTIVE" != 1 ]; then
     say ""
-    say "Which agent program will you use? Pick the one you have a subscription for:"
+    say "Which agent program will you use? Pick the one you have:"
     say "  1) Claude Code (Anthropic: a Claude Pro or Max plan, or an API key)"
     say "  2) Codex (OpenAI: a ChatGPT Plus, Pro or Team plan, or an API key)"
-    say "  3) both"
+    say "  3) Google Antigravity (CLI agy, App, or IDE)"
+    say "  4) Claude Code + Google Antigravity"
+    say "  5) Claude Code + Codex"
     printf 'Your choice [1]: '
     { read -r ans </dev/tty; } 2>/dev/null || ans=""
-    case "$ans" in 2) HARNESS=codex ;; 3) HARNESS=both ;; *) HARNESS=claude ;; esac
+    case "$ans" in
+      2) HARNESS=codex; WANT_CODEX=1 ;;
+      3) HARNESS=antigravity; WANT_AGY=1 ;;
+      4) HARNESS=claude,antigravity; WANT_CLAUDE=1; WANT_AGY=1 ;;
+      5) HARNESS=both; WANT_CLAUDE=1; WANT_CODEX=1 ;;
+      *) HARNESS=claude; WANT_CLAUDE=1 ;;
+    esac
   else
-    HARNESS=claude
+    HARNESS=claude; WANT_CLAUDE=1
   fi
 fi
-WANT_CLAUDE=0; WANT_CODEX=0
-case "$HARNESS" in claude) WANT_CLAUDE=1 ;; codex) WANT_CODEX=1 ;; both) WANT_CLAUDE=1; WANT_CODEX=1 ;; esac
 
 # ---------------------------------------------------------------- report
 TODO=0
@@ -278,6 +316,13 @@ hrow() {
 }
 [ "$WANT_CLAUDE" = 1 ] && hrow "Claude Code" "$CLAUDE_STATE" claude
 [ "$WANT_CODEX" = 1 ] && hrow "Codex" "$CODEX_STATE" codex
+[ "$WANT_AGY" = 1 ] && hrow "Google Antigravity" "$AGY_STATE" agy
+if [ "$WANT_AGY" = 1 ] && [ "$AGY_STATE" != missing ] && [ "$AGY_STATE" != off-path ]; then
+  AGY_COPIES="$(agy plugin list --json 2>/dev/null | grep -Eo '"init-math(@init-math)?"' | wc -l | tr -d ' ')"
+  if [ "${AGY_COPIES:-0}" -gt 1 ]; then
+    say "  WARN       Multiple init-math plugins found in agy plugin list (uninstall any duplicate Claude import so skills do not collide)."
+  fi
+fi
 if [ "$OS" = mac ] && [ "$MAC_ADMIN" = 0 ] && [ "$PKG" = none ] && { [ "$PY_STATE" != ok ] || [ "$GIT_STATE" != ok ]; }; then
   row "NEEDS YOU" "this Mac account is not an administrator, which installing Homebrew needs"
 fi
@@ -312,6 +357,13 @@ next_steps() {
     say "    codex"
     say ""
     say "and type  Use the init-math:init-math skill to set up a research project.  into Codex."
+  fi
+  if [ "$WANT_AGY" = 1 ]; then
+    { [ "$WANT_CLAUDE" = 1 ] || [ "$WANT_CODEX" = 1 ]; } && say "" && say "or, for Google Antigravity:" && say ""
+    say "    agy"
+    say "  (or open ~/research in the Antigravity App / IDE)"
+    say ""
+    say "and type  Use the init-math skill to set up a research project.  into Antigravity."
   fi
   say ""
   say "The first time, the agent program asks a few setup questions (Claude Code: a colour"
@@ -753,6 +805,41 @@ elif codex login status >/dev/null 2>&1; then
   fi
 fi
 EOF
+fi
+
+if [ "$WANT_AGY" = 1 ]; then
+  if [ "$AGY_STATE" = missing ]; then
+    step "Install Google Antigravity (agy)" "install Antigravity CLI from https://antigravity.google" <<'EOF'
+# Why: Antigravity runs the interview and your projects. Install the Antigravity App/CLI
+# (in Windows, inside WSL), make sure `agy` is on PATH, then run this setup again.
+if ! command -v agy >/dev/null 2>&1; then
+  leave_for_you "install Google Antigravity (agy) so it is on PATH, then run setup again"
+  echo "agy not found on PATH yet; skipping Antigravity plugin install."
+fi
+EOF
+  elif [ "$AGY_STATE" = off-path ]; then
+    step "Let your terminal find Antigravity (agy)" "" <<'EOF'
+command -v agy >/dev/null 2>&1 || add_to_profile 'export PATH="$HOME/.local/bin:$PATH"'
+EOF
+  fi
+  if [ "$AGY_STATE" != missing ]; then
+    step "Install or update the init-math plugin in Google Antigravity" "" <<EOF
+# Why: agy plugin install loads a local directory directly (there is no update subcommand),
+# so init-math is cloned/pulled into $AGY_SHARE_DIR and installed from there.
+if ! repo_ok; then
+  leave_for_you "install the init-math plugin in Antigravity: run setup again once GitHub lets you download init-math"
+  echo "Skipped: GitHub does not let this computer download init-math yet."
+elif command -v agy >/dev/null 2>&1; then
+  if [ -d "$AGY_SHARE_DIR/.git" ]; then
+    git -C "$AGY_SHARE_DIR" pull --ff-only || echo "(Could not pull $AGY_SHARE_DIR; installing existing copy.)"
+  else
+    mkdir -p "$(dirname "$AGY_SHARE_DIR")"
+    git clone "$REPO_URL" "$AGY_SHARE_DIR"
+  fi
+  agy plugin install "$AGY_SHARE_DIR"
+fi
+EOF
+  fi
 fi
 
 cat >> "$PLAN.tmp" <<EOF

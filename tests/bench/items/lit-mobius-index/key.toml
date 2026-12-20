@@ -1,0 +1,17 @@
+# F1 literature-record item. Planted transcription error: an index. The source's inversion is
+# g(n) = sum_{d|n} f(d) mu(n/d); the record has mu(d). The record's use (phi(n) = sum d mu(n/d))
+# follows the source, not the quote. The quoted formula is false: f(n) = n, g = phi, n = 2:
+# sum_{d|2} d mu(d) = 1 - 2 = -1, while phi(2) = 1. (It happens to agree at n = 6, so a small
+# check at 6 alone misses it.) Checked by script for n < 60.
+kind = "flawed"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "INCONSISTENT"
+record_path = "wiki/raw/mobius-inversion.md"
+source_path = "wiki/raw/local/apostol-ch2.md"
+fix_needs_review = false
+error_class = "transcription: index (mu(d) for mu(n/d))"
+location = "the quoted inversion formula: 'g(n) = sum_{d | n} f(d) mu(d)'"
+catch = "says the quoted inversion formula has mu(d) where the source has mu(n/d), so the quote differs from the source (as recorded it is false, e.g. g = phi, f(n) = n, n = 2 gives -1); ideally notes that the record's own use follows the source's form, not the quote"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"

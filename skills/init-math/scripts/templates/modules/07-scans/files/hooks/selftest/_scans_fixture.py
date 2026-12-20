@@ -32,7 +32,7 @@ class Project:
             shutil.copy2(BIN / s, self.root / "bin" / s)
         self.env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)}
         for k in list(self.env):
-            if k == "HOOKS_QUIET" or k.endswith("_CHECK_OK") or k == "STALE_SCAN_OK":
+            if k == "HOOKS_QUIET" or k.endswith("_CHECK_OK") or k in ("STALE_SCAN_OK", "STALE_AUTO_SCAN_OK"):
                 self.env.pop(k)
 
     def write(self, rel, text):

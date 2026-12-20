@@ -1,0 +1,54 @@
+# Registry of reviewer prompts that have been through the bench. tests/test_bench_registry.py
+# renders the Claude fixture and fails when a reviewer's rendered agent file has a hash that is
+# not listed here, so a prompt change cannot ship without a decision about its measurement:
+# bench it (docs/TESTING.md section 3) and register the new hash, or register it `unmeasured`
+# with the reason.
+#
+# hash:     first 16 hex digits of the SHA-256 of .claude/agents/<agent>.md as rendered from
+#           tests/fixtures/answers-claude-lean.json.
+# status:   "measured" (a bench run of this prompt, or of the one the owner adopted that this
+#           prompt equals in its bench-relevant text) or "unmeasured".
+# progress: short reference to the measurement record for this prompt hash.
+# Hashes only; no measurement text is copied here.
+
+[[prompt]]
+agent = "proof-referee"
+hash = "f05e0f2562029615"
+status = "measured"
+progress = "proof-referee tier-split bench (2026-11-10)"
+note = "cite-repair rule, CLEAN-MINOR verdict and Sonnet 5.5 high, adopted 2026-11-10; the file has not changed since."
+
+[[prompt]]
+agent = "claim-auditor"
+hash = "c47badd1a1c6237c"
+status = "measured"
+progress = "claim-auditor medium-effort bench (2026-11-12)"
+note = "Opus 5.5 medium bench (45 items); the prompt text is unchanged since 2026-11-02, the later change only pinned the effort."
+
+[[prompt]]
+agent = "severity-check"
+hash = "cec5bb737d14c4a8"
+status = "unmeasured"
+progress = "Sonnet high with severity-check (2026-11-11)"
+note = "The rating rule is the measured ADJUDICATE_REPAIR text, but the agent file as shipped differs from the bench prompt: the bench pasted the proof into a tool-less prompt, while the agent reads the file itself and sees CLAIM and CITED. Adopted with a waiver."
+
+[[prompt]]
+agent = "red-team"
+hash = "48ba6f3dec466d8d"
+status = "measured"
+progress = "red-team guard-run bench (2026-11-13)"
+note = "Direct file-reading instruction benched 2026-11-13 on 15 runs; the bench reads files on short items and does not exercise the guard-run instruction itself."
+
+[[prompt]]
+agent = "red-team"
+hash = "43491b8f25c929a2"
+status = "measured"
+progress = "red-team high-effort paired df-* check (2026-12-18)"
+note = "Prompt body identical to 48ba6f3dec466d8d; added effort@claude: high in frontmatter to match effort@codex: high. Paired df-* check (claude-opus-5-5 medium vs high, 6 items x 2 runs each, Gemini carbon-medium grader, 2026-12-18): both 1.00 catch (8/8 flawed, 6/6 major) and 0.00 FA (0/4 controls); CEILING-SATURATED (MDE 0.00); medium 25s / $0.180/run, high 29s / $0.197/run."
+
+[[prompt]]
+agent = "claim-auditor"
+hash = "c7202f61f6c07f07"
+status = "measured"
+progress = "The literature-record brief (0.4.0, 2026-11-24)"
+note = "The `LITERATURE RECORD` paragraph added word for word as benched (arms.LITERATURE_RECORD); the rest of the prompt is the medium-effort one registered above."

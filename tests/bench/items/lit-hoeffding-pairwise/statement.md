@@ -1,0 +1,1 @@
+The literature record wiki/raw/hoeffding-inequality.md quotes Theorem 2 of Hoeffding (1963) faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/hoeffding-1963.md) and applies each quoted statement only within the hypotheses the source gives it.

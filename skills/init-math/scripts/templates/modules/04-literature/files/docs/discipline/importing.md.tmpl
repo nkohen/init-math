@@ -1,0 +1,45 @@
+# Importing research from another project
+
+Open this when {{owner}} asks to bring research over from another project: an older copy of
+this project, a collaborator's project, a sibling built from the same harness. These are the
+defaults; {{owner}}'s brief for a particular import may change any of them, and where it is
+silent they hold. The steps are in the `import` skill.
+
+**The source is read-only.** Read it only through git at a fixed commit
+(`git -C <source> show <commit>:<path>`, `git -C <source> grep … <commit>`). Never write,
+commit, or run its hooks or scripts there.
+*Why:* the source is the evidence for every fate the import records; changing it, or running
+its process, changes what the import is checked against.
+
+**Its harness is never merged.** Skip its agent instructions (AGENTS.md, CLAUDE.md,
+COORDINATOR.md), hooks/, bin/, tools/, agent and skill folders, .gates/, .githooks/,
+project.toml, logs/, docs/ (discipline, templates) and its workflow notes. If one holds
+something this project seems to lack, write it down as a numbered proposal for {{owner}}; do
+not port it.
+*Why:* this project's process replaces the old one even where the old file looks more
+complete; a merged piece runs without anyone having decided it should.
+
+**Statuses do not carry over.** Question statuses, `@priority`, credence, pursuit and any
+conjecture status above `open` are {{owner}}'s. Re-file with the owner's levers unset; write
+credence and pursuit as agent proposals; list the old values as decisions waiting.
+
+**Every piece records where it came from**: `migrated-from: <source path> @ <commit>` on each
+file, entry, section or record brought over.
+
+**Nothing derived arrives established.** A derived claim of the source (its agents'
+inferences, its own results, its review verdicts) arrives as an unrefereed informal argument
+and is stated as established nowhere; an old reviewer's verdict is not cited as support. An
+experiment result enters the cache only if re-run here; otherwise it is recorded as "imported,
+unverified". An old known result enters a known-results file only with a `read:` value
+justifiable now (firsthand, corroborated or checked), polarity `stated`; anything else goes under "Seeds to
+verify" with where it was seen.
+*Why:* a result inherited without its evidence is a claim nobody here has seen.
+
+**Plan before writing.** First run `bin/doctor`, then write the import's work folder README:
+an inventory of every source file (or directory treated alike) with its planned fate and the
+order of work. Show it to {{owner}} and write nothing into the wiki or the ledgers before they
+say go.
+
+**Done** means every source file has a final fate, `bin/selftest` passes, and the report says
+what came over, what was demoted (to seeds or unrefereed arguments), what was skipped, and the
+decisions waiting.

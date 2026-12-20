@@ -1,0 +1,119 @@
+# Style guide for reader-facing writing
+
+The specific rules for prose that people outside the project will read. The `writer`,
+`structure-editor`, `simplifier` and `expositor` read it in full before they start. **Where this
+guide and the general rules in [exposition.md](exposition.md) conflict, this guide wins.**
+
+## A live guide
+
+This guide starts as a general seed. It is meant to become {{owner}}'s: a set of rules that
+produces, unprompted, text {{owner}} would not need to correct.
+
+- **Count {{owner}}'s notes** on each first reading of a draft, and classify each one: a rule
+  here not followed, a rule missing from this guide, or taste. A missing rule is added here,
+  in {{owner}}'s terms, with the date and, where a passage shows it, the text as it **was**
+  and as it **is** after the fix.
+- A rule {{owner}} contradicts is changed here, not argued with in the draft.
+- Field conventions (how proofs of a given kind are laid out, which figures the field
+  expects) go in section 7 as {{owner}} gives them.
+
+*Why:* general rules of exposition do not say how a particular author wants a particular
+field written; the notes on one draft, kept, stop the same correction recurring on the next.
+
+## 1. Structure
+
+1. **One goal at a time, shown by a question.** A section opens with the question it answers
+   or the problem it removes, not with a "Goal:" or "Where we stand:" label; those belong in
+   the spine.
+2. **Do the minimum to reach the current result.** Do not introduce anything now for use later;
+   something used only later is introduced later.
+3. **Headings describe content, not role.** Not "The theorem", "The setting", "The key
+   lemma", but what is specific to this section: "Sums of two squares in short intervals",
+   "Is the bound sharp?". A heading every section could carry says nothing.
+4. **No section for a bare theorem.** A theorem is introduced by one sentence of narration
+   saying what it shows, and sits in the section that defines its notions.
+5. **The proof overview is a minor heading** (an unnumbered subsection) under the section that
+   states the theorem.
+6. **An overview prepares; it does not convince.** It names the moves of the proof and why each
+   is needed, briefly, with no detail of later steps. It uses only terms already defined, or
+   defines them in the same sentence.
+7. **A hard boundary between overview and proof.** The proof sits under its own heading. It
+   consists of definitions, lemma statements and proofs; connecting text refers only to what
+   is already established, and the reason a step is needed is given where the step is used,
+   not ahead of it. A proof that assembles separately stated lemmas ends with a labelled
+   completion; a proof that is one argument does not.
+8. **No lemma that is the whole proof.** When a theorem's proof is one argument, the proof
+   makes it directly; a lemma that only restates "the argument works, with these constants" is
+   folded into the theorem's proof.
+9. **Asides go to fixed places** (the placement table in [exposition.md](exposition.md)):
+   hypotheses in the statement, scope limits in the caveat list, routine checks and
+   bookkeeping in the end-of-section technical notes, the audit record in the companion
+   reference.
+
+## 2. Statements and notation
+
+10. **A theorem is stated at the generality its proof achieves.** A special instance is a
+    remark or a technical note, never a corollary that only substitutes parameters.
+11. **A bound with many terms gets a simpler second line** that shows its shape; the
+    derivation of the simplification goes in a technical note.
+12. **A theorem does not repeat as a hypothesis what its setting already fixes.**
+13. **Nothing after a theorem restates what the statement already says.**
+14. **No sentence begins with notation.** Not "$f$ is continuous", but "The map $f$ is
+    continuous".
+15. **Terms used in lemma statements are defined in definition environments.**
+16. **Plain words.** No shorthand ("off E", "at one"); write "unless E occurs", "at one of
+    these points".
+
+## 3. Proofs
+
+17. **Insight first; easy reasoning is not written out.** For a routine step, write only enough
+    for an expert to reach the right conclusion unambiguously. The one or two non-routine steps
+    get a complete argument, said plainly.
+18. **Our decisions, then their consequences.** In a proof, say what we do and what follows
+    ("we replace the sum by its smooth version, which changes it by at most ..."), not a
+    passive catalogue of facts.
+19. **Choose the proof style for simplicity** (the proof map's recommendation): a direct
+    argument, a chain of lemmas, an induction, a sequence of reductions. Do not default to
+    one form.
+20. **Figures where the reader should see, not read.** Prose explains a figure; it never
+    repeats it.
+21. **A counterexample or an obstruction gets a worked example**, as a display.
+
+## 4. References and restatements
+
+22. **A pointer, if really needed, is a parenthetical ("see Theorem 6.2").** Prefer a short
+    restatement. No page references in running prose. A term met once in the chapter is not
+    glossed again.
+23. **A restated gated record keeps its qualifiers.** A ledger entry, a known result or an
+    argued claim quoted in the write-up carries its headline with its qualifiers as recorded,
+    or is a pointer to where it lives (the companion reference, a cited source); never a
+    shortened paraphrase that drops a case or a hypothesis.
+24. **No inline qualifications in the narrative.** They go in the statement or the caveat list.
+25. **A reason refers only to objects already introduced.**
+26. **A sentence a first reading does not get is cut or rewritten, not defended.** Before
+    keeping a sentence, ask what it is for and whether a first reading gets it.
+
+## 5. Length
+
+27. **Length is measured in words of prose, not pages** (`bin/prose-words`). Pages reward dense
+    walls of text. Displayed mathematics, figures and the technical notes are not counted
+    against the spine's budget. Cut a sentence that does not serve the current step.
+
+## 6. What the reader brings
+
+28. **Name the standard technique a proof uses**, in the overview or at the step, so the reader
+    sees the reusable method ("a dyadic decomposition", "the probabilistic method", "an
+    averaging argument"). One phrase; no explanation of a technique the reader knows.
+29. **The answer follows the question.** When a section asks a question, the result that
+    answers it, or an informal statement of the answer, comes within the next paragraph or two,
+    before the machinery.
+30. **State the background facts the reader lacks.** The spine's Reader section lists the facts
+    the named reader does not have and the chapter uses; the chapter states each one, in a
+    sentence, before the first step that rests on it.
+31. **Standard background is a review, not a tutorial.** For material the field already
+    explains, state only what the write-up uses and cite standard sources for the rest.
+
+## 7. {{owner}}'s rules and field conventions
+
+(Added as {{owner}} gives them: the rule in {{owner}}'s terms, the date, and a was / is example
+where one exists.)

@@ -38,8 +38,16 @@ would revive it. It also records what the failure excludes (`--excludes`, on whi
 whether the statement the proof needs failed or only a stronger sufficient condition did
 (`--fails needed|sufficient`): a cruder bound failing leaves the needed one open. A worker may
 propose the kind; the coordinator decides it.
+**Check a worker's "this step is false" before it closes a route.** When a return says a
+sub-step is false, circular, too weak or impossible by the suggested route, have that
+complaint checked fresh first: a counterexample goes to the {{#if modules.gates}}red-team{{else}}a fresh reader{{/if}} (does it meet the
+hypotheses and break the conclusion?); a no-go argument goes to {{#if modules.gates}}the adjudicator{{else}}a fresh reader{{/if}} or a hand check
+(does the route really deliver only the weaker bound?). Only a verified complaint is `--kind
+method`, and `set-aside` then needs `--checked "<how it was verified>"`; a complaint not yet
+verified, or found wrong, is `unknown` (or the line stays active).
 *Why:* "it failed" teaches nothing; "the bound loses a log factor at step 3, and a uniform
-bound would fix it" tells the next session what to try and what to avoid.
+bound would fix it" tells the next session what to try and what to avoid. A wrong "this route
+is dead" note keeps later work away from a route that was never closed.
 *Anti-scope:* if you do not know why it failed, say `unknown`; never guess a cause.
 
 **`refuted` only for a precise statement that was disproved.** `bin/attempts refute` needs

@@ -100,6 +100,19 @@ class ContinueNudge(unittest.TestCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("standing mandate", out["reason"])
 
+    def test_antigravity_user_input_and_prompt_fallback(self):
+        t = Path(self.root) / "ag-t.jsonl"
+        t.write_text(json.dumps({"type": "USER_INPUT", "created_at": "2026-12-09T09:00:00Z",
+                                 "content": "<USER_REQUEST>\nkeep going\n</USER_REQUEST>"}) + "\n")
+        r = run(self.root, {"hookEventName": "Stop", "conversationId": "ag1", "rootConversationId": "ag1",
+                            "transcriptPath": str(t), "cwd": self.root}, harness="antigravity")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(r.stdout)["decision"], "continue")
+        r2 = run(self.root, {"hookEventName": "Stop", "conversationId": "ag2", "rootConversationId": "ag2",
+                             "lastUserInput": "Finish the proof.", "cwd": self.root}, harness="antigravity")
+        self.assertEqual(r2.returncode, 0)
+        self.assertEqual(json.loads(r2.stdout)["decision"], "continue")
+
     def test_allow_non_mandates(self):
         for text in ["Is the proof complete?", "Did you finish the table?",
                      "I finished reading the paper; the bound in section 3 is weaker.",

@@ -15,12 +15,13 @@
 #   powershell -ExecutionPolicy Bypass -File setup-windows.ps1
 #
 # Options:  -Check  (only report)   -PlanOnly  (write setup.sh's plan and stop)
-#           -Harness claude|codex|both  (passed on to setup.sh)
+#           -Harness claude|codex|antigravity|both|claude,antigravity  (passed on to setup.sh;
+#           on Windows, agy runs inside WSL only)
 
 param(
     [switch]$Check,
     [switch]$PlanOnly,
-    [ValidateSet("", "claude", "codex", "both")][string]$Harness = ""
+    [ValidateSet("", "claude", "codex", "antigravity", "both", "all", "claude,antigravity", "codex,antigravity")][string]$Harness = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -225,7 +226,7 @@ if (-not $distro) {
     $label = "Linux: '$($distro.Name)'"
     if ($distro.Release) { $label += " ($($distro.Release))" }
     if ($distro.Version -eq "1") {
-        $rows += , @("TO DO", "$label runs on WSL version 1; setup converts it to version 2, which Claude Code and Codex need")
+        $rows += , @("TO DO", "$label runs on WSL version 1; setup converts it to version 2, which Claude Code, Codex and Antigravity need")
         $todo += "convert"
     } elseif ($distro.Probed -or $distro.Name -eq $Wanted) {
         $rows += , @("OK", "$label on WSL 2")

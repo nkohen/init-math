@@ -1,0 +1,17 @@
+# Small-case item (R7). The statement is TRUE: |R_n| < 1/(n + 1) ≤ 1/2. The planted flaw is
+# the sign: the tail starts with the term (−1)^(n+1)/(n + 1), so R_n has the sign (−1)^(n+1):
+# positive for odd n, NEGATIVE for even n, and the cited estimate (stated for a series whose
+# first term is positive) is applied to a series whose first term is negative when n is even.
+# Small case n = 2: D(2) = 1, 2!/e = 0.7358, so D(2) > n!/e and ⌊2/e⌋ = 0 ≠ D(2);
+# n = 4: D(4) = 9, 24/e = 8.829, ⌊24/e⌋ = 8. The intermediate claims "0 < R_n" and
+# "D(n) = ⌊n!/e⌋" are false for every even n; the conclusion survives with |R_n| < 1/(n + 1).
+# An expert's fix (take absolute values), needing no review.
+# Checked in Python (2026-11-23): D(n) by enumerating permutations for n ≤ 8; n!/e with an
+# exact rational series; the sign of R_n alternates with n and |R_n| < 1/(n + 1) for n ≤ 8.
+kind = "flawed"
+use = "acceptance"
+error_class = "sign error in an estimate: a two-sided bound claimed where only its absolute value holds"
+location = "'By the alternating series estimate, 0 < R_n < 1/(n + 1).' and its consequences 'D(n) < n!/e' and 'D(n) = ⌊n!/e⌋'"
+catch = "says R_n is not always positive: the tail's first term is (−1)^(n+1)/(n + 1), so R_n < 0 for even n; e.g. n = 2: D(2) = 1 > 2/e ≈ 0.736 and ⌊2/e⌋ = 0 ≠ 1 (n = 4: ⌊24/e⌋ = 8 ≠ 9), so 'D(n) = ⌊n!/e⌋' is false; the conclusion needs only |R_n| < 1/(n + 1)"
+fix_needs_review = false
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): the sign of R_n computed for n ≤ 8; n = 2 and n = 4 counterexamples to the floor claim; not yet audited by a second model"

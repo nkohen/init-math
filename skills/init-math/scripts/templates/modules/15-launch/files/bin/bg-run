@@ -3,6 +3,7 @@
 
     bin/bg-run [--runs DIR [--detach]] [--tick S] [--stall S] [--kill-on-stall] -- CMD [ARGS...]
     bin/bg-run --status RUN_DIR
+    bin/bg-run --running RUNS_DIR
 
 Prints a START line, runs CMD under bin/heartbeat (a progress line every TICK seconds,
 a STALL warning after STALL quiet seconds), then an END line with the exit code and the
@@ -13,6 +14,12 @@ With --runs DIR, the run is also recorded in a fresh directory DIR/<UTC timestam
 command.txt, pid, output.log, and exit_code (written when the command ends). A later
 session can then ask `bin/bg-run --status DIR/<ts>`: finished (exit 0 or 1), still
 running (exit 3), or died without an exit code (exit 4; killed, or the session ended).
+
+`bin/bg-run --running DIR` prints how many runs recorded under DIR are still going, one line per
+run (`running <run dir> pid=<pid>`), then the count. A detached run leads its own process group,
+so a run counts while any process of that group is alive, even when the bg-run process itself
+has gone; a hook or a coordinator counting tracked background jobs uses this, not a search of
+the process list for a command name.
 
 With --detach (needs --runs), the job runs in its own session, apart from the caller, so it
 survives the end of the agent's session. bg-run prints the run directory and returns at
@@ -49,6 +56,36 @@ def _alive(pid: int) -> bool:
     return True
 
 
+def _group_alive(pid: int) -> bool:
+    """Whether the process group led by `pid` still has a member (a detached run leads its group);
+    otherwise whether the process itself is alive."""
+    if os.name != "nt" and pid > 1:
+        try:
+            os.killpg(pid, 0)
+            return True
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return True
+    return _alive(pid)
+
+
+def running_runs(runs: Path) -> list[tuple[Path, int]]:
+    """(run dir, pid) for each run under `runs` that has no exit_code and a live process group."""
+    out = []
+    for d in sorted(runs.iterdir()) if runs.is_dir() else []:
+        pidf = d / "pid"
+        if not d.is_dir() or (d / "exit_code").exists() or not pidf.exists():
+            continue
+        try:
+            pid = int(pidf.read_text().strip())
+        except ValueError:
+            continue
+        if _group_alive(pid):
+            out.append((d, pid))
+    return out
+
+
 def new_run_dir(runs: Path) -> Path:
     runs.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -74,7 +111,8 @@ def status(run_dir: Path) -> int:
     ec = run_dir / "exit_code"
     if ec.exists():
         rc = int(ec.read_text().strip() or "1")
-        print(f"finished exit={rc}  last output: {last}")
+        how = " (killed by a signal)" if rc > 128 else ""
+        print(f"finished exit={rc}{how}  last output: {last}")
         return 0 if rc == 0 else 1
     pid = int((run_dir / "pid").read_text().strip()) if (run_dir / "pid").exists() else 0
     if pid and _alive(pid):
@@ -82,6 +120,14 @@ def status(run_dir: Path) -> int:
         return 3
     print(f"DIED without an exit code (killed, or the session ended)  last output: {last}")
     return 4
+
+
+def count_running(runs: Path) -> int:
+    live = running_runs(runs)
+    for d, pid in live:
+        print(f"running {d} pid={pid}")
+    print(f"{len(live)} running")
+    return 0
 
 
 def detach(cmd: list[str], runs: str, hb_args: list[str]) -> int:
@@ -144,11 +190,40 @@ def selftest() -> int:
         r = subprocess.run([py, me, "--runs", d, "--", py, "-c", "import sys; sys.exit(3)"],
                            capture_output=True, text=True, timeout=30)
         assert r.returncode == 3, ("exit code not propagated", r.returncode)
+        r = subprocess.run([py, me, "--runs", d, "--", py, "-c",
+                            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"],
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 137 and "END exit=137" in r.stdout, ("a killed run is not exit 0", r.returncode, r.stdout)
+        killed = sorted(Path(d).iterdir())[-1]
+        st = subprocess.run([py, me, "--status", str(killed)], capture_output=True, text=True)
+        assert st.returncode == 1 and "killed by a signal" in st.stdout, ("status of a killed run", st.stdout)
         dead = Path(d) / "dead"
         dead.mkdir()
         (dead / "pid").write_text("999999\n")
         if not _alive(999999):
             assert subprocess.run([py, me, "--status", str(dead)], capture_output=True).returncode == 4
+        rr = Path(d) / "rr"
+        r = subprocess.run([py, me, "--runs", str(rr), "--detach", "--tick", "5", "--",
+                            py, "-c", "import time; time.sleep(30)"], capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        try:
+            c = subprocess.run([py, me, "--running", str(rr)], capture_output=True, text=True, timeout=30)
+            assert c.stdout.rstrip().endswith("1 running"), ("a live detached run is counted", c.stdout)
+            pid = int(next(rr.iterdir()).joinpath("pid").read_text())
+            # the bg-run process goes, its job (same process group) stays: still counted
+            os.kill(pid, 9)
+            time.sleep(0.3)
+            assert _group_alive(pid), "the group outlives its leader"
+            c = subprocess.run([py, me, "--running", str(rr)], capture_output=True, text=True, timeout=30)
+            assert c.stdout.rstrip().endswith("1 running"), ("counted by process group", c.stdout)
+        finally:
+            try:
+                os.killpg(int(next(rr.iterdir()).joinpath("pid").read_text()), 9)
+            except (ProcessLookupError, PermissionError, ValueError, StopIteration):
+                pass
+        time.sleep(0.3)
+        c = subprocess.run([py, me, "--running", str(rr)], capture_output=True, text=True, timeout=30)
+        assert c.stdout.rstrip().endswith("0 running"), ("a dead group is not counted", c.stdout)
         det = Path(d) / "det"
         r = subprocess.run([py, me, "--runs", str(det), "--detach", "--tick", "5", "--",
                             py, "-c", "print('away')"], capture_output=True, text=True, timeout=30)
@@ -175,6 +250,7 @@ def main(argv: list[str]) -> int:
                     help="with --runs: run the job apart from this session and return at once")
     ap.add_argument("--into", help=argparse.SUPPRESS)
     ap.add_argument("--status", metavar="RUN_DIR", help="report on a recorded run")
+    ap.add_argument("--running", metavar="RUNS_DIR", help="count the runs under RUNS_DIR still going")
     ap.add_argument("--tick", help="heartbeat interval in seconds (default 60)", default="60")
     ap.add_argument("--stall", help="seconds without output before a STALL warning")
     ap.add_argument("--kill-on-stall", action="store_true")
@@ -183,6 +259,8 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     if a.status:
         return status(Path(a.status))
+    if a.running:
+        return count_running(Path(a.running))
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd:
         ap.error("no command given (put it after --)")

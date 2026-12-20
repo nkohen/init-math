@@ -30,9 +30,44 @@ install script like a step that needs the owner (rule 5): write {{owner}} the st
 them run it. This check refuses only the one-line form; the rule covers saving the script
 and running it too, because installing a tool is {{owner}}'s decision.
 
-**4. Under zsh only, two commands certain to fail there**: an unquoted `=word` after
-`echo` / `printf`, and an assignment to `status` or `pipestatus`. *Why:* zsh aborts the whole
-call, including any setup bundled with it.
+**4. Commands certain to fail.** Under zsh only: an unquoted `=word` after `echo` /
+`printf`, an assignment to `status` or `pipestatus` (read-only), and a variable named `path`
+(`path=x`, `for path in ...`: zsh ties it to PATH, so every later command is "not found").
+The refusal lists the other zsh traps too. In git, the pathspec traps:
+- `git commit -- <paths> -m '<msg>'`: after `--` the message is read as a path. The message
+  goes first: `git commit -m '<msg>' -- <paths>`.
+- `git commit -- <new file>`: a pathspec commit sees only paths git already knows. Stage a
+  new file first: `git add -- <paths> && git commit -m '<msg>' -- <paths>`.
+- `git add` of a git-ignored path (without `-f`): git exits 1, so a chained commit never
+  runs. Leave the ignored path out; whether it should be tracked is the owner's question.
+
+`bin/commit -m '<msg>' -- <paths>` stages and commits exactly the named paths and avoids all
+three. One trap no command catches: a shared file (an `_index.md`, a log) that holds rows
+from two pieces of work in flight commits whole. Commit the pieces one after the other, or
+stage a copy holding only your rows (`git hash-object -w <copy>`, then
+`git update-index --cacheinfo 100644,<sha>,<file>`; `git add -p` is interactive and agents
+cannot use it) and commit with `git commit -m '<msg>'` and no pathspec, since a pathspec
+commits the working-tree file.
+*Why:* each of these fails or aborts the whole call, including any setup bundled with it.
+
+**4a. A scripted write to a Markdown file git tracks**: a `>` / `>>` redirect or `tee` into
+it, `sed -i` / `perl -i` on it, `cp` / `mv` / `install` / `rsync` over it (a recursive copy of
+a folder and a remote rsync target are not checked), or a `python -c` / python heredoc that
+opens it for writing.
+*Why:* a write outside the edit tool skips the harness's record of what was read and can
+silently damage UTF-8 (math symbols). *Instead:* use the edit tool, or `bin/replace <file>`
+for an exact-text replacement (LaTeX, long or wrapped lines). A new, untracked file may be
+written any way. Switch off with `block_scripted_doc_writes = false`.
+
+**4b. The owner's email address in a network request**: in a command that makes one (curl,
+wget, gh, ssh, any `http(s)://` URL) or in a web tool's url or query. The address is read
+from `git config user.email` when the hook runs, never stored. *Why:* never put the owner's
+email address in a request, header or payload. *Instead:* leave it out, and give a generic
+client name where a site asks for contact details. Switch off with
+`block_email_in_request = false`.
+
+**A refusal stops the whole call.** When the command had several parts, the refusal names
+the one it refused and says the others did not run either: re-issue them without it.
 
 **5. A step that needs the owner**: `sudo` or `doas` anywhere in the command (after `env`,
 `xargs` or `timeout`, in a pipeline, inside `sh -c`, run by `find -exec`), and a `chmod` that
@@ -50,7 +85,7 @@ that a package comes from the expected source, or that a narrower permission wou
 Then carry on with the work that does not depend on those steps, and pick the rest up once
 the owner says they are done.
 
-*Lifting 1–5:* the owner runs `export GUARD_OFF=1` in the shell that launches the agent. A
+*Lifting 1–5 (4a and 4b included):* the owner runs `export GUARD_OFF=1` in the shell that launches the agent. A
 `GUARD_OFF=1` written inside the agent's command does nothing; it has to come from the owner.
 
 ## What it never allows from an agent
@@ -73,11 +108,18 @@ proceeds.
 
 - **`git add -A` / `--all` / `.`** stages everything in the tree, including files another
   session or a scratch run left behind. Stage exact paths and commit with a pathspec,
-  `git commit -- <paths>`. Switch off with `nudge_git_add_all = false`.
+  `git add -- <paths> && git commit -m '<msg>' -- <paths>`, or `bin/commit`. Switch off
+  with `nudge_git_add_all = false`.
 - **In-place `sed -i` / `perl -i` on `.md`, `.tex`, `.txt`.** These can silently damage
   UTF-8 text (math symbols especially), and a write outside the edit tool can break the
-  harness's record of which files it has read. Use the edit tool. Switch off with
+  harness's record of which files it has read. Use the edit tool or `bin/replace <file>`
+  (on a tracked `.md` file this is refused, item 4a). Switch off with
   `nudge_inplace_docs = false`.
+- **A recursive search of the owner's home folder** (`find`, `fd`, `rg`, `ag`, `tree`,
+  `grep -r`, `ls -R`, `mdfind`, `locate`) over a folder in or above it and outside this
+  project{{#if harness.has.claude}}; also the Grep and Glob tools' `path`{{/if}}. The owner's personal folders are
+  off limits to searches: read a file there only when the owner named it, by its exact path.
+  Switch off with `nudge_home_search = false`.
 - **Under zsh (the nudge fires only when the hook's `$SHELL` is zsh), an unquoted `$VAR` passed to `git add`, `git commit` or `rm`.** zsh does not
   split an unquoted variable into words, so a list of paths arrives as one bogus path.
   List the paths explicitly.
@@ -88,6 +130,18 @@ proceeds.
   that does not move (`cd "$PWD"`, `cd .`, the project root). Bypass: `CD_DRIFT_OK=1`. It
   does nothing on harnesses whose shell calls do not share a working directory.
 
+## Backup push (opt-in, off by default)
+
+`.githooks/post-commit` can push the current branch after every commit, so the record has an
+off-machine copy. It is off until `project.toml` says `[guard] backup_push = true`; switching
+it on, and choosing `backup_remote` (default `origin`, which should be a private
+repository), is the owner's decision. When on, it pushes in the background, never blocks or
+fails a commit, never forces, skips a detached HEAD and a clone without that remote, and logs
+each attempt to `.git/backup-push.log`. A rejected push (after an already-pushed commit was
+amended or rebased) is logged as `FAILED` and left to the owner. Agents still never push by
+hand. Off for one command: `BACKUP_PUSH=0`. It runs once the clone's `core.hooksPath` is
+`.githooks`{{#if modules.commit_gate}} (`bin/setup-hooks`){{/if}}.
+
 ## Anti-scope
 
 The guard does not judge whether a command is a good idea, only whether it is one of
@@ -97,7 +151,7 @@ untrusted code in a sandbox.
 
 ## When it is wrong
 
-A false refusal is a bug in the guard. For a refusal under items 1–4, rephrase the command
+A false refusal is a bug in the guard. For a refusal under items 1–4b, rephrase the command
 (or, for a nudge, re-issue it). A refusal under item 5, or of a bypass, is never rephrased
 even if you think it false: write the owner's instructions (item 5) or ask the owner
 (bypass). Either way, record the case so the guard can be fixed: what you ran and why it

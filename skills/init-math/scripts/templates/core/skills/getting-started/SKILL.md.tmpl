@@ -24,7 +24,7 @@ How to walk them through it:
 
 First run `bin/doctor`. It checks the live session, not the files: that this session
 started in the project's own folder, that the project's hooks (its automatic checks) are
-running,{{#if harness.is_codex}} that Codex trusts the folder and runs the main thread on the
+running,{{#if harness.has.codex}} that Codex trusts the folder and runs the main thread on the
 configured model,{{/if}} and, once there are any, that subagents run as the project's own agents.
 A WARN about hooks on a first run is normal and harmless: the hooks may not have started yet.
 Do not alarm {{owner}} with it; run `bin/doctor` again after your first reply, and report a
@@ -36,14 +36,20 @@ arrangement), go on, but first say which protections are missing, one per FAIL l
 log the failure as a setup problem{{#if modules.reflect}} (`bin/journal --add friction "doctor FAIL, continued on {{owner}}'s say-so: <the FAIL lines>"`){{/if}}.
 Typical fixes: start the agent again from the project folder (in a terminal, `cd` into it
 first; in VS Code, File > Open Folder… and choose the project folder itself, not a folder
-above it); on Windows, from Ubuntu (Linux), not from Windows outside it{{#if harness.is_codex}}; trust the folder when Codex
+above it); on Windows, from Ubuntu (Linux), not from Windows outside it{{#if harness.has.codex}}; trust the folder when Codex
 asks, and type `/hooks` and trust the project's hooks{{/if}}. If the project's path starts with
 `/mnt/`, it is on the Windows drive, where it runs slowly; mention that moving it into the
 Linux home folder helps.
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 
 If they use the Codex extension in VS Code, suggest running `codex` in VS Code's built-in
 terminal instead: the extension does not load plugins and may skip the hooks.
+{{/if}}
+{{#if harness.has.antigravity}}
+
+In Google Antigravity, start `agy` in the project folder in a terminal or open this folder
+directly in the Antigravity App or IDE, and choose your strongest model for the main session
+so reviewers (which inherit it when `strong = "inherit"`) run at full strength.
 {{/if}}
 
 Run `bin/selftest`. If every line says PASS, tell them the setup is healthy in one
@@ -76,8 +82,10 @@ If none says what they want answered, offer to draft a new one with them (the
 
 Only when {{owner}} tells you in this conversation which question to activate, set its
 `status: active` and `activated-by: {{owner}}`, then run `bin/question-check` and confirm
-it passes. If they are unsure, leave everything as it is: nothing breaks, and they can
-activate one later by asking any agent.
+it passes. If they activate more than one, say that `bin/question-check` warns while more
+questions are active than `[questions] warn_active_over` in `project.toml` (1 to start), on
+every commit, and offer to set it to the number they chose. If they are unsure, leave
+everything as it is: nothing breaks, and they can activate one later by asking any agent.
 
 If a question file still has a placeholder, "(Not stated yet: …)" under "Why it matters" or
 "(Fill in: …)" under "What is known", offer to fill it with them now, starting with the
@@ -111,7 +119,7 @@ In a few sentences, explain what a working session looks like:
   you do").
 - When something in the setup gets in their way, they can just say so: you log it
   (the `friction` skill), and the `reflect` skill later turns recurring problems into
-  fixes.{{#if harness.is_codex}} To run a skill themselves, they type `$` and its name (for
+  fixes.{{#if harness.has.codex}} To run a skill themselves, they type `$` and its name (for
   example `$reflect`); `/skills` lists them.{{/if}} Any reminder that annoys them can be switched off (`docs/OWNER.md`, "Switching
   off a nudge").
 - Coming back another day: open a terminal, `cd` into this folder, start the agent, and

@@ -44,7 +44,7 @@ import _payload  # noqa: E402
 HOOK = "launch-guard"
 # Harnesses whose background shell jobs notify the agent on completion. Mirrors the
 # renderer's `background_callback` capability (renderer/adapters/claude.py).
-_HAS_BG_CALLBACK = frozenset({"claude"})
+_HAS_BG_CALLBACK = frozenset({"claude", "antigravity"})
 
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")

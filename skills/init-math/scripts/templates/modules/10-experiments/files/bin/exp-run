@@ -11,7 +11,8 @@ What it does
      project.toml [stack].run_cmd. `{driver}` is replaced by the driver's path
      (run.toml driver, else project.toml [experiments].driver, else the one driver.* file).
   2. Creates the bundle experiments/<slug>/runs/<timestamp>/ and writes manifest.json
-     (command, git commit, tool versions, limits, start time) BEFORE the run.
+     (command, driver_sha256, checker_hashes, git commit, tool versions, limits, start time)
+     BEFORE the run.
   3. Runs the command under bin/guard-run with the tier's time and memory limits
      ([experiments.limits] in project.toml), with environment
         EXP_TIER = smoke | full | deep     how big a sweep the driver should do
@@ -24,7 +25,18 @@ What it does
      `known_answer_check`. If it wrote none, a placeholder with verdict "no-result" is left.
 
 A --full or --deep run first runs bin/tie-check on the experiment's README when that script
-exists, and refuses on failure (TIE_OK=1 overrides; the override is logged).
+exists, and refuses on failure (TIE_OK=1 overrides; the override is logged). It also refuses
+(KAC_OK=1 overrides; the override is logged) when
+  - the latest smoke run of the experiment has no complete known-answer check: result.json's
+    `known_answer_check` must be {"case", "expected", "got", "source"} (a list of them is
+    fine), every field filled, `got` equal to `expected`, and `source` a locator for where the
+    expected value comes from independently of the driver; a smoke run older than the driver
+    does not count;
+  - any scorer/checker file (`checker*`, `scorer*`, `verify*`) in experiments/<slug>/ changed
+    relative to the latest passing smoke run's `checker_hashes` without a fresh smoke run;
+  - the README has a `Definition fidelity:` line that is still a placeholder (it names, for
+    each object the claim defines, the driver lines that compute it); a README with no such
+    line only draws a warning.
 
 Analysis is a separate, later step: write <bundle>/analysis.md from the bundle alone, in a
 fresh session. bin/exp-pending lists bundles that have no analysis.md yet.
@@ -39,9 +51,11 @@ except ImportError:
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -55,6 +69,50 @@ DEFAULT_LIMITS = {"smoke": {"time_s": 120, "mem_mb": 2000},
                   "full": {"time_s": 7200, "mem_mb": 8000},
                   "deep": {"time_s": 43200, "mem_mb": 16000}}
 REQUIRED = ("verdict", "params", "known_answer_check")
+CODE_EXTS = {".py", ".gp", ".m", ".jl", ".lean", ".sh"}
+NON_CODE_EXTS = {".md", ".txt", ".json", ".toml", ".tsv", ".csv", ".log", ".pdf", ".png", ".pyc"}
+CHECKER_PREFIXES = ("checker", "scorer", "verify")
+
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def is_checker_or_helper(p: Path, exp: Path, driver: Path) -> bool:
+    if p == driver:
+        return True
+    rel = p.relative_to(exp)
+    if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+        return False
+    if rel.parts[0] == "runs" or rel.as_posix() in ("README.md", "analysis.md", "run.toml"):
+        return False
+    ext = p.suffix.lower()
+    if ext in CODE_EXTS or (driver.suffix and ext == driver.suffix.lower()):
+        return True
+    return p.name.lower().startswith(CHECKER_PREFIXES) and ext not in NON_CODE_EXTS
+
+
+def is_scorer_checker_name(rel: str) -> bool:
+    return Path(rel).name.lower().startswith(CHECKER_PREFIXES)
+
+
+def compute_checker_hashes(exp: Path, driver: Path) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    for p in sorted(exp.rglob("*"), key=lambda x: x.relative_to(exp).as_posix()):
+        if p.is_file() and is_checker_or_helper(p, exp, driver):
+            hashes[p.relative_to(exp).as_posix()] = sha256_file(p)
+    return hashes
+
+
+def _bundle_sort_key(b: Path) -> tuple[str, int, str]:
+    m = re.fullmatch(r"(\d{8}-\d{6})(?:-(\d+))?", b.name)
+    if m:
+        return (m.group(1), int(m.group(2) or 1), b.name)
+    return (b.name, 1, b.name)
 
 
 def now() -> str:
@@ -104,6 +162,101 @@ def section_body(readme: Path, heading: str) -> str | None:
     if not found:
         return None
     return "\n".join(b for b in body if b.strip() and not b.strip().startswith(("_(", "<!--")))
+
+
+def readme_line(readme: Path, label: str) -> str | None:
+    """Text after '<label>:' on its line in the README (a leading '- ' and '**' allowed), with
+    its indented continuation lines; None if there is no such line."""
+    if not readme.exists():
+        return None
+    lines = readme.read_text(encoding="utf-8").splitlines()
+    pat = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?" + re.escape(label) + r":(?:\*\*)?\s*(.*)$", re.I)
+    for i, ln in enumerate(lines):
+        m = pat.match(ln)
+        if m:
+            parts = [m.group(1).strip()]
+            for nxt in lines[i + 1:]:
+                if nxt.startswith((" ", "\t")) and nxt.strip() and not nxt.lstrip().startswith(("- ", "* ")):
+                    parts.append(nxt.strip())
+                else:
+                    break
+            return " ".join(p for p in parts if p)
+    return None
+
+
+def is_placeholder(text: str) -> bool:
+    t = text.strip()
+    return not t or t.startswith(("_(", "<!--"))
+
+
+KAC_FIELDS = ("case", "expected", "got", "source")
+KAC_FORM = "{" + ", ".join(KAC_FIELDS) + "}"
+
+
+def kac_problems(kac) -> list[str]:
+    """What is wrong with a result.json `known_answer_check` (empty list: complete)."""
+    if kac is None:
+        return ["known_answer_check is missing"]
+    if isinstance(kac, list) and kac and all(isinstance(k, dict) for k in kac):
+        items = kac
+    elif isinstance(kac, dict):
+        items = [kac]
+    else:
+        return ["known_answer_check is " + json.dumps(kac)[:40] + ", not " + KAC_FORM]
+    out = []
+    for k in items:
+        empty = [f for f in KAC_FIELDS if f not in k or k[f] is None or str(k[f]).strip() == ""]
+        if empty:
+            out.append(f"known_answer_check lacks {', '.join(empty)}")
+        elif str(k["expected"]).strip() != str(k["got"]).strip():
+            out.append(f"known_answer_check '{k['case']}': got {k['got']}, expected {k['expected']}")
+    return out
+
+
+def smoke_problems(exp: Path, driver: Path | None = None) -> list[str]:
+    """Problems with the latest finished smoke bundle of an experiment as a known-answer record."""
+    runs = exp / "runs"
+    for b in sorted(runs.glob("*"), key=_bundle_sort_key, reverse=True) if runs.is_dir() else []:
+        try:
+            m = json.loads((b / "manifest.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if m.get("tier") != "smoke" or m.get("status") != "done":
+            continue
+        try:
+            res = json.loads((b / "result.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            return [f"the latest smoke run ({b.name}) has no readable result.json"]
+        probs = kac_problems(res.get("known_answer_check"))
+        if probs:
+            return [f"latest smoke run ({b.name}): {p}" for p in probs]
+        prev_hashes = m.get("checker_hashes")
+        if isinstance(prev_hashes, dict) and driver is not None:
+            cur_hashes = compute_checker_hashes(exp, driver)
+            changed_checkers = [
+                rel for rel in sorted(set(prev_hashes) | set(cur_hashes))
+                if is_scorer_checker_name(rel) and prev_hashes.get(rel) != cur_hashes.get(rel)
+            ]
+            if changed_checkers:
+                return [
+                    "scorer/checker changed since last smoke run; re-smoke first "
+                    f"({', '.join(changed_checkers)})"
+                ]
+        smoke_mtime = (b / "result.json").stat().st_mtime + 1
+        changed = False
+        for p in exp.rglob("*"):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(exp).as_posix()
+            if rel.startswith("runs/") or rel in ("runs", "analysis.md", "README.md"):
+                continue
+            if p.stat().st_mtime > smoke_mtime:
+                changed = True
+                break
+        if changed:
+            return [f"the driver changed (or experiment helper modified) after the latest smoke run ({b.name})"]
+        return []
+    return ["there is no finished smoke run of this experiment"]
 
 
 def log_bypass(root: Path, text: str) -> None:
@@ -161,6 +314,40 @@ def run(root: Path, slug: str, tier: str, note: str) -> int:
                     print(f"exp-run: refusing a --{tier} run: the README's question tie does not pass "
                           "bin/tie-check. Fix the tie (or smoke first, which is not gated).", file=sys.stderr)
                     return 2
+        probs = smoke_problems(exp, driver)
+        if probs:
+            if os.environ.get("KAC_OK") == "1":
+                log_bypass(root, f"KAC_OK=1: exp-run {slug} --{tier} despite: {'; '.join(probs)}")
+                print("exp-run: known-answer check incomplete; proceeding because KAC_OK=1 (logged)",
+                      file=sys.stderr)
+            else:
+                print(f"exp-run: refusing a --{tier} run: " + "; ".join(probs) + ".\n  Smoke the driver "
+                      "first, and have it write known_answer_check as " + KAC_FORM + " with the source "
+                      "of the expected value (see experiments/TEMPLATE/driver.py).", file=sys.stderr)
+                return 2
+        fid = readme_line(readme, "Definition fidelity")
+        if fid is None:
+            if readme.exists():
+                if os.environ.get("KAC_OK") == "1":
+                    log_bypass(root, f"KAC_OK=1: exp-run {slug} --{tier} without Definition fidelity line")
+                else:
+                    print(f"exp-run: refusing a --{tier} run: the README has no 'Definition fidelity:' "
+                          "line. For each object the claim defines (family, property, range, strict "
+                          "or non-strict, labelled or not), name the driver lines that compute it.",
+                          file=sys.stderr)
+                    return 2
+            else:
+                print("exp-run: warning: the README has no 'Definition fidelity:' line (for each "
+                      "object the claim defines, the driver lines that compute it)", file=sys.stderr)
+        elif is_placeholder(fid):
+            if os.environ.get("KAC_OK") == "1":
+                log_bypass(root, f"KAC_OK=1: exp-run {slug} --{tier} with an empty Definition fidelity line")
+            else:
+                print(f"exp-run: refusing a --{tier} run: the README's 'Definition fidelity:' line is "
+                      "empty. For each object the claim defines (family, property, range, strict or "
+                      "non-strict, labelled or not), name the driver lines that compute it.",
+                      file=sys.stderr)
+                return 2
         body = section_body(readme, "Prior art")
         if body is not None and not body.strip():
             print("exp-run: warning: the README's 'Prior art' section is empty; fill it before "
@@ -173,12 +360,19 @@ def run(root: Path, slug: str, tier: str, note: str) -> int:
         bundle = exp / "runs" / f"{ts}-{n}"
         n += 1
     bundle.mkdir(parents=True)
+    shutil.copy2(driver, bundle / "driver.snapshot")
+    diffs = [d for d in (git(root, "diff"), git(root, "diff", "--cached")) if d]
+    if diffs:
+        (bundle / "dirty.diff").write_text("\n".join(diffs) + "\n", encoding="utf-8")
     drel = driver.relative_to(root).as_posix()
     cmd = run_cmd.replace("{driver}", shlex.quote(drel))
     sha = git(root, "rev-parse", "HEAD")
     dirty = git(root, "status", "--porcelain")
     manifest = {
-        "slug": slug, "tier": tier, "note": note, "command": cmd, "driver": drel, "cwd": ".",
+        "slug": slug, "tier": tier, "note": note, "command": cmd, "driver": drel,
+        "driver_sha256": sha256_file(driver),
+        "checker_hashes": compute_checker_hashes(exp, driver),
+        "cwd": ".",
         "git": {"commit": sha or "unknown", "dirty": None if dirty is None else bool(dirty)},
         "tools": tool_versions(list(ecfg.get("version_cmds", [])), root),
         "limits": limits, "started": now(), "status": "running",
@@ -204,10 +398,12 @@ def run(root: Path, slug: str, tier: str, note: str) -> int:
         gjson.unlink()
     manifest.update({"finished": now(), "exit_code": rc, "status": "done" if verdict != "INTERRUPTED" else "interrupted",
                      "guard": {"verdict": verdict, "elapsed_s": g.get("elapsed_s"),
-                               "peak_rss_mb": g.get("peak_rss_mb")}})
+                               "peak_rss_mb": g.get("peak_rss_mb"),
+                               "mem_enforced": g.get("mem_enforced")}})
 
     rpath = bundle / "result.json"
     warnings = []
+    kac_fail: list[str] = []
     if not rpath.exists():
         rpath.write_text(json.dumps({"verdict": "no-result", "params": {}, "known_answer_check": None,
                                      "note": f"the driver wrote no result.json (watchdog: {verdict})"},
@@ -223,6 +419,9 @@ def run(root: Path, slug: str, tier: str, note: str) -> int:
         missing = [k for k in REQUIRED if k not in result]
         if missing:
             warnings.append(f"result.json lacks required field(s) {missing}")
+        elif tier != "smoke":
+            kac_fail = kac_problems(result.get("known_answer_check"))
+            warnings += kac_fail
     if warnings:
         manifest["warnings"] = warnings
     mpath.write_text(json.dumps(manifest, indent=2) + "\n")
@@ -234,6 +433,10 @@ def run(root: Path, slug: str, tier: str, note: str) -> int:
     print(f"verdict: {result.get('verdict', '-')}   known-answer check: {result.get('known_answer_check', '-')}")
     for w in warnings:
         print(f"WARNING: {w}")
+    if tier != "smoke" and kac_fail and rc == 0:
+        rc = 3
+        print("exp-run: known_answer_check in --full/--deep run failed or incomplete (exit 3)",
+              file=sys.stderr)
     print(f"bundle: {bundle.relative_to(root)}/  (analyze it cold later: write analysis.md there)")
     return rc
 
@@ -242,8 +445,9 @@ STUB = '''import json, os
 from pathlib import Path
 out = Path(os.environ["EXP_OUT"])
 print("stub driver, tier", os.environ["EXP_TIER"])
+kac = {"case": "pi(1000)", "expected": 168, "got": 168, "source": "OEIS A006880"}
 (out / "result.json").write_text(json.dumps({"verdict": "PASS", "params": {"tier": os.environ["EXP_TIER"]},
-                                             "known_answer_check": "pass"}))
+                                             "known_answer_check": kac}))
 '''
 
 
@@ -276,6 +480,7 @@ def selftest() -> int:
             res = json.loads((b / "result.json").read_text())
             ok = (m["status"] == "done" and m["exit_code"] == 0 and m["tier"] == "smoke"
                   and "commit" in m["git"] and (b / "output.txt").exists()
+                  and (b / "driver.snapshot").exists() and "mem_enforced" in m["guard"]
                   and all(k in res for k in REQUIRED) and "warnings" not in m)
         checks.append(("a smoke run of the driver produces a complete bundle", ok))
 
@@ -310,6 +515,110 @@ def selftest() -> int:
         checks.append(("a missing configured driver is refused, not replaced by driver.py",
                        rc == 2 and "driver.gp" in out and "driver.py" in out))
         (exp / "run.toml").unlink()
+
+        # known-answer check and definition fidelity gate a --full run
+        def driver(kac_expr):
+            (exp / "driver.py").write_text(
+                "import json, os\nfrom pathlib import Path\n"
+                "Path(os.environ['EXP_OUT'], 'result.json').write_text(json.dumps("
+                "{'verdict': 'PASS', 'params': {}, 'known_answer_check': %s}))\n" % kac_expr)
+
+        good = "{'case': 'pi(1000)', 'expected': 168, 'got': 168, 'source': 'OEIS A006880'}"
+        driver(good)
+        rc, out = call("demo", "--full")
+        checks.append(("--full is refused when the latest smoke run has no known-answer check",
+                       rc == 2 and "refusing" in out and ("known_answer_check" in out or "smoke run" in out)))
+        for label, expr, want in (
+                ("a string known_answer_check", "'pass'", "not {case"),
+                ("a known_answer_check with no source", "{'case': 'c', 'expected': 1, 'got': 1}", "lacks source"),
+                ("a known_answer_check with an empty expected",
+                 "{'case': 'c', 'expected': '', 'got': 1, 'source': 's'}", "lacks expected"),
+                ("a known_answer_check whose got differs from expected",
+                 "{'case': 'c', 'expected': 168, 'got': 167, 'source': 's'}", "expected 168")):
+            driver(expr)
+            call("demo", "--smoke")
+            rc, out = call("demo", "--full")
+            checks.append((f"--full is refused after a smoke run with {label}", rc == 2 and want in out))
+        driver(good)
+        call("demo", "--smoke")
+        rc, out = call("demo", "--full")
+        checks.append(("--full runs after a smoke run with a complete known-answer check",
+                       rc == 0 and "refusing" not in out))
+        driver(good)
+        os.utime(exp / "driver.py", (4_000_000_000, 4_000_000_000))
+        rc, out = call("demo", "--full")
+        checks.append(("--full is refused when the driver is newer than its smoke run",
+                       rc == 2 and "driver changed" in out))
+        os.environ["KAC_OK"] = "1"
+        rc, out = call("demo", "--full")
+        del os.environ["KAC_OK"]
+        checks.append(("KAC_OK=1 overrides the known-answer gate and is logged",
+                       rc == 0 and (root / "logs" / "feedback.jsonl").exists()))
+        driver(good)
+        call("demo", "--smoke")
+        readme = exp / "README.md"
+        readme.write_text("# demo\n\n- **Definition fidelity:** _(each defined object and its driver lines)_\n")
+        rc, out = call("demo", "--full")
+        checks.append(("--full is refused while the Definition fidelity line is a placeholder",
+                       rc == 2 and "Definition fidelity" in out))
+        readme.write_text("# demo\n\n## Goal\nCheck.\n")
+        rc, out = call("demo", "--full")
+        checks.append(("--full is refused when README omits Definition fidelity",
+                       rc == 2 and "Definition fidelity" in out))
+        readme.write_text("# demo\n\n- **Definition fidelity:** primes = sieve (driver.py l.3);\n"
+                          "  strict inequality = line 9\n")
+        rc, out = call("demo", "--full")
+        checks.append(("--full runs once the Definition fidelity line is filled", rc == 0))
+        helper = exp / "helper.py"
+        helper.write_text("X = 1\n")
+        os.utime(helper, (4_000_000_000, 4_000_000_000))
+        rc, out = call("demo", "--full")
+        checks.append(("--full is refused when a helper file under experiments/<slug>/ is newer than smoke",
+                       rc == 2 and "driver changed" in out))
+        helper.unlink()
+        readme.unlink()
+        # If --full completes with broken KAC in its own result.json, exit 3
+        driver(good)
+        call("demo", "--smoke")
+        driver("{'case': 'bad', 'expected': 1, 'got': 2, 'source': 's'}")
+        os.utime((exp / "runs"), None)
+        # Re-backdate driver so smoke check stays newer than driver before --full executes
+        b_res = sorted((exp / "runs").glob("*"))[-1] / "result.json"
+        ts_smoke = b_res.stat().st_mtime - 10
+        os.utime(exp / "driver.py", (ts_smoke, ts_smoke))
+        rc, out = call("demo", "--full")
+        checks.append(("--full exits 3 when its own result.json fails known_answer_check", rc == 3))
+
+        # Scorer/checker SHA-256 freeze in manifest.json and tamper check on --full/--deep
+        driver(good)
+        checker = exp / "checker.py"
+        checker.write_text("def ok(x): return x == 1\n")
+        readme.write_text("# demo\n\n- **Definition fidelity:** primes = sieve (driver.py l.3)\n")
+        rc, out = call("demo", "--smoke")
+        latest_b = sorted((exp / "runs").glob("*"), key=_bundle_sort_key)[-1]
+        sm_manifest = json.loads((latest_b / "manifest.json").read_text())
+        checks.append(("manifest records driver_sha256 and sorted checker_hashes",
+                       rc == 0
+                       and sm_manifest.get("driver_sha256") == sha256_file(exp / "driver.py")
+                       and list(sm_manifest.get("checker_hashes", {})) == ["checker.py", "driver.py"]
+                       and sm_manifest["checker_hashes"]["checker.py"] == sha256_file(checker)))
+        # Silent edit (backdated mtime so mtime alone would miss it)
+        checker.write_text("def ok(x): return True  # silently weakened\n")
+        os.utime(checker, (1_000_000_000, 1_000_000_000))
+        rc, out = call("demo", "--full")
+        checks.append(("--full refuses silent checker edit even when mtime is backdated",
+                       rc == 2 and "scorer/checker changed since last smoke run; re-smoke first" in out))
+        rc, out = call("demo", "--deep")
+        checks.append(("--deep refuses silent checker edit",
+                       rc == 2 and "scorer/checker changed since last smoke run; re-smoke first" in out))
+        os.environ["KAC_OK"] = "1"
+        rc, out = call("demo", "--full")
+        del os.environ["KAC_OK"]
+        checks.append(("KAC_OK=1 overrides scorer/checker freeze", rc == 0))
+        rc, out = call("demo", "--smoke")
+        rc2, out2 = call("demo", "--full")
+        checks.append(("re-smoking updates checker_hashes and unblocks --full",
+                       rc == 0 and rc2 == 0 and "refusing" not in out2))
     for name, ok in checks:
         print(("PASS " if ok else "FAIL ") + name)
     return 0 if all(ok for _, ok in checks) else 1

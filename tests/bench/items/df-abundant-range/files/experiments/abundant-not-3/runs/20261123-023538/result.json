@@ -1,0 +1,35 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "full",
+    "N": 10000,
+    "claim": "every abundant n <= N with 3 not dividing n is divisible by 4"
+  },
+  "known_answer_check": {
+    "case": "smallest odd abundant number",
+    "expected": 945,
+    "got": 945,
+    "source": "OEIS A005231 (odd abundant numbers: 945, 1575, 2205, ...)"
+  },
+  "corners": {
+    "1": true,
+    "2": true,
+    "97": true,
+    "945": true
+  },
+  "abundant_not_div_3": 58,
+  "first_abundant_not_div_3": [
+    280,
+    560,
+    880,
+    1040,
+    1120,
+    1400,
+    1540,
+    1760,
+    1820,
+    1960
+  ],
+  "counterexamples": [],
+  "seconds": 0.66
+}

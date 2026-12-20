@@ -102,7 +102,7 @@ directive to complete something ("complete the plan", "finish the proof of X", "
 at a theorem or an obstruction"). It is one kind of continue signal and stays in force
 until X is done to the extent asked, an obstruction you can name stops it, or the owner
 withdraws it. The first pass, a reviewed lemma or a committed checkpoint is not the end.
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 Set such a directive as the thread goal with the `create_goal` tool, where your session
 offers it (the tool takes only goals the owner or these instructions asked for); the
 thread can then continue on its own toward the goal. Without the tool, put the directive
@@ -119,8 +119,10 @@ at the top of RESUME HERE.
   and update RESUME HERE at the end of every working turn, committed or not: the owner may
   open a second chat and ask it what this one is doing, and that chat can read only the
   disk. The doc is the checkpoint; one that drifts behind the work makes a restart expensive.
-- Keep any item waiting on the owner (a change awaiting approval, a decision only they can
-  make) right after the report's opening sentence (section 9), not buried under later news.
+- Say right after the report's opening sentence (section 9) that items wait on the owner (a
+  change awaiting approval, a decision only they can make), and give them in the closing
+  numbered `## Needs you` list ([owner-reports.md](owner-reports.md)), not buried under later
+  news. Queued items never stop the other threads.
 - Announce a step that will wait on an approval prompt (an escalated command, a
   permission request) in a line of commentary first: an unanswered prompt otherwise looks
   like work in progress, and the run stalls for hours unseen.
@@ -147,7 +149,37 @@ next step to disk as you go (the design doc, the records, commits), so a reset l
 nothing. After a reset, rebuild the state from those files and `git log`, not from the
 summary. You cannot reset or summarize your own context on request: if the owner asks for
 that, write the resume notes to a fresh file, give them the path and the
-{{#if harness.is_claude}}`/compact` command{{else}}harness's context-compaction command{{/if}}, and stop.
+{{#if harness.has.claude}}{{#if harness.is_multi}}`/compact` (Claude Code) or {{/if}}{{/if}}{{#if harness.has.claude}}{{#if !harness.is_multi}}`/compact` command{{/if}}{{/if}}{{#if !harness.has.claude}}harness's context-compaction command{{/if}}{{#if harness.is_multi}}{{#if harness.has.antigravity}}Antigravity's context-compaction command{{/if}}{{/if}}, and stop.
+
+**Milestone-end fresh-session handoff (measured).** On a 3-replicate coordinator milestone
+benchmark (`n = 3`, 9 runs / 27 clauses per arm), starting a fresh session at milestone
+boundaries scored `26/27` (`96.3%`, `18/18` on proof milestones) versus `22/27` (`81.5%`)
+for long-session compaction, while cutting API spend by ~47% (`$9.10` vs `$17.24`) and wall
+time by ~12%, because skipping compaction avoids summarization overhead and forces clean direct
+file reads from disk instead of relying on stale summaries. *Combination limit:* pairing
+`sonnet` with fresh-session milestone handoff does **not** stack positively on clause accuracy
+(`21/27` vs. `24/27` `sonnet` compact and `26/27` `opus` fresh, though cheaper at `$4.32`) —
+pick `sonnet` (compact) to optimize cost or `opus` + fresh milestone handoff to maximize
+accuracy.
+
+- **Reset via handoff doc (`RESUME HERE` + fresh session)** when:
+  1. a closed milestone is committed and no background subagents are open;
+  2. context has filled with loaded skills, long transcripts, or stale file snapshots and the
+     next phase needs clean disk reads; or
+  3. work transitions to a new phase, conjecture, or session tier.
+  Update `RESUME HERE` (and the progress log) in `work/<slug>/README.md` with the exact next
+  bricks, open files, and commands, then recommend starting a fresh session from that file
+  instead of compacting repeatedly.{{#if harness.has.antigravity}} For deterministic multi-step
+  review→fix→re-review loops (`bin/check-changed` → `bin/brief-scaffold` → reviewer →
+  `fix-worker` → `bin/brief-scaffold --fill` [or opt-in `--scoped` when eligible; not for
+  `claim-auditor` auto-routing] → `bin/gate-stamp`), Antigravity sessions can
+  orchestrate via `run_workflow` and wake the coordinator only on `NEED-DIRECTION`, Rule 9
+  disagreements, or the review limit.{{/if}}
+- **Continue in-session** when a bounded brick, active fix loop, or open subagent/review round
+  is still in flight and not yet flushed to disk, or while context remains fresh across small
+  coupled steps under a standing mandate. If an in-session compaction does occur, rebuild state
+  by reading `RESUME HERE`, target files, and `git log` from disk—never from memory of the
+  summary.
 
 ## 8. The continue nudge
 
@@ -170,6 +202,9 @@ earlier work in this project). The same order holds for any summary for the owne
 - a supporting result comes after the target, with what it still does not give; the
   completion of easier side work is never the headline.
 
+What else a report holds (file paths, what started each line, the settled cases of a
+milestone, tooling notes last) and how items for the owner are put:
+[owner-reports.md](owner-reports.md).
 **Why:** a report that opens with the lemmas that passed reads as success, and a stack of
 passing verdicts reads as evidence that the target closed. **Anti-scope:** a report on a
 task with no target beyond itself (a table, a lookup) just answers it.

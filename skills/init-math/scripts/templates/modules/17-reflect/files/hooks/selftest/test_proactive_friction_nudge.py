@@ -67,6 +67,13 @@ class ProactiveFrictionNudge(unittest.TestCase):
         for _ in range(5):
             r = self.run_hook(stop(), env={**self.env, "FRICTION_NUDGE_EVERY": "0"})
             self.assertEqual(r.returncode, 0)
+        # Antigravity child Stop (rootConversationId != conversationId) -> SubagentStop -> must not bump stops
+        child_stop = json.dumps({"hookEventName": "Stop", "conversationId": "c1",
+                                 "rootConversationId": "root1", "cwd": str(self.root)})
+        for _ in range(5):
+            self.run_hook(child_stop, harness="antigravity")
+        sf = self.root / "logs" / "state" / "proactive-friction-nudge.json"
+        self.assertFalse(sf.exists())
 
     # 4. failure: fail open, loudly
     def test_failure(self):

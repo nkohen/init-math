@@ -8,8 +8,13 @@ Contract
   result.json    REQUIRED fields:
                    verdict             PASS | FAIL | INCONCLUSIVE (say which budget ran out)
                    params              everything needed to reproduce: ranges, sizes, seeds
-                   known_answer_check  the outcome of re-computing a case whose answer is
-                                       known independently of this code
+                   known_answer_check  {"case", "expected", "got", "source"}: a case whose
+                                       answer is known independently of this code, the
+                                       expected value, the value this driver computed for it
+                                       through the same code path as the sweep, and where
+                                       the expected value comes from (a locator). bin/exp-run
+                                       refuses a --full run when the latest smoke run's check
+                                       is incomplete or got != expected.
                  anything else is free-form (counts, the counterexample, timings).
 Print progress to stdout; bin/exp-run saves it as output.txt in the bundle.
 
@@ -50,9 +55,17 @@ def main():
     t0 = time.time()
     sieve = primes_upto(N)
 
-    # Known-answer check: a value known independently of this code (pi(1000) = 168).
+    # Known-answer check: values known independently of this code (pi(1000) = 168 and
+    # first_failure(100) = None through the sweep predicate itself).
     pi_1000 = sum(sieve[:1001]) if N >= 1000 else None
-    known = "pass" if pi_1000 == 168 else f"FAIL: pi(1000) computed as {pi_1000}, expected 168"
+    ff_100 = first_failure(100, sieve) if N >= 100 else "not-run"
+    known = [
+        {"case": "pi(1000)", "expected": 168, "got": pi_1000,
+         "source": "OEIS A006880 (number of primes <= 10^n: 4, 25, 168, ...)"},
+        {"case": "first_failure(100)", "expected": "None", "got": str(ff_100),
+         "source": "Goldbach holds for all even 4 <= n <= 100 (first verified to 4e18)"},
+    ]
+    known_ok = (pi_1000 == 168) and (ff_100 is None)
 
     # Hard corners first: the smallest cases, where off-by-one errors live.
     corners = {n: first_failure(n, sieve) is None for n in (4, 6, 8)}
@@ -60,7 +73,7 @@ def main():
 
     bad = first_failure(N, sieve) if all(corners.values()) else min(n for n, ok in corners.items() if not ok)
     verdict = "FAIL" if bad is not None else "PASS"
-    if known != "pass":
+    if not known_ok:
         verdict = "INCONCLUSIVE"  # the instrument failed its own check; the sweep proves nothing
     result = {
         "verdict": verdict,

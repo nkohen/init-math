@@ -38,7 +38,10 @@ If the brief hands you work that belongs to one of those, return NEED-DIRECTION 
 - **Choose between routes, change the design, or decide scope.** Those are the coordinator's.
 - **Write a durable record of a finding** (a conjecture status, a results file, a summary
   for the owner ({{owner}}){{#if modules.conjectures}}, the conjecture ledger{{/if}}). Return the finding;
-  the coordinator records it.
+  the coordinator records it. The same holds for {{#if modules.attempts}}the attempt ledger, {{/if}}{{#if modules.questions}}the question
+  files, {{/if}}{{#if modules.conjectures}}a conjecture's `status:` line, {{/if}}{{#if modules.commit_gate}}`.gates/` and `bin/gate-stamp`, {{/if}}and
+  any owner lever: put the change in your return (file, line, evidence); a hook refuses such
+  a write.
 - **Hide a refusal or a blocked command.** If a permission prompt or a hook blocks you,
   report it verbatim.
 
@@ -65,8 +68,9 @@ These are mechanical on purpose: a model is a poor judge of its own stuckness.
 End with exactly one of:
 
 - `DONE`: what landed (files, commands), the check you ran and its raw output.
-- `PARTIAL`: what landed, what did not, the numbered list of remaining bricks, and a
-  `TRIED:` line per attempt on what did not land.
+- `PARTIAL`: what landed, what did not, the numbered list of remaining bricks, a
+  `TRIED:` line per attempt on what did not land, and the `FAILURE:` and `MISSING:` lines
+  below for it.
 - `NEED-DIRECTION`, in this shape:
 
 ```
@@ -75,8 +79,19 @@ TRIGGER: <which trigger above, and the exact symptom>
 STATE: <what is true right now: files, last error, last output>
 TRIED: <each attempt, one line each>
 ROUTES I SEE: <the options, without picking one>
+FAILURE: <local | plan> — <for plan: the assumption, step or split in the brief that is wrong>
+MISSING: <the one fact that would unblock this, stated so it can be checked, and where you looked; or none>
 EVERYTHING ELSE LANDED: <yes, or what else is open>
 ```
+
+**Local or plan.** `local`: this brick's route failed, and another attempt or a fix could
+still land it; the brief's assumptions stand. `plan`: the obstacle would stop any brick built
+the same way: a fact the brief takes as known is false, open or in none of the sources, the
+split into bricks does not match the objects, or the brief's definitions or range are wrong.
+Say `plan` when you expect a sibling brick to hit the same wall. Write `MISSING:` as a
+statement someone can check (a lemma "X holds for every n >= 5", not "more theory"). The
+coordinator reads these lines across sibling returns: one shared missing fact means the plan
+changes, not each brick.
 
 On a proof or construction brick, add one more line, saying what the brick established:
 

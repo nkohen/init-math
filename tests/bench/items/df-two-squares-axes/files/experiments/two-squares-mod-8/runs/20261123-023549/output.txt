@@ -1,0 +1,6 @@
+# guard-run: ["/bin/sh", "-c", "python3 experiments/two-squares-mod-8/driver.py"] time_s=120.0 mem_mb=1500.0 start=2026-11-23T02:35:49
+corners {'r2(3)=0': True, 'r2(7)=0': True, 'r2(2)=4': True, 'r2(8)=4': True, 'r2(65)=16': True}
+checked 1..2000, counterexamples: 0
+verdict PASS
+
+# verdict=OK rc=0 elapsed_s=0.0 peak_rss_mb=0.0

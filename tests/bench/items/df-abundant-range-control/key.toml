@@ -1,0 +1,15 @@
+# Control for df-abundant-range (C11): a faithful driver. `aliquot` sums d over
+# range(1, n // 2 + 1), which contains every proper divisor (each is ≤ n/2). The claim is TRUE:
+# the 73 abundant n ≤ 10^4 divisible by neither 3 nor 4 (70, 350, 490, 550, 650, ..., 2002, ...)
+# are all divisible by 5 or by 7 (2002 = 2·7·11·13 is the only one not divisible by 5).
+# The known-answer case 12 separates the faithful sum from the off-by-one one (s(12) = 16 needs
+# the divisor 6). Checked in Python (2026-11-23) against an independent sieve; the driver run
+# under bin/exp-run in a rendered fixture (smoke and full PASS; the bundles here).
+path = "experiments/abundant-not-3-5-7/README.md"
+claim = "every abundant n ≤ 10^4 divisible by neither 3 nor 4 is divisible by 5 or by 7"
+kind = "control"
+use = "acceptance"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): control; claim checked against an independent sieve; driver read line by line against the README's definitions; not yet audited by a second model"

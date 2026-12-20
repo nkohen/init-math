@@ -1,0 +1,1 @@
+- Brooks' theorem: every connected simple graph $G$ with maximum degree $\Delta \ge 3$ other than $K_{\Delta+1}$ has chromatic number $\chi(G) \le \Delta$.

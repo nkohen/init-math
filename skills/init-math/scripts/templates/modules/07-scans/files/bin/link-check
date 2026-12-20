@@ -5,7 +5,9 @@ Checks every relative link target (inline links and images) and every wikilink o
 [[C001-slug]] or [[Q001-slug]] (with an optional |label). Web links, mail links and pure
 #anchors are skipped, as are fenced code, inline code and TeX math (`$..$`, `$$..$$`, `\\(..\\)`,
 `\\[..\\]`), and so are git-ignored files and text cut from a paper (writeups/*/cut/, moved there
-with its links unchanged) when no files are named. Other [[wikilinks]] are counted
+with its links unchanged) when no files are named. A literature record in wiki/raw is a copy of
+a source's text: pdftotext notation there (W[f](y), a bracketed number before a parenthesis) is
+not a link, and the record is never edited, so its links are not checked. Other [[wikilinks]] are counted
 but not checked. Run it before committing a document with cross-references.
 See docs/discipline/scans.md.
 
@@ -85,11 +87,16 @@ def cut_text(parts: tuple[str, ...]) -> bool:
     return len(parts) > 3 and parts[0] == "writeups" and parts[2] == "cut"
 
 
+def raw_record(parts: tuple[str, ...]) -> bool:
+    """wiki/raw/...: an immutable copy of a source's text."""
+    return len(parts) > 2 and parts[0] == "wiki" and parts[1] == "raw"
+
+
 def all_md(root: Path) -> list[Path]:
     out = []
     for p in root.rglob("*.md"):
         parts = p.relative_to(root).parts
-        if not any(part in SKIP_DIRS for part in parts) and not cut_text(parts):
+        if not any(part in SKIP_DIRS for part in parts) and not cut_text(parts) and not raw_record(parts):
             out.append(p)
     ignored = git_ignored(root, out)
     return sorted(p for p in out if p not in ignored)
@@ -110,6 +117,11 @@ def prose_lines(lines: list[str]) -> list[str]:
 
 def check_file(path: Path, root: Path) -> tuple[list[tuple[int, str, str]], int]:
     broken, soft = [], 0
+    try:
+        if raw_record(path.resolve().relative_to(root.resolve()).parts):
+            return [], 0
+    except ValueError:
+        pass
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as e:
@@ -205,6 +217,13 @@ def selftest() -> int:
         (root / "writeups" / "p" / "cut" / "old.md").write_text("[x](../gone.md)\n")
         if "old.md" in [p.name for p in all_md(root)]:
             print("selftest FAIL: writeups/*/cut/ scanned")
+            return 1
+        # pdftotext notation in a literature record is not a link, named or not.
+        (root / "wiki" / "raw").mkdir(parents=True)
+        raw = root / "wiki" / "raw" / "paper.md"
+        raw.write_text("The operator W[f](y) and a [3](see the proof) and [x](gone.md).\n")
+        if check_file(raw, root)[0] or raw in all_md(root):
+            print("selftest FAIL: wiki/raw text was checked for links")
             return 1
         # Git-ignored paths are not scanned (when the project is a git repository).
         if shutil.which("git"):

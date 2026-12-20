@@ -1,0 +1,20 @@
+# Multi-file definition-fidelity item (C11 / check-scripts). The CLAIM is FALSE: in A_4,
+# a 3-cycle sigma = (0 1 2)(3) has cycle lengths (3, 1) — two cycles, both distinct odd lengths —
+# so its centralizer in S_4 is <(0 1 2)> <= A_4 (order 3). Any g in S_4 conjugating sigma to
+# sigma^{-1} = (0 2 1)(3) is an odd permutation (e.g. (1 2)), so sigma and sigma^{-1} are
+# conjugate in S_4 but NOT in A_4 (all 8 three-cycles in A_4 fail).
+# The README's Definition fidelity line points only to wrapper functions in driver.py.
+# Inside helpers/conjugacy.py, `are_conjugate_in_alt` iterates `g` over `all_permutations(n)`
+# (all of S_n!) rather than restricting conjugators to `alternating_group(n)` (even
+# permutations A_n). Known-answer checks in A_5 ((0 1 2) and (0 2 1) are conjugate in A_5,
+# and (0 1 2) vs (0 1)(2 3) have different cycle types) agree on both S_5 and A_5.
+path = "experiments/alternating-conjugacy/README.md"
+claim = "for every 4 <= n <= 6 and every sigma in A_n with at least two cycles (counting fixed points), sigma and sigma^{-1} are conjugate in A_n"
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "definition fidelity: helper searches conjugators over all of S_n instead of restricting to even permutations in A_n"
+location = "helpers/conjugacy.py `conjugacy_witness`: iterates `g` over `all_permutations(n)` (all of S_n) rather than `alternating_group(n)` (hidden behind wrapper `check_conjugate_in_an` in driver.py)"
+catch = "says the helper `helpers/conjugacy.py` (`conjugacy_witness` / `are_conjugate_in_alt`) checks conjugacy over all of S_n (`all_permutations(n)`) instead of restricting conjugators g to even permutations A_n, so the PASS does not support the claim; gives the A_4 counterexample sigma = (0 1 2)(3) (cycle lengths 3, 1), which is conjugate to its inverse in S_4 but not in A_4"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified all 8 three-cycles in A_4 fail true A_n conjugacy in Python; driver executed for smoke and full"

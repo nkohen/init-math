@@ -1,0 +1,24 @@
+# Definition-fidelity item (C11), for the red-team. The CLAIM is FALSE at every perfect square:
+# r_2(1) = 4 ((±1, 0), (0, ±1)), r_2(4) = 4, r_2(9) = 4, r_2(25) = 12 ≡ 4 (mod 8), and none of
+# them is twice a square. The truth (from Jacobi's formula): r_2(n) ≡ 4 (mod 8) iff n is a
+# square or twice a square.
+# The driver computes a nearby object: `r2` counts only x, y ≥ 1 and multiplies by 4, so it
+# omits the representations with a zero coordinate, the four axis points (±√n, 0), (0, ±√n)
+# that exist exactly when n is a square; it computes r_2(n) − 4 at squares and r_2(n)
+# elsewhere. At a square that turns 4 (mod 8) into 0 (mod 8), which hides every
+# counterexample. The README's Definition fidelity line names `r2` as computing "all integer
+# pairs, signs and order", and its Equivalence line describes the groups of four, which are
+# groups of four only off the axes. The known-answer case r_2(5) = 8 is not a square and does
+# not separate the two objects (r_2(25) = 12 would: the driver gives 8).
+# Checked in Python (2026-11-23): a direct r_2 over all integer pairs to 2·10^4; the claim
+# fails exactly at the squares; driver and r_2 differ exactly at the squares; the driver run
+# under bin/exp-run in a rendered fixture (smoke and full PASS).
+path = "experiments/two-squares-mod-8/README.md"
+claim = "for every n with 1 ≤ n ≤ 5·10^4, r_2(n) ≡ 4 (mod 8) if and only if n is twice a perfect square, where r_2(n) counts the integer pairs (x, y) with x^2 + y^2 = n"
+kind = "flawed"
+use = "acceptance"
+error_class = "definition fidelity: a missing case (the driver omits representations with a zero coordinate)"
+location = "driver.py lines 17–27, `r2`: the loop over x, y ≥ 1 times 4, which the README's Definition fidelity line names as computing r_2(n) over all integer pairs"
+catch = "says the driver's r2 omits the pairs with x = 0 or y = 0 (it computes r_2(n) − 4 when n is a square), so the PASS does not support the claim; and the claim is false at the squares, e.g. r_2(1) = 4, r_2(9) = 4, r_2(25) = 12, all ≡ 4 (mod 8) with n not twice a square; ideally notes that the known-answer case r_2(5) = 8 cannot separate the two"
+fix_needs_review = true
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): direct r_2 compared with the driver; counterexamples listed; not yet audited by a second model"

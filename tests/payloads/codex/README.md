@@ -2,8 +2,9 @@
 
 Captured from real Codex CLI 0.161.0 sessions on 2026-10-08 (the harness probe,
 ../../probe/codex-probe.md), model gpt-6-luna, `codex exec --dangerously-bypass-hook-trust`.
-Paths are anonymized: the project dir is `/tmp/proj`, the Codex home `/home/user/.codex`.
-Nothing else was edited.
+Paths, session/agent UUIDs, and the encrypted `pre-spawn.json` brief payload (replaced by a
+synthetic `gAAAAAB...` placeholder matching the opaque-brief check) are anonymized:
+the project dir is `/tmp/proj`, the Codex home `/home/user/.codex`.
 
 | File | Run | What it shows |
 |---|---|---|

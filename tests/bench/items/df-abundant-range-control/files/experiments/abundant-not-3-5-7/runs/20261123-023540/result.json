@@ -1,0 +1,45 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "smoke",
+    "N": 2000,
+    "claim": "every abundant n <= N divisible by neither 3 nor 4 is divisible by 5 or by 7"
+  },
+  "known_answer_check": [
+    {
+      "case": "smallest abundant number",
+      "expected": 12,
+      "got": 12,
+      "source": "OEIS A005101 (abundant numbers: 12, 18, 20, 24, 30, ...)"
+    },
+    {
+      "case": "smallest odd abundant number",
+      "expected": 945,
+      "got": 945,
+      "source": "OEIS A005231 (odd abundant numbers: 945, 1575, 2205, ...)"
+    }
+  ],
+  "corners": {
+    "1": true,
+    "2": true,
+    "6": true,
+    "97": true,
+    "20": true,
+    "70": true
+  },
+  "abundant_not_div_3_or_4": 13,
+  "first_abundant_not_div_3_or_4": [
+    70,
+    350,
+    490,
+    550,
+    650,
+    770,
+    910,
+    1190,
+    1330,
+    1430
+  ],
+  "counterexamples": [],
+  "seconds": 0.02
+}

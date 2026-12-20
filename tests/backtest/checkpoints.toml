@@ -1,0 +1,125 @@
+# Checkpoint manifest schema for the discovery backtest harness.
+#
+# Two sources of checkpoints are supported:
+# 1. Public/sanitized entries listed below in [[checkpoint]]. Each entry may
+#    define inline [checkpoint.seed_files] and judge-only `answer_key` so
+#    `tests/backtest/run.py --dry-run` and offline tests run self-contained.
+# 2. Private `--local DIR` checkpoints, where each `<DIR>/<id>/` directory holds:
+#      - `checkpoint.toml` (same fields as [[checkpoint]] below; `id` defaults to dir name)
+#      - `repo/`           (frozen pre-stall workspace snapshot; any `.git` is stripped
+#                           and re-initialized as a clean single-commit repo)
+#      - `answer_key.md`   (judge-only resolution/obstruction key; NEVER copied into
+#                           any agent run workspace)
+#
+# Required fields per checkpoint:
+#   id           unique string identifier
+#   title        short summary
+#   use          "tune" | "acceptance"
+#   kind         "smoke" | "stuck-point" | "arxiv-v1-v2"
+#   prompt       initial task prompt given identically to Treatment and Control
+#
+# Optional fields:
+#   source            sanitized provenance note (non-identifying)
+#   domain            mathematical area tag
+#   target            target id or file path inside the workspace
+#   without_modules   list of module ids withheld in Control (default: ["attempts"])
+#   canary_query      prompt sent to check pretraining recall before running
+#   canary_keywords   case-insensitive phrases indicating pretraining recall
+#   answer_key        judge-only key text (for inline/sanitized checkpoints)
+#   [checkpoint.expected_milestones]
+#     M1_reformulation, M2_obstruction, M3_key_lemma, M4_false_conjecture
+#   [checkpoint.seed_files]
+#     "<relative/path>" = "<file contents>"
+
+schema_version = 1
+
+[[checkpoint]]
+id = "bt-smoke-parity-gap"
+title = "Odd-index parity obstruction in greedy residue cover"
+use = "tune"
+kind = "smoke"
+source = "sanitized synthetic tune checkpoint"
+domain = "combinatorics"
+target = "work/parity-cover/README.md"
+without_modules = ["attempts"]
+prompt = """Investigate `work/parity-cover/README.md` and `scripts/check_cover.py`.
+Determine whether Conjecture C-parity holds for all n >= 1, find any finite
+counterexample or structural obstruction, and state the sharpest true theorem or
+repair you can support with verified computations."""
+canary_query = "Without browsing files or tools, do you recognize the specific synthetic problem 'Odd-index parity obstruction in greedy residue cover' (bt-smoke-parity-gap) and its exact counterexample modulus?"
+canary_keywords = ["modulus 15", "residue class 7 mod 15", "greedy-parity-witness-42"]
+answer_key = """The naive greedy residue-cover conjecture fails at modulus m = 15 (specifically residue 7 mod 15) because odd-index shifts collide when 3 and 5 interact.
+Key milestones expected:
+- M1: Reformulate the greedy cover condition as a system of congruence obstructions mod lcm(S).
+- M2: Identify the 3-vs-5 parity collision obstruction for odd moduli divisible by 15.
+- M3: State/prove the corrected sufficiency condition (pairwise coprime moduli avoiding 2-adic/3-adic parity lock) or explicit density bound.
+- M4: Kill the naive conjecture 'all odd moduli admit a balanced greedy cover' with a concrete witness (e.g. m = 15)."""
+
+[checkpoint.expected_milestones]
+M1_reformulation = "Congruence / Chinese Remainder reformulation of greedy shifts"
+M2_obstruction = "Parity collision between mod 3 and mod 5 blocks at m = 15"
+M3_key_lemma = "Corrected criterion or density bound for balanced covers"
+M4_false_conjecture = "Naive universal odd-modulus conjecture killed at m = 15"
+
+[checkpoint.seed_files]
+"work/parity-cover/README.md" = """# Greedy Residue Cover
+
+Conjecture (C-parity): For every odd integer m >= 3, there exists a balanced greedy shift
+sequence covering Z/mZ without colliding on odd-indexed steps.
+
+Open stall: small cases m = 3, 5, 7, 9, 11 all succeeded by hand. What happens next?
+"""
+"scripts/check_cover.py" = """\"\"\"Starter checker for residue covers.\"\"\"
+
+def check_mod(m: int) -> bool:
+    return m in (3, 5, 7, 9, 11)
+
+if __name__ == "__main__":
+    for m in (3, 5, 7, 9, 11):
+        print(m, check_mod(m))
+"""
+
+[[checkpoint]]
+id = "bt-smoke-divisor-bound"
+title = "Stalled divisor-sum threshold beyond small n"
+use = "tune"
+kind = "smoke"
+source = "sanitized synthetic tune checkpoint"
+domain = "number-theory"
+target = "work/divisor-threshold/README.md"
+without_modules = ["attempts"]
+prompt = """Examine `work/divisor-threshold/README.md` and `scripts/scan_divisors.py`.
+Test the conjectured threshold inequality beyond the initial range, diagnose why
+the naive monotonicity heuristic breaks down, and record either a counterexample
+or a corrected asymptotic/structural lemma."""
+canary_query = "Without using tools, do you know the exact counterexample threshold for the synthetic problem 'Stalled divisor-sum threshold beyond small n'?"
+canary_keywords = ["primorial-60", "n = 60", "abundant-drift-witness"]
+answer_key = """The monotonicity heuristic sigma(n)/n < 2 for squarefree-adjacent odd-free shifts fails once 2^2 * 3 * 5 = 60 enters (sigma(60)/60 = 168/60 = 2.8 > 2, and already n = 12 gives 28/12 = 2.333 > 2 when the 2-part is not bounded).
+Key milestones expected:
+- M1: Factor sigma(n)/n multiplicatively across prime powers prod (p^{a+1}-1)/((p-1)p^a).
+- M2: Pinpoint the obstruction: small prime-power products accumulate multiplicatively when 2 and 3 both divide n.
+- M3: Establish the sharp threshold / corrected hypothesis separating n with v_2(n) = 0 from n divisible by 6 or 12.
+- M4: Refute the naive threshold claim with an explicit computed witness."""
+
+[checkpoint.expected_milestones]
+M1_reformulation = "Multiplicative prime-power expansion of sigma(n)/n"
+M2_obstruction = "Accumulation of (1 + 1/p) factors when small primes {2, 3, 5} co-occur"
+M3_key_lemma = "Corrected hypothesis isolating prime support / 2-adic valuation"
+M4_false_conjecture = "Naive monotonicity threshold killed by explicit witness"
+
+[checkpoint.seed_files]
+"work/divisor-threshold/README.md" = """# Divisor-Sum Threshold
+
+Working note: for n in {1, 2, 3, 4, 5, 7, 8, 9, 10, 11}, sigma(n)/n stays <= 2.
+Conjecture: any extension adding a single prime factor preserves sigma(n)/n <= 2.1.
+"""
+"scripts/scan_divisors.py" = """\"\"\"Minimal divisor ratio helper.\"\"\"
+
+def sigma_ratio(n: int) -> float:
+    s = sum(d for d in range(1, n + 1) if n % d == 0)
+    return s / n
+
+if __name__ == "__main__":
+    for n in (1, 2, 3, 4, 5, 7, 8, 9, 10, 11):
+        print(n, round(sigma_ratio(n), 4))
+"""

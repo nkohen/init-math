@@ -103,8 +103,10 @@ of 1 from a check just means "not ready yet"; it is not an error.
 | Windows | `powershell -ExecutionPolicy Bypass -File setup-windows.ps1 -Check -Harness claude` | a table for Windows; once Windows is ready, also the table for the Linux part |
 | Windows | `powershell -ExecutionPolicy Bypass -File setup-windows.ps1 -PlanOnly -Harness claude` | the Windows plan, in order, with the restart points; once Windows is ready, the Linux plan (saved in the Linux home folder) |
 
-Replace `claude` by `codex` or `both` if the person will use Codex (see step 1). On
-Windows the Windows commands work from PowerShell and from Git Bash alike.
+Replace `claude` by `codex`, `antigravity`, `both`, or `claude,antigravity` if the person
+will use Codex or Google Antigravity (see step 1). On Windows, Google Antigravity runs
+through `agy` inside WSL (the native Windows Antigravity App/IDE is not supported for hooks
+yet). The Windows commands work from PowerShell and from Git Bash alike.
 
 On Windows, once Linux is installed, you can read the Linux plan with
 `wsl.exe -d Ubuntu-24.04 --exec bash -c 'cat ~/init-math-setup-plan.sh'` (with the
@@ -132,9 +134,10 @@ already works, believe them: the run checks again before each step and skips wha
 
 Ask which agent program they will use for their research: Claude Code (needs a Claude Pro
 or Max plan; Max is recommended, since a working session uses many agents and Pro may hit
-its usage limits) or Codex (needs a paid ChatGPT plan). Most people who are talking to you in
-Claude Code will want Claude Code. Use the answer in every command (`--harness` /
-`-Harness`).
+its usage limits), Codex (needs a paid ChatGPT plan), Google Antigravity (`agy` CLI, App,
+or IDE on macOS/Linux; `agy` inside WSL on Windows), or Claude Code + Google Antigravity
+together (`claude,antigravity`). Most people who are talking to you in Claude Code will
+want Claude Code. Use the answer in every command (`--harness` / `-Harness`).
 
 ### 2. Check the computer
 
@@ -272,12 +275,14 @@ their first project:
    PowerShell). If they had an older Linux, a plain `wsl` or a Start-menu entry named just
    "Ubuntu" opens that one, which has no init-math. On Windows, projects belong in the
    Linux home folder, not on the Windows drive.
-2. Type `mkdir -p ~/research` and `cd ~/research`, then `claude` (or `codex`).
+2. Type `mkdir -p ~/research` and `cd ~/research`, then `claude`, `codex`, or `agy` (for
+   Antigravity, opening `~/research` in the App or IDE also works on macOS/Linux).
    `~/research` holds their projects: the interview creates the project's own folder
    inside it, named after the topic, so they should not make that folder themselves. If
    they already keep projects somewhere (say `~/dev`), they can start there instead.
-3. In the agent's chat, type `/init-math:init-math` (Claude Code) or `Use the
-   init-math:init-math skill to set up a research project.` (Codex). A short interview
+3. In the agent's chat, type `/init-math:init-math` (Claude Code), `Use the
+   init-math:init-math skill to set up a research project.` (Codex), or `Use the init-math
+   skill to set up a research project.` (Google Antigravity). A short interview
    about their research follows: what they work on and the questions they want answered.
    It chooses the technical settings itself and lists them at the end.
 
@@ -372,7 +377,8 @@ The README is kept short and sends these questions to you. Answer from here, in 
 - **Undo.**
   - The plugin: `claude plugin uninstall init-math@init-math`, then `claude plugin
     marketplace remove init-math` (Codex: `codex plugin remove init-math@init-math`, then
-    `codex plugin marketplace remove init-math`).
+    `codex plugin marketplace remove init-math`; Antigravity: `agy plugin uninstall
+    init-math`).
   - A project: delete its folder; nothing was pushed anywhere.
   - An SSH key that setup created (with `--ssh`, or before init-math was public): delete it
     on GitHub (Settings > SSH and GPG keys), then `~/.ssh/id_ed25519` and its `.pub`.
@@ -393,7 +399,9 @@ The README is kept short and sends these questions to you. Answer from here, in 
 - **Installing by hand.** Once the agent program is installed and logged in:
   `claude plugin marketplace add https://github.com/nkohen/init-math.git`, then `claude
   plugin install init-math@init-math` (Codex: `codex plugin marketplace add …` with the
-  same address, then `codex plugin add init-math@init-math`). Over SSH the address is
+  same address, then `codex plugin add init-math@init-math`; Antigravity: clone the
+  repository to `~/.local/share/init-math` and run `agy plugin install
+  ~/.local/share/init-math`). Over SSH the address is
   `git@github.com:nkohen/init-math.git`. Install before starting the harness, or restart
   it afterwards.
 - **Working in Linux on Windows.** After setup they work inside Ubuntu, not PowerShell

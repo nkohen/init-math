@@ -1,0 +1,1 @@
+CHANGED: Revised the integral limit argument to supply the missing boundedness justification on the compact domain [0, 1] using the extreme value theorem; this is a re-review to confirm the fix and close the prior objection.

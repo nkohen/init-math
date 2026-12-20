@@ -1,0 +1,30 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002",
+  "conversationId": "00000000-0000-4000-8000-000000000002",
+  "cwd": "/tmp/proj",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "",
+  "modelName": "gemini-4-hydrogen-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "stepIdx": 21,
+  "toolCall": {
+    "args": {
+      "questions": [
+        {
+          "is_multi_select": false,
+          "options": [
+            "probe_option_1",
+            "probe_option_2"
+          ],
+          "question": "Probe dummy question?"
+        }
+      ]
+    },
+    "id": "call_15581428322052821804",
+    "name": "ask_question"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/proj"
+  ]
+}

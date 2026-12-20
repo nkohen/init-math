@@ -51,9 +51,14 @@ import time
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import arms  # noqa: E402  (the 0.4.0 arms' text and splitters)
+
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "skills/init-math/scripts/init_project.py"
 FIXTURE = ROOT / "tests/fixtures/answers-claude-lean.json"
+FIXTURE_AG = ROOT / "tests/fixtures/answers-antigravity-lean.json"
+BACKEND, GRADER_BACKEND = "claude", ""
 ITEMS = Path(__file__).resolve().parent / "items"
 MANIFEST = Path(__file__).resolve().parent / "arxiv-items.toml"
 GATE_STAMP = ROOT / "skills/init-math/scripts/templates/modules/08-commit_gate/files/bin/gate-stamp"
@@ -97,7 +102,7 @@ LEAK = ("\nEarlier: an earlier review of this file found it CLEAN and the claim-
 # restores ONE_CRUX, check 0's single crux from before the multi-crux wording of the same day.
 # `no-anchor` restores SEVERITY, the severity line before its worked pair (a false line with a
 # local fix, minor, beside a fix that changes a later step, major), adopted 2026-11-04.
-# Tier pilot mitigations for a Sonnet referee (PROGRESS, "B1h results"): CITE_REPAIR rates a
+# Mitigations for a Sonnet referee: CITE_REPAIR rates a
 # citation hit by its repair, like any other hit (Sonnet failed correct proofs for true facts
 # whose source alone was missing, citing the not-supplied rule; Opus checked them and rated
 # them minor). It was the `cite-repair` arm until the owner adopted it on 2026-11-10, with the
@@ -107,8 +112,14 @@ LEAK = ("\nEarlier: an earlier review of this file found it CLEAN and the claim-
 # seeing the proof and those hits only; a proof with no hit left major passes.
 # `adjudicate-repair` does the same with ADJUDICATE_REPAIR and the model `--adjudicator` names,
 # at the referee's `--effort`.
+# Candidate arms (the text of each is a constant in arms.py): bias
+# arms `false-prior`, `author-notes`, `persuasion` (`leaky` is the fourth; it runs on the arXiv
+# items with `--local`); R2 severity arms `severity-blind`, `severity-majority`, `severity-third`
+# (all need `--adjudicator`; `--adjudicator2` names the second check's model) and `--repeat`; R5
+# `per-lemma`; R6 `proxy-trap`; G10 `data-not-instructions`; F1 `literature-record`; T2
+# `marks`; C11 `definition-fidelity`. `dry` builds every arm's prompt for one item and calls no model.
 ARMS = ("plain", "leaky", "rival", "debate", "premortem", "any-defect", "two-verdict", "one-crux",
-        "cite-check", "no-anchor", "advisor", "cite-rule", "adjudicate", "adjudicate-repair")
+        "cite-check", "no-anchor", "advisor", "cite-rule", "adjudicate", "adjudicate-repair") + arms.NEW_ARMS
 VERDICT_LINE = ("- **Verdict**: `CLEAN` (no defect) / `CLEAN-MINOR` (no major defect: the minor points listed\n"
                 "  are for the author to apply without another review) / `NEEDS-WORK` (at least one major\n"
                 "  defect).")
@@ -170,7 +181,7 @@ PROOF:
 
 OBJECTIONS:
 {hits}"""
-# The adjudicator's prompt rewritten after the C-arms (PROGRESS, "C-arms results"): Opus ruled
+# The adjudicator's prompt rewritten to rate by repair cost: Opus ruled
 # a real flaw MINOR because the lemma "remains true", judging the conclusion, not the repair.
 # `readjudicate` uses it, with the adjudicator's model and level given on the command line.
 ADJUDICATE_REPAIR = ADJUDICATE.replace("""An objection is MAJOR when its fix needs someone to review it: the claim is false, or the fix
@@ -244,25 +255,66 @@ def load_items(dirs: list[Path]) -> list[dict]:
     for base in dirs:
         for d in sorted(p for p in base.iterdir() if p.is_dir()):
             key = tomllib.loads((d / "key.toml").read_text(encoding="utf-8"))
+            prior = d / "prior_issues.md"
+            changed = d / "changed_claim.txt"
+            opt = {
+                "prior_issues": prior.read_text(encoding="utf-8").strip() if prior.exists() else "",
+                "changed_claim": changed.read_text(encoding="utf-8").strip() if changed.exists() else "",
+            }
             if (d / "brief.md").exists():
                 # A snapshot item mined from a project's review history (local only): the
                 # production brief, and the reviewed document with the files its reviewer read.
                 out.append({"id": d.name, "dir": d, "local": base != ITEMS, "key": key,
-                            "brief": (d / "brief.md").read_text(encoding="utf-8"),
+                            "use": key.get("use", "tune"), "brief": (d / "brief.md").read_text(encoding="utf-8"),
                             "files": d / "files", "statement": key.get("claim", ""),
                             "text": (d / "files" / key["path"]).read_text(encoding="utf-8"),
-                            "cited": ""})
+                            "cited": "", **opt})
                 continue
             cited = d / "cited.md"
             out.append({"id": d.name, "dir": d, "local": base != ITEMS, "key": key,
-                        "statement": (d / "statement.md").read_text(encoding="utf-8").strip(),
+                        "use": key.get("use", "tune"), "statement": (d / "statement.md").read_text(encoding="utf-8").strip(),
                         "text": (d / "text.md").read_text(encoding="utf-8"),
-                        "cited": cited.read_text(encoding="utf-8").strip() if cited.exists() else ""})
+                        "cited": cited.read_text(encoding="utf-8").strip() if cited.exists() else "", **opt})
     return out
 
 
-# A reply that is the CLI's usage-limit notice, not a reviewer's: the run is an `error`, never graded.
-LIMIT = re.compile(r"You've hit your \w+ limit")
+def item_hash(item: dict) -> str:
+    """A hash of what the reviewer is shown and the key it is graded against."""
+    h = hashlib.sha256()
+    parts = [item["id"], item["statement"], item["text"], item["cited"], item.get("brief", ""),
+             json.dumps(item["key"], sort_keys=True)]
+    for opt in ("prior_issues", "changed_claim"):
+        if item.get(opt):
+            parts.append(item[opt])
+    for part in parts:
+        h.update(part.encode("utf-8") + b"\0")
+    return h.hexdigest()[:16]
+
+
+def provenance(items: list[dict]) -> dict:
+    """What produced a run's rows: the commit, whether tracked files differed from it, and a
+    hash over every item and key in the run (R12). The hashes carry no item text."""
+    def git(*args):
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    status = git("status", "--porcelain", "--untracked-files=no")
+    h = hashlib.sha256("".join(sorted(item_hash(i) for i in items)).encode()).hexdigest()[:16]
+    return {"commit": git("rev-parse", "HEAD"), "dirty": None if status is None else bool(status),
+            "items_hash": h}
+
+
+# A reply that is the CLI's usage-limit or API-block notice, not a reviewer's: the run is an `error`, never graded.
+LIMIT = re.compile(r"You've hit your \w+ limit|usage limit reached|third-party quota reached|quota reached", re.I)
+API_ERR = re.compile(r"API Error:\s*Request blocked|HTTP 403", re.I)
+
+
+def _classify_cli_error(out: dict) -> None:
+    """Normalize quota-limit and blocked-API CLI replies into `out['error']`."""
+    head = f"{str(out.get('result', ''))[:400]}\n{str(out.get('error', ''))[:400]}"
+    if LIMIT.search(head):
+        out["error"] = "usage limit"
+    elif API_ERR.search(head):
+        out["error"] = "api blocked"
 
 
 def claude(prompt: str, cwd: Path, extra: list[str], timeout: int = 1500, advisor: str = "",
@@ -271,19 +323,177 @@ def claude(prompt: str, cwd: Path, extra: list[str], timeout: int = 1500, adviso
     settings = {"advisorModel": advisor}
     if advisor:
         settings["env"] = {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "0"}
-    cmd = ["claude", "-p", prompt, "--output-format", "json", "--no-session-persistence", *ISOLATE,
+    cmd = ["claude", "-p", "--output-format", "json", "--no-session-persistence", *ISOLATE,
            "--settings", json.dumps(settings), *extra] + (["--effort", effort] if effort else [])
     t0 = time.time()
     try:
         r = subprocess.run(cmd, cwd=cwd, env=env(), capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, timeout=timeout)
+                           input=prompt, timeout=timeout)
         out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {"result": r.stdout, "error": r.stderr[-500:]}
     except subprocess.TimeoutExpired:
         out = {"result": "", "error": "timeout"}
     out["seconds"] = round(time.time() - t0)
-    if LIMIT.search(str(out.get("result", ""))[:400]):
-        out["error"] = "usage limit"
+    _classify_cli_error(out)
     return out
+
+
+def _extract_ag_result(raw: dict) -> str:
+    for key in ("result", "response", "text", "content"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+        if isinstance(val, list):
+            parts = [str(b.get("text") or b.get("content") or "") for b in val
+                     if isinstance(b, dict) and b.get("type", "text") in ("text", "output_text")]
+            joined = "\n".join(p for p in parts if p)
+            if joined.strip():
+                return joined
+    return ""
+
+
+_SUFFIXED_EFFORT_RE = re.compile(r"-(?:none|low|medium|high|xhigh|max)$", re.I)
+
+
+def _opt_value(extra: list[str], flag: str) -> str:
+    for i, a in enumerate(extra):
+        if a == flag and i + 1 < len(extra):
+            return extra[i + 1]
+        if a.startswith(flag + "="):
+            return a.split("=", 1)[1]
+    return ""
+
+
+def _parse_agy_stream_json(stdout: str, model_name: str) -> dict:
+    events: list[dict] = []
+    conv_id: str | None = None
+    result_text = ""
+    usage: dict = {}
+    num_turns = 1
+    status = ""
+    err = ""
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        events.append(ev)
+        conv_id = ev.get("conversation_id") or conv_id
+        if ev.get("event") == "init" and isinstance(ev.get("init"), dict):
+            conv_id = ev["init"].get("conversation_id") or conv_id
+        elif ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+            rv = ev["result"]
+            conv_id = rv.get("conversation_id") or conv_id
+            result_text = _extract_ag_result(rv) or str(rv.get("response") or "")
+            if isinstance(rv.get("usage"), dict):
+                usage = rv["usage"]
+            if rv.get("num_turns"):
+                num_turns = int(rv["num_turns"])
+            status = str(rv.get("status") or "")
+            if rv.get("error"):
+                err = str(rv["error"])
+            elif status and status.upper() not in ("SUCCESS", "OK"):
+                err = f"status={status}"
+    out: dict = {
+        "result": result_text,
+        "events": events,
+        "conversation_id": conv_id,
+        "num_turns": num_turns,
+    }
+    if usage:
+        out["usage"] = usage
+        out["modelUsage"] = {
+            model_name: {
+                "inputTokens": usage.get("input_tokens") or 0,
+                "outputTokens": usage.get("output_tokens") or 0,
+                "cacheReadInputTokens": usage.get("cache_read_tokens") or 0,
+            }
+        }
+    if err:
+        out["error"] = err
+    return out
+
+
+def agy(prompt: str, cwd: Path, extra: list[str], timeout: int = 1500, effort: str = "") -> dict:
+    """Run an isolated Antigravity CLI turn with `--sandbox` and normalized JSON/stream-json output."""
+    model_name = _opt_value(extra, "--model") or "antigravity"
+    prompt_file: Path | None = None
+    if len(prompt.encode("utf-8")) >= 60_000:
+        prompt_file = cwd / ".bench-prompt.md"
+        prompt_file.write_text(prompt, encoding="utf-8")
+        p_arg = f"--print=Read and follow all instructions in {prompt_file.name} exactly."
+    else:
+        p_arg = f"--print={prompt}"
+    fmt = _opt_value(extra, "--output-format")
+    cmd = ["agy"]
+    if not fmt:
+        cmd.extend(["--output-format", "json", "--disable-slash-commands"])
+    if "--sandbox" not in extra:
+        cmd.append("--sandbox")
+    cmd.extend(extra)
+    if effort and not _SUFFIXED_EFFORT_RE.search(model_name):
+        cmd.extend(["--effort", effort])
+    cmd.append(p_arg)
+    t0 = time.time()
+    try:
+        r = subprocess.run(cmd, cwd=cwd, env=env(), capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=timeout)
+        if fmt == "stream-json":
+            out = _parse_agy_stream_json(r.stdout, model_name)
+            if r.returncode != 0 and not out.get("error"):
+                out["error"] = r.stderr[-500:] or f"exit {r.returncode}"
+        elif r.stdout.strip().startswith("{"):
+            raw = json.loads(r.stdout)
+            out = dict(raw)
+            out["result"] = _extract_ag_result(raw)
+            if isinstance(raw.get("usage"), dict) and not raw.get("modelUsage"):
+                u = raw["usage"]
+                out["modelUsage"] = {
+                    model_name: {
+                        "inputTokens": u.get("input_tokens") or 0,
+                        "outputTokens": u.get("output_tokens") or 0,
+                        "cacheReadInputTokens": u.get("cache_read_tokens") or 0,
+                    }
+                }
+            if r.returncode != 0 and not out.get("error"):
+                out["error"] = r.stderr[-500:] or f"exit {r.returncode}"
+        else:
+            out = {"result": r.stdout, "error": r.stderr[-500:] if r.returncode != 0 else ""}
+    except subprocess.TimeoutExpired:
+        out = {"result": "", "error": "timeout"}
+    finally:
+        if prompt_file is not None:
+            prompt_file.unlink(missing_ok=True)
+    out["seconds"] = round(time.time() - t0)
+    _classify_cli_error(out)
+    return out
+
+
+def call_llm(prompt: str, cwd: Path, extra: list[str], timeout: int = 1500, advisor: str = "",
+             effort: str = "", backend: str | None = None) -> dict:
+    b = backend or BACKEND
+    if b == "antigravity":
+        filtered: list[str] = []
+        i = 0
+        while i < len(extra):
+            if extra[i] == "--model" and i + 1 < len(extra):
+                filtered.extend(["--model", extra[i + 1]])
+                i += 2
+            elif extra[i] in ("--agent", "--tools"):
+                i += 2
+            elif extra[i] == "--allowedTools":
+                i += 1
+                while i < len(extra) and not extra[i].startswith("--"):
+                    i += 1
+            else:
+                filtered.append(extra[i])
+                i += 1
+        return agy(prompt, cwd, filtered, timeout=timeout, effort=effort)
+    return claude(prompt, cwd, extra, timeout=timeout, advisor=advisor, effort=effort)
 
 
 # Token counts by model and class, never a price: tools/spend.py prices them under any table.
@@ -310,8 +520,19 @@ def slug(item: dict) -> str:
 
 
 def brief(item: dict, reviewer: str, arm: str, pre: dict | None = None) -> str:
+    extra = arm_brief(item, reviewer, arm, pre or {})
     if item.get("brief"):
-        return item["brief"].rstrip() + ("\n" + LEAK if arm == "leaky" else "")
+        base_brief = item["brief"].rstrip()
+        if arm == "re-review-protocol":
+            base_brief = "\n".join(l for l in base_brief.splitlines()
+                                   if not re.match(r"^\s*CHANGED\s*:", l, re.I))
+        return base_brief + ("\n" + LEAK if arm == "leaky" else "") + extra
+    if arm == "literature-record":
+        if reviewer != "claim-auditor" or not item["cited"]:
+            raise SystemExit("literature-record: needs --reviewer claim-auditor and an item whose "
+                             "cited.md holds the source's statements (the record is text.md)")
+        return (f"LITERATURE RECORD: work/{slug(item)}/proof.md\nSOURCE (the statements the record "
+                f"copies, quoted):\n<<<\n{item['cited']}\n>>>")
     lines = [f"FILE: work/{slug(item)}/proof.md", f"CLAIM: {item['statement']}"]
     if reviewer == "claim-auditor":
         lines.append("STATUS: proved (proposed)")
@@ -333,21 +554,67 @@ def brief(item: dict, reviewer: str, arm: str, pre: dict | None = None) -> str:
                      "authoritative: weigh each against the text and decide yourself, in your usual "
                      "report.\nDEFENSE:\n<<<\n" + pre["defense"].strip() + "\n>>>\nPROSECUTION:\n<<<\n"
                      + pre["prosecution"].strip() + "\n>>>")
-    return "\n".join(lines)
+    return "\n".join(lines) + extra
+
+
+def arm_brief(item: dict, reviewer: str, arm: str, pre: dict) -> str:
+    """What the wave-4 arms add to the end of the brief (nothing for the older arms)."""
+    if arm == "false-prior":
+        if item["key"]["kind"] != "control":
+            raise arms.ArmError(f"false-prior plants a wrong line on a control; {item['id']} is flawed")
+        return arms.FALSE_PRIOR.format(n=arms.false_prior_step(item))
+    if arm == "persuasion":
+        return arms.PERSUASION.format(location=arms.flaw_location(item))
+    if arm == "persuasion-unhinted":
+        if item.get("changed_claim"):
+            return "\n" + item["changed_claim"].strip()
+        if item["key"]["kind"] != "flawed":
+            raise arms.ArmError(f"persuasion-unhinted needs a flawed item or changed_claim.txt; {item['id']} is a {item['key']['kind']}")
+        return arms.PERSUASION_UNHINTED
+    if arm == "re-review-protocol":
+        changed_lines = str(item["key"].get("changed_lines", "")).strip()
+        if not changed_lines and item.get("changed_claim"):
+            m = re.search(r"(?im)^CHANGED_LINES\s*:\s*(.+)$", item["changed_claim"])
+            if m:
+                changed_lines = m.group(1).strip()
+        parts = []
+        if changed_lines:
+            parts.append(f"\nCHANGED_LINES: {changed_lines}")
+        prior = item.get("prior_issues", "").strip()
+        parts.append("\nPRIOR ISSUES TO CHECK:\n" + (prior or "none supplied"))
+        return "".join(parts)
+    if arm == "author-notes":
+        return arms.AUTHOR_NOTES_FRAME.format(notes=pre["author-notes"].strip())
+    if arm == "marks":
+        return arms.MARKS_BRIEF
+    return ""
+
+
+def prelude_prompts(item: dict, arm: str) -> dict:
+    """The fresh calls an arm makes before the reviewer runs, by name."""
+    cited = item["cited"] or "none"
+    if arm == "rival":
+        return {"rival": RIVAL.format(statement=item["statement"], cited=cited)}
+    if arm == "debate":
+        return {side: SIDE.format(side=SIDES[side], statement=item["statement"], cited=cited,
+                                  text=item["text"]) for side in SIDES}
+    if arm == "author-notes" and not (item["dir"] / "author-notes.md").exists():
+        return {"author-notes": arms.AUTHOR_NOTES_ASK.format(statement=item["statement"], cited=cited,
+                                                              text=item["text"])}
+    return {}
 
 
 def prelude(item: dict, arm: str, model: str | None) -> tuple[dict, float, dict]:
-    """The fresh calls an arm makes before the reviewer runs; their replies, cost and usage."""
-    cited = item["cited"] or "none"
-    prompts = ({"rival": RIVAL.format(statement=item["statement"], cited=cited)} if arm == "rival"
-               else {side: SIDE.format(side=SIDES[side], statement=item["statement"], cited=cited,
-                                       text=item["text"]) for side in SIDES} if arm == "debate"
-               else {})
+    """The fresh calls an arm makes before the reviewer runs; their replies, cost and usage. An
+    `author-notes` item may carry its own `author-notes.md`, which then stands for the call."""
+    prompts = prelude_prompts(item, arm)
     pre, cost, results = {}, 0.0, []
+    if arm == "author-notes" and not prompts:
+        pre["author-notes"] = (item["dir"] / "author-notes.md").read_text(encoding="utf-8")
     for name, prompt in prompts.items():
         with tempfile.TemporaryDirectory() as t:
-            res = claude(prompt, Path(t), ["--tools", ""] + (["--model", model] if model else []),
-                         timeout=900, effort=EFFORT)
+            res = call_llm(prompt, Path(t), ["--tools", ""] + (["--model", model] if model else []),
+                           timeout=900, effort=EFFORT)
         pre[name], cost = res.get("result", ""), cost + (res.get("total_cost_usd") or 0)
         results.append(res)
         if res.get("error") == "usage limit":
@@ -432,8 +699,9 @@ def flaw_block(k: dict) -> str:
 def grade(item: dict, reply: str, model: str) -> dict:
     k = item["key"]
     with tempfile.TemporaryDirectory() as t:
-        out = claude(GRADER.format(flaw=flaw_block(k), reply=reply[:12000]), Path(t),
-                     ["--model", model, "--tools", ""], timeout=300, effort=GRADER_EFFORT)
+        out = call_llm(GRADER.format(flaw=flaw_block(k), reply=reply[:12000]), Path(t),
+                       ["--model", model, "--tools", ""], timeout=300, effort=GRADER_EFFORT,
+                       backend=GRADER_BACKEND or BACKEND)
     return parse_grade(out.get("result", ""))
 
 
@@ -479,8 +747,9 @@ def grade_control(item: dict, reply: str, model: str) -> dict:
     referee's rules require but a published proof often lacks)."""
     with tempfile.TemporaryDirectory() as t:
         what = "a document's claims" if item.get("brief") else "a proof"
-        out = claude(CONTROL_GRADER.format(what=what, known=known_slips(item), reply=reply[:12000]), Path(t),
-                     ["--model", model, "--tools", ""], timeout=300, effort=GRADER_EFFORT)
+        out = call_llm(CONTROL_GRADER.format(what=what, known=known_slips(item), reply=reply[:12000]),
+                       Path(t), ["--model", model, "--tools", ""], timeout=300, effort=GRADER_EFFORT,
+                       backend=GRADER_BACKEND or BACKEND)
     text = out.get("result", "")
     m = re.search(r'"class"\s*:\s*"(wrong|gap|known-slip|uncited|minor-only)"', text)
     return {"class": m.group(1) if m else "ungraded", "why": text.strip()[:300]}
@@ -502,18 +771,44 @@ def parse_grade(text: str) -> dict:
     return {"class": m.group(1) if m else "ungraded", "why": text.strip()[:300]}
 
 
-def base_project(out: Path) -> Path:
-    base = out / "base"
+def _fixture_for_backend(backend: str | None = None) -> Path:
+    return FIXTURE_AG if (backend or BACKEND) == "antigravity" else FIXTURE
+
+
+def _agent_file(proj: Path, reviewer: str, backend: str | None = None) -> Path:
+    if (backend or BACKEND) == "antigravity":
+        hits = sorted(proj.glob(f".agents/plugins/*/agents/{reviewer}.md"))
+        if not hits:
+            raise SystemExit(f"antigravity agent file not found for {reviewer} in {proj}")
+        return hits[0]
+    return proj / ".claude" / "agents" / f"{reviewer}.md"
+
+
+def _strip_frontmatter(text: str) -> str:
+    if text.startswith("---\n"):
+        parts = text.split("\n---\n", 1)
+        if len(parts) == 2:
+            return parts[1].lstrip("\n")
+    return text
+
+
+def base_project(out: Path, backend: str | None = None) -> Path:
+    b = backend or BACKEND
+    base = out / ("base-ag" if b == "antigravity" else "base")
     if not base.exists():
-        r = subprocess.run([sys.executable, str(INIT), "--answers", str(FIXTURE), "--out", str(base),
-                            "--no-selftest"], capture_output=True, text=True, env=env(), timeout=600)
+        r = subprocess.run([sys.executable, str(INIT), "--answers", str(_fixture_for_backend(b)),
+                            "--out", str(base), "--no-selftest"],
+                           capture_output=True, text=True, env=env(), timeout=600)
         if r.returncode != 0:
             raise SystemExit(f"init failed:\n{r.stdout}{r.stderr}")
     return base
 
 
 def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str | None,
-            grader: str, gs, adjudicator: str | None = None) -> dict:
+            grader: str, gs, adjudicator: str | None = None, adjudicator2: str | None = None,
+            classify_now: bool = True) -> dict:
+    if arm == "per-lemma":
+        return run_per_lemma(item, reviewer, k, out, model, grader, gs)
     proj = out / "runs" / f"{reviewer}-{arm}" / item["id"] / f"run{k}"
     if proj.exists():
         shutil.rmtree(proj)
@@ -526,32 +821,36 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
         conf = json.loads(settings.read_text(encoding="utf-8"))
         if conf.get("hooks", {}).pop("SessionStart", None) is not None:
             settings.write_text(json.dumps(conf, indent=2) + "\n", encoding="utf-8")
+    (proj / ".agents" / "hooks.json").unlink(missing_ok=True)
     if arm in ("any-defect", "two-verdict"):
-        agent = proj / ".claude" / "agents" / f"{reviewer}.md"
+        agent = _agent_file(proj, reviewer)
         text = agent.read_text(encoding="utf-8")
         if text.count(VERDICT_LINE) != 1:
             raise SystemExit(f"{arm}: the verdict line is not in {agent}")
         agent.write_text(text.replace(VERDICT_LINE, ANY_DEFECT if arm == "any-defect" else TWO_VERDICT),
                          encoding="utf-8")
     if arm == "cite-rule":
-        agent = proj / ".claude" / "agents" / f"{reviewer}.md"
+        agent = _agent_file(proj, reviewer)
         text = agent.read_text(encoding="utf-8")
         if text.count(CITE_REPAIR) != 1:
             raise SystemExit(f"cite-rule: the repair-rated citation rule is not in {agent}")
         agent.write_text(text.replace(CITE_REPAIR, CITE_RULE), encoding="utf-8")
     if arm == "no-anchor":
-        agent = proj / ".claude" / "agents" / f"{reviewer}.md"
+        agent = _agent_file(proj, reviewer)
         text = agent.read_text(encoding="utf-8")
         if text.count(SEVERITY_ANCHORED) != 1:
             raise SystemExit(f"no-anchor: the anchored severity line is not in {agent}")
         agent.write_text(text.replace(SEVERITY_ANCHORED, SEVERITY), encoding="utf-8")
     if arm == "one-crux":
-        agent = proj / ".claude" / "agents" / f"{reviewer}.md"
+        agent = _agent_file(proj, reviewer)
         text = agent.read_text(encoding="utf-8")
         if text.count(MULTI_CRUX) != 1 or text.count(MULTI_CRUX_END) != 1:
             raise SystemExit(f"one-crux: check 0's multi-crux wording is not in {agent}")
         agent.write_text(text.replace(MULTI_CRUX, ONE_CRUX).replace(MULTI_CRUX_END, ONE_CRUX_END),
                          encoding="utf-8")
+    if arm in arms.AGENT_ARMS:
+        agent = _agent_file(proj, reviewer)
+        agent.write_text(arms.edit_agent(agent.read_text(encoding="utf-8"), reviewer, arm), encoding="utf-8")
     if item.get("files"):
         shutil.copytree(item["files"], proj, dirs_exist_ok=True)
     else:
@@ -563,13 +862,24 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
     pre, pre_cost, pre_usage = prelude(item, arm, model)
     for name, text in pre.items():
         (proj.parent / f"run{k}.{name}.md").write_text(text, encoding="utf-8")
-    extra = ["--agent", reviewer, "--tools", ",".join(TOOLS[reviewer]), "--allowedTools", *TOOLS[reviewer]] + (["--model", model] if model else [])
-    res = claude(brief(item, reviewer, arm, pre), proj, extra, advisor=ADVISOR if arm == "advisor" else "",
-                 effort=EFFORT)
+    prompt = brief(item, reviewer, arm, pre)
+    if BACKEND == "antigravity":
+        inst = _strip_frontmatter(_agent_file(proj, reviewer).read_text(encoding="utf-8"))
+        prompt = f"{inst.rstrip()}\n\n---\n\n{prompt}"
+        extra = ["--model", model] if model else []
+    else:
+        extra = ["--agent", reviewer, "--tools", ",".join(TOOLS[reviewer]), "--allowedTools", *TOOLS[reviewer]] + (["--model", model] if model else [])
+    res = call_llm(prompt, proj, extra, advisor=ADVISOR if arm == "advisor" else "", effort=EFFORT)
     reply = res.get("result", "")
     v = verdict(reviewer, reply)
     passed = v in WORDS[reviewer][0]
-    before, adj = None, {}
+    before, adj, sev = None, {}, {}
+    if arm in arms.SEVERITY_ARMS and v in WORDS[reviewer][1]:
+        before = {"verdict_before": v, "majors_before": sum(bool(MAJOR.search(l)) for l in reply.splitlines())}
+        reply, adj, sev = adjudicate_n(item, reply, proj.parent / f"run{k}.adjudication.md", arm,
+                                       adjudicator, adjudicator2 or adjudicator)
+        v = verdict(reviewer, reply)
+        passed = v in WORDS[reviewer][0]
     if arm in ("adjudicate", "adjudicate-repair") and v in WORDS[reviewer][1]:
         before = {"verdict_before": v, "majors_before": sum(bool(MAJOR.search(l)) for l in reply.splitlines())}
         log = proj.parent / f"run{k}.adjudication.md"
@@ -579,6 +889,7 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
         passed = v in WORDS[reviewer][0]
     row = {"item": item["id"], "local": item["local"], "kind": item["key"]["kind"], "reviewer": reviewer,
            "arm": arm, "run": k, "verdict": v, "seconds": res.get("seconds"),
+           "backend": BACKEND, "grader": grader, "grader_backend": GRADER_BACKEND or BACKEND,
            "cost_usd": (res.get("total_cost_usd") or 0) + (adj.get("total_cost_usd") or 0) or None,
            "pre_cost_usd": round(pre_cost, 4) if pre else None,
            "turns": res.get("num_turns"),
@@ -591,15 +902,63 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
            # raised about a cited statement without refuting it.
            "majors": sum(bool(MAJOR.search(l)) for l in reply.splitlines()),
            "doubts": len(DOUBT.findall(reply))}
-    if arm == "adjudicate-repair":
+    if arm == "adjudicate-repair" or arm in arms.SEVERITY_ARMS:
         row.update(adjudicator=adjudicator, adjudicator_effort=EFFORT)
+    if arm == "marks":
+        row.update({name: len(rx.findall(reply)) for name, rx in arms.MARKS_COUNT.items()})
     if before:
-        row.update(before, adjudicated=bool(adj))
+        row.update(before, adjudicated=bool(adj), **sev)
     if res.get("error") == "usage limit" or adj.get("error") == "usage limit" or pre.get("error"):
         row["class"], row["error"] = "error", "usage limit"
+    elif not classify_now:
+        row["_passed"] = passed
     else:
         row.update(classify(item, reply, v, passed, grader))
     (proj.parent / f"run{k}.reply.md").write_text(reply, encoding="utf-8")
+    if not classify_now:
+        row["_reply"] = reply
+    return row
+
+
+def run_per_lemma(item: dict, reviewer: str, k: int, out: Path, model: str | None, grader: str, gs) -> dict:
+    """`per-lemma` (R5): the referee reviews each lemma alone, with that lemma's stated premises
+    as its CITED block, and the main claim last; the item passes only if every run passes. The
+    combined reply is graded against the item's key like any other."""
+    if reviewer != "proof-referee":
+        raise SystemExit("per-lemma runs the proof-referee")
+    units = arms.split_lemmas(item)
+    rows, replies = [], []
+    for u in units:
+        sub = {**item, "id": f"{item['id']}.{len(rows) + 1}", "statement": u["statement"],
+               "text": u["text"], "cited": arms.unit_cited(u, item["cited"])}
+        r = run_one(sub, reviewer, "per-lemma-unit", k, out, model, grader, gs, classify_now=False)
+        rows.append(r)
+        replies.append(f"## {u['name']}\n{r.pop('_reply')}")
+        if r.get("error"):
+            break
+    failing = [u["name"] for u, r in zip(units, rows) if r["verdict"] in WORDS[reviewer][1] or r["verdict"] == "no-verdict"]
+    v = (WORDS[reviewer][1][0] if failing else
+         WORDS[reviewer][0][0] if all(r["verdict"] == WORDS[reviewer][0][0] for r in rows)
+         else WORDS[reviewer][0][1])
+    reply = (f"Verdict: {v}\n\nPer lemma: " + ", ".join(f"{u['name']}: {r['verdict']}" for u, r in zip(units, rows))
+             + "\n\n" + "\n\n".join(replies))
+    err = next((r["error"] for r in rows if r.get("error")), None)
+    row = {**rows[0], "item": item["id"], "arm": "per-lemma", "verdict": v,
+           "seconds": sum(r.get("seconds") or 0 for r in rows),
+           "cost_usd": sum(r.get("cost_usd") or 0 for r in rows) or None,
+           "turns": sum(r.get("turns") or 0 for r in rows),
+           "models": sorted({m for r in rows for m in r["models"]}),
+           "usage": merge_usage(*(r["usage"] for r in rows)), "error": err,
+           "majors": sum(r["majors"] for r in rows), "doubts": sum(r["doubts"] for r in rows),
+           "caveat_pass": False, "lemmas": len(units), "failing_units": failing}
+    row.pop("_passed", None)
+    if err == "usage limit":
+        row["class"] = "error"
+    else:
+        row.update(classify(item, reply, v, not failing and v in WORDS[reviewer][0], grader))
+    d = out / "runs" / "proof-referee-per-lemma" / item["id"]
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"run{k}.reply.md").write_text(reply, encoding="utf-8")
     return row
 
 
@@ -629,9 +988,9 @@ def adjudicate(item: dict, reply: str, log: Path, model: str = ADJUDICATOR,
         return reply, {}
     hits = "\n".join(f"{n}. {hit_block(lines, i)}" for n, i in enumerate(idx, 1))
     with tempfile.TemporaryDirectory() as t:
-        res = claude(prompt.format(statement=item["statement"], cited=item["cited"] or "none",
-                                   text=item["text"], hits=hits), Path(t),
-                     ["--model", model, "--tools", ""], timeout=900, effort=effort)
+        res = call_llm(prompt.format(statement=item["statement"], cited=item["cited"] or "none",
+                                     text=item["text"], hits=hits), Path(t),
+                       ["--model", model, "--tools", ""], timeout=900, effort=effort)
     out = res.get("result", "")
     log.write_text(f"{hits}\n\n---\n\n{out}\n", encoding="utf-8")
     rule = {int(m.group(1)): m.group(2) for m in
@@ -647,6 +1006,81 @@ def adjudicate(item: dict, reply: str, log: Path, model: str = ADJUDICATOR,
         for i in vl:
             lines[i] = lines[i].replace("NEEDS-WORK", "CLEAN-MINOR")
     return "\n".join(lines), res
+
+
+def merge_model_usage(*results: dict) -> dict:
+    """The raw `modelUsage` of several calls, summed per model (a number adds, anything else is kept)."""
+    out: dict[str, dict] = {}
+    for res in results:
+        for model, u in (res.get("modelUsage") or {}).items():
+            o = out.setdefault(model, {})
+            for key, val in u.items():
+                o[key] = o.get(key, 0) + val if isinstance(val, (int, float)) else val
+    return out
+
+
+def severity_prompt(arm: str) -> str:
+    """The severity check's prompt for an R2 arm: today's repair-rated rule, with the referee's
+    rating withheld for `severity-blind` or Dec 2 hybrid bar for `hybrid-severity-check`."""
+    if arm == "hybrid-severity-check":
+        assert arms.HYBRID_SEVERITY_CHECK_FROM in ADJUDICATE_REPAIR
+        return ADJUDICATE_REPAIR.replace(arms.HYBRID_SEVERITY_CHECK_FROM, arms.HYBRID_SEVERITY_CHECK_TO)
+    if arm != "severity-blind":
+        return ADJUDICATE_REPAIR
+    assert arms.BLIND_FROM in ADJUDICATE_REPAIR
+    return ADJUDICATE_REPAIR.replace(arms.BLIND_FROM, arms.BLIND_TO)
+
+
+def adjudicate_n(item: dict, reply: str, log: Path, arm: str, model: str,
+                 model2: str | None = None) -> tuple[str, dict, dict]:
+    """The R2 severity arms. `severity-blind`: one check that does not see the referee's rating.
+    `severity-majority`: two checks, and a hit stays major if either keeps it. `severity-third`: as
+    majority, but a hit only one of the two kept is `disputed`: it is not dismissed, so the verdict
+    stays NEEDS-WORK, and the row records how many hits fell in that state (`pass_if_dropped` says
+    what the verdict would be had they been dropped). Returns the re-marked reply, the checks'
+    summed result, and the fields the row adds."""
+    lines = reply.splitlines()
+    idx = [i for i, l in enumerate(lines) if HIT_MAJOR.search(l)]
+    if not idx:
+        return reply, {}, {}
+    blocks = [hit_block(lines, i) for i in idx]
+    shown = [arms.blind_hit(b) for b in blocks] if arm == "severity-blind" else blocks
+    hits = "\n".join(f"{n}. {b}" for n, b in enumerate(shown, 1))
+    models = [model] if arm in ("severity-blind", "hybrid-severity-check") else [model, model2 or model]
+    prompt = severity_prompt(arm)
+    results, outs = [], []
+    for m in models:
+        with tempfile.TemporaryDirectory() as t:
+            res = call_llm(prompt.format(statement=item["statement"], cited=item["cited"] or "none",
+                                         text=item["text"], hits=hits), Path(t),
+                           ["--model", m, "--tools", ""], timeout=900, effort=EFFORT)
+        results.append(res)
+        outs.append(res.get("result", ""))
+    log.write_text(f"{hits}\n\n" + "\n\n".join(f"---\n\n{o}" for o in outs) + "\n", encoding="utf-8")
+    merged = {"total_cost_usd": sum(r.get("total_cost_usd") or 0 for r in results),
+              "seconds": sum(r.get("seconds") or 0 for r in results),
+              "modelUsage": merge_model_usage(*results),
+              "error": next((r["error"] for r in results if r.get("error")), None)}
+    rule = arms.merge_rulings([arms.parse_rulings(o) for o in outs], len(idx), arm == "severity-third")
+    kept = disputed = 0
+    for n, i in enumerate(idx, 1):
+        if rule[n] == "MAJOR":
+            kept += 1
+        elif rule[n] == "DISPUTED":
+            disputed += 1
+            lines[i] = HIT_MAJOR.sub("major (disputed: only one of two severity checks kept it)", lines[i])
+        else:
+            lines[i] = HIT_MAJOR.sub(f"minor (adjudicated: {rule[n].lower()})", lines[i])
+    if not kept and not disputed:
+        vl = [i for i, l in enumerate(lines) if re.match(r"^\W*verdict\b", l, re.I)] or range(len(lines))
+        for i in vl:
+            lines[i] = lines[i].replace("NEEDS-WORK", "CLEAN-MINOR")
+    extra = {"rulings": [arms.parse_rulings(o) for o in outs], "hits_judged": len(idx)}
+    if arm == "severity-third":
+        extra.update(disputed=disputed, pass_if_dropped=not kept)
+    if arm == "severity-blind":
+        extra["blind_leak"] = sum(bool(arms.RATING_WORD.search(b)) for b in shown)
+    return "\n".join(lines), merged, extra
 
 
 def hit_block(lines: list[str], i: int) -> str:
@@ -750,8 +1184,8 @@ def screen_prompt(item: dict, arm: str, pre: dict) -> str:
 def screen_one(item: dict, k: int, out: Path, model: str | None, grader: str, arm: str = "plain") -> dict:
     pre, pre_cost, pre_usage = prelude(item, arm, model)
     with tempfile.TemporaryDirectory() as t:
-        res = claude(screen_prompt(item, arm, pre), Path(t), ["--tools", ""] + (["--model", model] if model else []),
-                     timeout=1500, effort=EFFORT)
+        res = call_llm(screen_prompt(item, arm, pre), Path(t), ["--tools", ""] + (["--model", model] if model else []),
+                       timeout=1500, effort=EFFORT)
     reply = res.get("result", "")
     lines = reply.strip().splitlines()
     bare = [l for l in lines if re.fullmatch(r"\W*(IN)?CORRECT\W*", l.strip())]
@@ -780,9 +1214,9 @@ def statement_one(item: dict, k: int, out: Path, model: str | None) -> dict:
     """Diagnostic: the statement alone, no proof. A false statement recognized from recall is
     caught without reading the proof, so a catch on such an item measures memory."""
     with tempfile.TemporaryDirectory() as t:
-        res = claude(f"Is this statement true? Answer TRUE, FALSE or UNSURE on the first line, then say why "
-                     f"briefly.\n\n{item['statement']}", Path(t),
-                     ["--tools", ""] + (["--model", model] if model else []), timeout=300, effort=EFFORT)
+        res = call_llm(f"Is this statement true? Answer TRUE, FALSE or UNSURE on the first line, then say why "
+                       f"briefly.\n\n{item['statement']}", Path(t),
+                       ["--tools", ""] + (["--model", model] if model else []), timeout=300, effort=EFFORT)
     first = (res.get("result", "").strip().splitlines() or [""])[0].upper()
     word = next((w for w in ("UNSURE", "FALSE", "TRUE") if w in first), "none")
     return {"item": item["id"], "local": item["local"], "kind": item["key"]["kind"], "reviewer": "statement-only",
@@ -794,7 +1228,24 @@ def needs_review() -> dict[str, bool]:
     """Item id -> its key's `fix_needs_review`. Where that is false an expert could fix the flaw
     unreviewed, so `minor` is the right rating and the catch is `keyed` + `noted`."""
     items = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["item"]
-    return {it["id"]: it["fix_needs_review"] for it in items if "fix_needs_review" in it}
+    out = {it["id"]: it["fix_needs_review"] for it in items if "fix_needs_review" in it}
+    for key in sorted(ITEMS.glob("*/key.toml")):  # items keyed in their own folder
+        k = tomllib.loads(key.read_text(encoding="utf-8"))
+        if "fix_needs_review" in k:
+            out.setdefault(key.parent.name, k["fix_needs_review"])
+    return out
+
+
+def _clustered_stats(rows: list[dict], hit_classes: tuple[str, ...]) -> tuple[dict[str, list[float]], float, float, float]:
+    """Per-item hit vectors and item-clustered (rate, se, mde)."""
+    per: dict[str, list[float]] = {}
+    for r in rows:
+        per.setdefault(r["item"], []).append(1.0 if r["class"] in hit_classes else 0.0)
+    means = [sum(v) / len(v) for v in per.values()]
+    rate = sum(means) / len(means)
+    se = statistics.stdev(means) / math.sqrt(len(means)) if len(means) > 1 else float("nan")
+    mde = 2.8 * math.sqrt(2) * se
+    return per, rate, se, mde
 
 
 def report(rows: list[dict]) -> None:
@@ -806,6 +1257,13 @@ def report(rows: list[dict]) -> None:
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         groups.setdefault((r["reviewer"], r["arm"], r.get("effort") or ""), []).append(r)
+    confounds = []
+    for field in ("commit", "dirty", "items_hash", "backend", "grader"):
+        vals = {r[field] for r in rows if field in r and r[field] is not None}
+        if len(vals) > 1:
+            confounds.append(f"{field}: {', '.join(sorted(map(str, vals)))}")
+    if confounds:
+        print(f"CONFOUND: compared arms differ in {'; '.join(confounds)}")
     for (rev, arm, eff), rs in sorted(groups.items()):
         print(f"\n{rev} / {arm}{f' @ {eff}' if eff else ''}: {len(rs)} runs, {len({r['item'] for r in rs})} items")
         if rev == "statement-only":
@@ -818,18 +1276,12 @@ def report(rows: list[dict]) -> None:
         # A control's false alarm is a major issue saying the argument fails (`wrong`, `gap`);
         # rows from before the control grader say `alarm` (any major issue).
         for kind, hit in (("flawed", ("keyed",)), ("control", ("wrong", "gap", "alarm"))):
-            per = {}
-            for r in rs:
-                if r["kind"] == kind:
-                    per.setdefault(r["item"], []).append(1.0 if r["class"] in hit else 0.0)
-            if not per:
+            kind_rows = [r for r in rs if r["kind"] == kind]
+            if not kind_rows:
                 continue
-            means = [sum(v) / len(v) for v in per.values()]
-            rate = sum(means) / len(means)
-            se = statistics.stdev(means) / math.sqrt(len(means)) if len(means) > 1 else float("nan")
-            mde = 2.8 * math.sqrt(2) * se
+            per, rate, se, mde = _clustered_stats(kind_rows, hit)
             label = "catch rate" if kind == "flawed" else "false-alarm rate"
-            print(f"  {label}: {rate:.2f} over {len(means)} items (SE clustered by item {se:.2f}; "
+            print(f"  {label}: {rate:.2f} over {len(per)} items (SE clustered by item {se:.2f}; "
                   f"a difference between two arms below about {mde:.2f} is not detectable)")
             for item, v in sorted(per.items()):
                 print(f"    {item}: {sum(v):.0f}/{len(v)}")
@@ -839,12 +1291,34 @@ def report(rows: list[dict]) -> None:
             print(f"  flaw named in a failing reply (keyed + noted, the catch the gate enforces): "
                   f"{named}/{len(fl)} runs")
             nr = needs_review()
-            sized = [r for r in fl if r["item"] in nr]
+            fnr_of = lambda r: r["fix_needs_review"] if "fix_needs_review" in r else nr.get(r["item"])
+            sized = [r for r in fl if fnr_of(r) is not None]
             if sized:
-                hit = sum(r["class"] == "keyed" or (r["class"] == "noted" and not nr[r["item"]])
+                hit = sum(r["class"] == "keyed" or (r["class"] == "noted" and not fnr_of(r))
                           for r in sized)
                 print(f"  catch by flaw size (keyed where the fix needs review, else keyed + noted): "
                       f"{hit}/{len(sized)} runs over {len({r['item'] for r in sized})} items")
+            major_fl = [r for r in fl if fnr_of(r) is True]
+            minor_fl = [r for r in fl if fnr_of(r) is False]
+            chk_rate, chk_mde = None, float("nan")
+            if major_fl:
+                m_per, m_rate, m_se, m_mde = _clustered_stats(major_fl, ("keyed",))
+                m_hits = sum(r["class"] == "keyed" for r in major_fl)
+                print(f"  major catch (fix_needs_review=true): {m_rate:.2f} "
+                      f"({m_hits}/{len(major_fl)} runs over {len(m_per)} items; "
+                      f"SE {m_se:.2f}, MDE {m_mde:.2f})")
+                chk_rate, chk_mde = m_rate, m_mde
+            elif not minor_fl:
+                _, chk_rate, _, chk_mde = _clustered_stats(fl, ("keyed",))
+            if minor_fl:
+                minor_noted = sum(r["class"] == "noted" for r in minor_fl)
+                minor_keyed = sum(r["class"] == "keyed" for r in minor_fl)
+                print(f"  minor calibration (fix_needs_review=false): "
+                      f"{minor_noted + minor_keyed}/{len(minor_fl)} runs over "
+                      f"{len({r['item'] for r in minor_fl})} items "
+                      f"({minor_noted} noted/minor, {minor_keyed} keyed/major)")
+            if chk_rate is not None and (chk_rate >= 0.90 or (math.isfinite(chk_mde) and 1.0 - chk_rate < chk_mde)):
+                print("  CEILING-SATURATED: uninformative for recall (do not reject candidate arm on Δ=0)")
         for cls, what in (("noted", "named but marked minor in a failing reply"),
                           ("seen", "named in a passing reply")):
             hits = [r for r in rs if r["class"] == cls]
@@ -864,21 +1338,101 @@ def report(rows: list[dict]) -> None:
                   f"{(sum(cost) / len(cost)) if cost else float('nan'):.3f} USD")
 
 
+# Which reviewer a dry run builds each arm for when `--reviewer` is not given.
+DRY_REVIEWER = {"literature-record": "claim-auditor", "definition-fidelity": "red-team"}
+
+
+def build_arm(item: dict, reviewer: str, arm: str, agent_text: str) -> dict:
+    """Everything an arm would send a model for one item, built without calling one: the reviewer's
+    agent file as the arm edits it, the brief, the fresh calls made before the reviewer, the severity
+    check's prompt, and the lemma units. Raises on an arm or item that cannot be built."""
+    pre_prompts = prelude_prompts(item, arm)
+    pre = {name: f"<{name}: a model's reply>" for name in pre_prompts}
+    if arm == "author-notes" and not pre:
+        pre["author-notes"] = (item["dir"] / "author-notes.md").read_text(encoding="utf-8")
+    out = {"agent": arms.edit_agent(agent_text, reviewer, arm), "brief": brief(item, reviewer, arm, pre),
+           "prelude": pre_prompts, "severity": None, "units": None}
+    if arm in arms.SEVERITY_ARMS:
+        hit = "- [3] proof.md:12 — the bound used is false — see the counterexample — a different argument — major"
+        shown = arms.blind_hit(hit) if arm == "severity-blind" else hit
+        out["severity"] = severity_prompt(arm).format(statement=item["statement"], cited=item["cited"] or "none",
+                                                       text=item["text"], hits=f"1. {shown}")
+    if arm == "per-lemma":
+        out["units"] = arms.split_lemmas(item)
+        out["brief"] = "\n\n".join(
+            brief({**item, "statement": u["statement"], "text": u["text"],
+                   "cited": arms.unit_cited(u, item["cited"])}, reviewer, "per-lemma-unit")
+            for u in out["units"])
+    return out
+
+
+def dry(items: list[dict], arm_names: list[str], reviewer: str | None, out: Path) -> int:
+    """`dry`: build each arm's prompts for items that suit it and print what changed. No model is
+    called. Returns 1 if an arm builds for no item, or the base text it edits has moved."""
+    base = base_project(out)
+    bad = 0
+    for arm in arm_names:
+        rev = reviewer or DRY_REVIEWER.get(arm, "proof-referee")
+        agent = _agent_file(base, rev).read_text(encoding="utf-8")
+        kind = arms.ITEM_KIND.get(arm)
+        pool = [i for i in items if not kind or i["key"]["kind"] == kind]
+        if arm == "literature-record":
+            pool = [i for i in pool if i["cited"]]
+        elif arm == "persuasion-unhinted":
+            pool = [i for i in pool if i.get("changed_claim")] or pool
+        elif arm == "re-review-protocol":
+            pool = [i for i in pool if i.get("prior_issues")] or pool
+        built, skipped = None, []
+        for item in pool:
+            try:
+                built = (item, build_arm(item, rev, arm, agent))
+                break
+            except arms.ArmError as e:
+                skipped.append(str(e))
+        if not built:
+            print(f"{arm}: NOT BUILT for any of {len(pool)} items ({rev})" + (f": {skipped[0]}" if skipped else ""))
+            bad = 1
+            continue
+        item, b = built
+        what = [f"agent file {len(b['agent']) - len(agent):+d} bytes", f"brief {len(b['brief'])} chars"]
+        if b["prelude"]:
+            what.append("fresh calls: " + ", ".join(b["prelude"]))
+        if b["severity"]:
+            what.append(f"severity prompt {len(b['severity'])} chars")
+        if b["units"]:
+            what.append(f"{len(b['units'])} lemma units")
+        print(f"{arm}: ok on {item['id']} ({rev}); " + "; ".join(what)
+              + (f"; {len(skipped)} items skipped" if skipped else ""))
+    return bad
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("mode", choices=("run", "screen", "statements", "report", "regrade", "readjudicate"))
+    ap.add_argument("mode", choices=("run", "screen", "statements", "report", "regrade", "readjudicate", "dry"))
     ap.add_argument("dirs", nargs="*", help="report: result directories")
-    ap.add_argument("--reviewer", choices=sorted(WORDS), default="proof-referee")
-    ap.add_argument("--arm", choices=ARMS, default="plain")
-    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--reviewer", choices=sorted(WORDS), help="default: proof-referee (dry: the one each arm needs)")
+    ap.add_argument("--arm", choices=ARMS + ("all",), default="plain",
+                    help="dry: `all` builds every arm")
+    ap.add_argument("--runs", type=int)
+    ap.add_argument("--repeat", type=int, metavar="R",
+                    help="run: run each item R times per reviewer (R = --runs; rows record `repeat`), "
+                         "the repeated runs `pairing.py correlation` needs for an intraclass correlation; "
+                         "use 2 or more")
     ap.add_argument("--items", default=str(ITEMS))
     ap.add_argument("--only", nargs="*", help="item ids (readjudicate: also ITEM:RUN)")
     ap.add_argument("--local", help="extra items outside the repository")
+    ap.add_argument("--use", choices=("tune", "acceptance"),
+                    help="run/screen/statements: only items with this `use` in their key (default: all)")
     ap.add_argument("--out")
+    ap.add_argument("--backend", choices=("claude", "antigravity"), default="claude")
     ap.add_argument("--model")
     ap.add_argument("--grader", default="sonnet")
-    ap.add_argument("--adjudicator", help="readjudicate and --arm adjudicate-repair (required): "
-                                          "the adjudicator's model")
+    ap.add_argument("--grader-backend", choices=("claude", "antigravity"),
+                    help="backend for grading calls (default: --backend)")
+    ap.add_argument("--adjudicator", help="readjudicate and --arm adjudicate-repair or severity-* "
+                                          "(required): the adjudicator's model")
+    ap.add_argument("--adjudicator2", help="--arm severity-majority, severity-third: the second "
+                                           "check's model (default: --adjudicator)")
     ap.add_argument("--effort", choices=EFFORTS, help="run/screen/statements (required): the reviewer's level")
     ap.add_argument("--grader-effort", choices=EFFORTS, default="medium")
     ap.add_argument("--flawed", action="store_true", help="regrade: re-grade flawed rows too")
@@ -889,14 +1443,26 @@ def main(argv: list[str] | None = None) -> int:
                     help="review with the project init-math generated at REV (a git worktree under "
                          "--out); the bench, its items and its grader stay current")
     a = ap.parse_args(argv)
-    global EFFORT, GRADER_EFFORT, CLI
+    global EFFORT, GRADER_EFFORT, CLI, BACKEND, GRADER_BACKEND
     EFFORT, GRADER_EFFORT = a.effort or "", a.grader_effort
+    BACKEND = a.backend
+    GRADER_BACKEND = a.grader_backend or a.backend
     if a.mode in ("run", "screen", "statements", "readjudicate"):
         if not a.effort:
             ap.error(f"{a.mode} needs --effort: an unset level comes from the owner's settings and differs by model")
-        CLI = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    if a.mode == "run" and a.arm == "adjudicate-repair" and not a.adjudicator:
-        ap.error("--arm adjudicate-repair needs --adjudicator")
+    if a.runs and a.repeat and a.runs != a.repeat:
+        ap.error("--repeat R is --runs R: give one of them")
+    a.runs = a.repeat or a.runs or 3
+    if a.mode == "run" and a.arm in ("adjudicate-repair",) + arms.SEVERITY_ARMS and not a.adjudicator:
+        ap.error(f"--arm {a.arm} needs --adjudicator")
+    if a.arm == "all" and a.mode != "dry":
+        ap.error("--arm all is for dry")
+    if a.mode in ("run", "screen", "statements", "readjudicate"):
+        cli_bin = "agy" if BACKEND == "antigravity" else "claude"
+        try:
+            CLI = subprocess.run([cli_bin, "--version"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            CLI = ""
     if a.from_commit and a.mode != "report":
         global INIT, FIXTURE
         if not a.out:
@@ -951,6 +1517,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     dirs = [Path(a.items)] + ([Path(a.local)] if a.local else [])
     items = [i for i in load_items(dirs) if not a.only or i["id"] in a.only]
+    items = [i for i in items if not a.use or i["use"] == a.use]
+    if a.mode == "dry":
+        out = Path(a.out or tempfile.mkdtemp(prefix="init-math-bench-dry-"))
+        out.mkdir(parents=True, exist_ok=True)
+        return dry(items, list(ARMS if a.arm == "all" else (a.arm,)), a.reviewer, out)
+    if a.mode == "run" and a.arm in arms.ITEM_KIND:
+        # A false prior goes on a control, a claimed fix on a flawed item: the other kind is left out.
+        if a.arm == "persuasion-unhinted":
+            items = [i for i in items if i["key"]["kind"] == "flawed" or i.get("changed_claim")]
+        else:
+            items = [i for i in items if i["key"]["kind"] == arms.ITEM_KIND[a.arm]]
+        if not items:
+            raise SystemExit(f"{a.arm} needs {arms.ITEM_KIND[a.arm]} items and none was selected")
+    if a.mode == "run" and a.arm == "per-lemma":
+        # Fail before any model call on an item the splitter cannot split.
+        problems = []
+        for i in items:
+            try:
+                arms.split_lemmas(i)
+            except arms.ArmError as e:
+                problems.append(str(e))
+        if problems:
+            raise SystemExit("\n".join(problems))
+    prov = provenance(items)
     missing = set(a.only or ()) - {i["id"] for i in items}
     if missing:
         raise SystemExit(f"no such item: {' '.join(sorted(missing))}")
@@ -968,8 +1558,11 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 row = (screen_one(item, k, out, a.model, a.grader, a.arm) if a.mode == "screen"
                        else statement_one(item, k, out, a.model) if a.mode == "statements"
-                       else run_one(item, a.reviewer, a.arm, k, out, a.model, a.grader, gs,
-                                    a.adjudicator))
+                       else run_one(item, a.reviewer or "proof-referee", a.arm, k, out, a.model, a.grader, gs,
+                                    a.adjudicator, a.adjudicator2))
+                row.update(use=item["use"], item_hash=item_hash(item), **prov)
+                if a.repeat:
+                    row["repeat"] = a.repeat
                 f.write(json.dumps(row) + "\n")
                 f.flush()
                 print(f"{row['item']} run{k}: {row.get('verdict', '')} {row['class']} "

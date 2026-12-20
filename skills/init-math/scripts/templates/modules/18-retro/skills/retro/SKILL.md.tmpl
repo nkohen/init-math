@@ -1,27 +1,21 @@
 ---
 name: retro
-description: End-of-session retrospective — list the feedback the owner had to give (corrections, guardrails written into prompts, reasons only they knew), log it, and ask what standing structure would have produced that feedback without them. Offer it in one line at the end of every session in which the owner corrected or redirected you; load it when the owner accepts, or asks for a retro. Never mid-task.
+description: End-of-session retrospective — list the feedback the owner had to give (corrections, guardrails written into prompts, reasons only they knew), log it, and propose the standing changes that would have made it unnecessary. Offer it in one line at the end of every session in which the owner corrected or redirected you; load it when the owner accepts, or asks for a retro. Never mid-task.
 ---
 
 # Retrospective
 
-A reflection pass (the `reflect` skill) works from what was *logged*. A retro works from
-what {{owner}} had to *say*: every correction, prompt guardrail or missing reason is a
-place where the project's standing structure fell short. At the end of every session in
-which {{owner}} corrected or redirected you, offer one in a single line ("You corrected me
-on N points this session; run a retro?") and run it if {{owner}} accepts; an unanswered
-offer is declined. Run it at a stopping point. If, once you look, {{owner}} gave no
-substantive feedback, say so in one line and stop; never log an empty retro.
+At the end of any session where {{owner}} corrected or redirected you, offer in one line:
+`"You corrected me on N points this session; run a retro?"` (unanswered = declined). Run only
+at a stopping point; if no substantive feedback exists, say so in one line and stop.{{#if modules.reflect}}
+Ladder, lenses, and rule-budget background: `docs/discipline/reflection-loop.md`.{{/if}}
 
 ## 1. Gather the owner's messages
 
-The main evidence is this session's conversation.
-{{#if harness.is_claude}}
-To include earlier sessions since the last retro, read the owner's messages from the saved
-session transcripts. This prints only the owner's typed text, newest session last. It finds
-the time of the last retro itself (the latest `retro done at` journal line or `retro`
-proposal; with none, it reads every session), keeps only messages sent after that time, and
-skips the newest transcript, which is this session's (already in your context):
+Primary evidence is this session's conversation.
+{{#if harness.has.claude}}
+Read earlier sessions since the last retro from saved transcripts (owner text only, skipping
+this session's newest transcript):
 
 ```bash
 python3 - <<'EOF'
@@ -41,7 +35,8 @@ for line in q.open(encoding="utf-8") if q.exists() else []:
     except (ValueError, KeyError, TypeError):
         continue
 print("last retro:", time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since)) if since else "none")
-d = pathlib.Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+cfg = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")  # the configured config directory
+d = cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
 files = sorted(d.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)[:-1]  # the newest is this session
 for f in files:
     if f.stat().st_mtime < since:
@@ -72,105 +67,54 @@ for f in files:
 EOF
 ```
 
-Run it from the project root. If the directory does not exist, the transcripts are kept
-elsewhere on this machine; work from this session and the logs instead.
+Run from project root (if missing, work from this session and logs).
 {{else}}
-This harness's saved-session format is not documented, so other chats are not read
-directly. Several chats may run at once, and a retro is about this one, so read what this
-chat recorded (read only; `bin/journal --show-new` belongs to the reflection pass):
-
-```bash
-bin/journal --rows feedback
-bin/journal --rows friction
-bin/journal --rows journal
-```
-
-Use the friction rows with `source=owner`. Only when {{owner}} asks for a retro over other
-chats too, add `--all` to each and keep the rows since the last `RETRO` line (or the
-project's first commit, if there is none).
+Read this chat's logs (read-only; `--show-new` belongs to `reflect`):
+`bin/journal --rows feedback`, `bin/journal --rows friction` (`source=owner`),
+`bin/journal --rows journal` (add `--all` only if {{owner}} asks across chats).
 {{/if}}
-
-Skip anything already in `logs/feedback.jsonl` or logged as friction: the reflection loop
-already has it, and counting it twice inflates the cluster.
+Skip items already in `logs/feedback.jsonl` or logged as friction.
 
 ## 2. Label each item
 
-One line per item, faithful to {{owner}}'s words (no softening — the list is evidence).
-Start each with one label:
-
-- **Pre-emptive guardrail** — {{owner}} wrote an instruction into a prompt to stop
-  something *before* it happened ("read each file before moving it", "ask me before
-  deciding X"). The most valuable kind: the fix arrives already stated.
-- **Rationale** — {{owner}} supplied a reason recorded nowhere (why an artifact is kept,
-  what a step is for). The decision was answerable only because they were present.
-- **Reactive** — a correction or complaint after the fact.
-- **Self-observed** — you noticed it, {{owner}} did not complain, but it shaped what they
-  decided (a wrong premise they acted on).
-
-An item that fits none is written without a label; a wrong label is worse than none.
+One line per item in {{owner}}'s verbatim words:
+- **Pre-emptive guardrail**: instruction written into a prompt before failure.
+- **Rationale**: unrecorded reason only {{owner}} knew.
+- **Reactive**: correction or complaint after the fact.
+- **Self-observed**: unspoken wrong premise that shaped a decision (omit label if none fits).
 
 ## 3. Ask the counterfactual question
 
-> What reasonable change to this project's standing structure would have made it likely
-> that this feedback was produced without {{owner}}?
+> What reasonable change to standing structure would have produced this feedback without {{owner}}?
 
-- **Structure, not instances.** "Fix the thing they pointed at" is not an answer (that
-  presumably happened). Name the class: which doc, check, template field, convention or
-  workflow step would have caught every comment of this kind.
-- **Each answer names the items it would have absorbed.** An answer mapping to none is
-  speculation; drop it.
-- **They are predictions.** Present them as untested hypotheses, not findings.
-- **Each names its reader**: the agent or script that would meet it at the moment it
-  applies (the coordinator at session start, a named reviewer, a worker's brief template, a
-  hook or lint). A change nobody reads at that moment absorbs nothing.
-- **A correction that recurred despite a rule {{owner}} already accepted** gets a mechanism
-  (a lint, a hook, a reviewer's check), or the proposal deletes that rule. Never a second
-  sentence beside it (`docs/discipline/reflection-loop.md`, the ladder).
-- **A correction about how the agents work that {{owner}} has now given twice** is also
-  proposed as a line for `notes/procedures.md`, in their words.
+Rules: target a class (doc, check, template, convention) and name absorbed items; draft via
+both lenses (*how agents work* / *what a mathematician knows*); state scope (agent + stage),
+check (`script|reviewer|none`), and reader; reconcile with existing rules (`grep` first);
+recurrence despite an accepted rule → mechanism or delete rule; two identical workflow
+corrections → propose a `notes/procedures.md` line. Present as predictions, not findings.
 
 ## 4. Log before presenting
 
-So nothing is lost if the session ends now:
-
 ```bash
-bin/journal --add feedback "<their words, verbatim>" --kind correction --label <preemptive|rationale|reactive>
-bin/journal --propose "<change> — read by: <agent or script> — would have absorbed: <items> — costs: <cost>" --source retro
+bin/journal --add feedback "<verbatim words>" --kind correction --label <preemptive|rationale|reactive>
+bin/journal --propose "<change — read by: <reader> — would have absorbed: <items> — costs: <cost>>" --source retro \
+  --targets "<keyword>" --scope "<agent>, <stage>" --check script|reviewer|none \
+  --lens work|field --existing "none|merges <file>: <rule>|replaces <file>: <rule>"
 ```
 
-A `feedback` row's text is {{owner}}'s own words, copied from their message (cut to the
-sentences that carry the point, never paraphrased); what the item means goes in the label
-and the proposal. Scans read these rows as {{owner}}'s vocabulary. A self-observed item has
-no words of theirs: it goes in as a `journal` line (`--kind RETRO`), not a feedback row.
-One `feedback` row per item, one proposal per counterfactual (`--propose` queues it for
-{{owner}}'s decision and writes its `RETRO` journal line). Item type to
-`--kind`: pre-emptive guardrail, rationale and reactive items are `--kind correction`
-(with `--label` preemptive, rationale, reactive);
-something {{owner}} said worked well is `--kind praise`; a gate bypass is `--kind bypass`.
-An item that fits no label goes in as a `journal` line instead.
-
-Then mark the retro done, even when it proposed nothing, so the next retro starts here:
-
-```bash
-{{#if harness.is_claude}}
-bin/journal --add journal "retro done at $(date +%Y-%m-%dT%H:%M:%S): <n> items, <m> proposals" --kind RETRO
+Always-on additions (`AGENTS.md`{{#if harness.coordinator_file}}, `{{harness.coordinator_file}}`{{/if}}) also pass `--cuts "<what it removes>"`.
+Self-observed items use `bin/journal --add journal "..." --kind RETRO`; praise/bypass use
+`--kind praise|bypass`. Close with:
+{{#if harness.has.claude}}
+`bin/journal --add journal "retro done at $(date +%Y-%m-%dT%H:%M:%S): <n> items, <m> proposals" --kind RETRO`
 {{else}}
-bin/journal --add journal "retro done: <n> items, <m> proposals" --kind RETRO
+`bin/journal --add journal "retro done: <n> items, <m> proposals" --kind RETRO`
 {{/if}}
-```
 
-## 5. Present 2–4 changes
+## 5. Present 2–4 ranked changes
 
-Rank by how many items each would have absorbed. For each: what would improve, what it
-costs, and whether it is AUTO or ASK under `notes/reflect-autonomy-heuristics.md`. **Apply
-none of them unprompted** — {{owner}} decides, and an endorsed change is ordinary directed
-work from there. Reread your list as {{owner}} will, without this session's context, and
-spell out every reference to its events.
-
-Present them in one message, numbered, with the proposal ids, at the end of your reply, so
-{{owner}} can answer "yes to 1 and 3". Continue the numbering with any other proposal still
-pending (`bin/journal --pending`, from any chat), marked as earlier. Then run
-`bin/journal --shown`. Record each answer with `bin/journal --decide <id> yes|no`. A
-"continue" is not an answer: the proposals stay pending for the next retro or reflection
-pass. The journal, the proposal queue and your message are the retro's record: do not write
-it up in a separate notes file, where no one will decide it.
+Rank by absorbed items; note benefit, cost, and AUTO/ASK (`notes/reflect-autonomy-heuristics.md`).
+**Apply none unprompted.** Reread without session context, then list all pending proposals
+(`bin/journal --pending`) in one numbered list, run `bin/journal --shown`, and record
+answers with `bin/journal --decide <id> yes|no` (`continue` decides nothing). Do not write
+a separate notes file.

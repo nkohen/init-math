@@ -13,12 +13,13 @@ not file by file before each stamp. It is described below the table.
 | `check-changed` | once, before the first reviewer and before committing | runs the scans below that fit each changed file, once each, and prints one report grouped by file | 1 on a problem |
 | `hedge-scan` | on a draft, before the claim-auditor | strength words ("proved", "always", "for all"), headlines and summary lines first | 0 |
 | `hedge-scan --diff` | on staged changes, before committing | a hedge ("heuristically", an argued label) that the change removes; a plain `hedge-scan` cannot see what was removed | 0 |
+| `hedge-scan --tex` | on a `.tex` file after a polishing pass, before committing | each theorem, lemma, proposition, corollary or claim whose body differs from HEAD, or is new or gone; matched by `\label`, else by position | 0 |
 | `hedge-scan --paper` | on a manuscript (`.tex`/`.md`), before a reviewer or the owner reads it, and after repairs | phrases that concede more about the paper's novelty or contribution than the facts support ("merely recovers", "is already contained in", "a minor variant of", "we claim no originality"), citations or author-year names inside the abstract, a symbol table, what only the project knows (question, conjecture or attempt ids, `work/` or `wiki/` paths, "our internal notes"), and sentences that report a review ("passed review", a verdict word) | 0 |
 | `term-scan` | on a manuscript or a long reply, before it goes to the owner; in a whole-document pass | terms in none of the owner's own words, `GLOSSARY.md` or the common-word list (`bin/term-scan-words.txt`), with counts and first places | 0 (`--strict`: 1) |
 | `notation-register` | on a manuscript (main text first, then appendices), once per substantial revision | a table of the symbols defined, first definition, use counts; a symbol defined twice, or differently in an appendix, or never used | 0 (`--strict`: 1) |
 | `define-check` | on a document, before a reviewer or reader | invented codes (`F12`, `SB2`), made-up multi-letter names with subscripts (like `n_max` or `dim_K`), and acronyms, when neither the document nor GLOSSARY.md defines them | 0 (`--strict`: 1) |
 | `math-hygiene-scan` | on a proof-bearing document, before the proof-referee | setting hygiene, notation clashes, double end-of-proof marks, uncited "classical" claims, this field's rules | 0 (`--strict`: 1) |
-| `stale-status-scan` | after a fix that changed a claim, before re-dispatching a reviewer | the old wording surviving elsewhere. Run `bin/stale-status-scan --phrase "<old>" <files>`; add one `--phrase` per changed wording and list the document plus every file that may repeat the claim | 0 |
+| `stale-status-scan` | after a fix that changed a claim, before re-dispatching a reviewer (an edit made with the file-editing tool runs it on the edited file by itself; see Hooks) | the old wording surviving elsewhere. Run `bin/stale-status-scan --phrase "<old>" <files>`; add one `--phrase` per changed wording and list the document plus every file that may repeat the claim | 0 |
 | `scope-estimate-scan` | on a handoff, plan or write-up, before committing | difficulty and absence estimates ("multi-week", "from scratch", "out of scope") | 0 |
 | `link-check` | before committing a document with references | relative links and conjecture or question wikilinks that point nowhere | 1 on a problem |
 | `orphan-check` | before committing a new artifact | artifacts no index names | 1 on a problem |
@@ -29,7 +30,22 @@ not file by file before each stamp. It is described below the table.
 - **hedge-scan.** The body of a finding is usually honest; the headline over-reads it,
   because headlines are written last and read alone. A reviewer then fails the document on
   the header. Match each headline to the most hedged body claim it summarizes before the
-  review. Anti-scope: a strength word in the body that its evidence supports is fine.
+  review. Anti-scope: a strength word in the body that its evidence supports is fine. A
+  known-results entry header is not flagged (it states the source's result). A line that
+  quantifies over a named list ("all six hosts") is listed under `[LIST]`: check the claim
+  against each item. Words the project uses in another sense (the crypto "classical") go in
+  `project.toml [scans] allow_words`, which `math-hygiene-scan` reads too.
+- **hedge-scan --diff, drift.** Drift in mathematics is usually a dropped hypothesis, not a
+  stronger verb. The scan also reports a removed scope qualifier ("assuming GRH", "for n
+  sufficiently large", "in characteristic 0", "almost all") that no added line carries, and a
+  citing line whose theorem number or arXiv version changed with no change to the known-results
+  record that holds it. Restore the qualifier, or say in the commit why the scope no longer
+  needs it; re-read the source before moving a citation. Anti-scope: a qualifier moved or
+  reworded elsewhere in the commit is not reported.
+- **hedge-scan --tex.** A polishing pass edits statements as well as prose. Run it on the
+  `.tex` file after the pass and read each listed statement against its old wording; a
+  changed hypothesis or bound is a change to the result, which goes through the reviewers.
+  Anti-scope: a reflowed or re-commented statement is not listed.
 - **hedge-scan --paper.** A reader has public sources only, and a paper's review status lives in
   the project's checkpoints, never in the paper: the scan flags project ids, project paths and
   references to internal notes, and sentences that report a review. Fix one by citing the
@@ -74,7 +90,12 @@ not file by file before each stamp. It is described below the table.
   hits with no correction marker nearby (places you forgot to update), and the `~~` bucket,
   the hits that sit next to a correction marker (a ~~strikethrough~~, REFUTED, SUPERSEDED
   and the like). Read the `~~` bucket too: a stale claim can survive inside the correction
-  that supersedes it.
+  that supersedes it. It ignores case and spacing, accepts a directory (its `.md`, `.tex` and
+  `.txt` files), tags each hit with the phrase that matched when you give several `--phrase`
+  flags, and skips the wording you name with `--keep "<new wording>"` (the fix that widened
+  the phrase). After each edit made with the file-editing tool a hook runs it for you on the edited
+  file (see Hooks); run it by hand for edits made by a shell command or a script, and for the
+  other files that may repeat the claim.
 - **scope-estimate-scan.** "This needs weeks" or "this is not in the library" can stop
   work that would have taken an hour. Before writing such an estimate, run one search or
   one reduction attempt; if the estimate is inherited, say where it came from. The scan
@@ -126,3 +147,18 @@ retry through. A fourth nudge fires when a reviewer is re-dispatched on a file t
 since its last review with no stale-status-scan since the change. Each of the four refuses
 once per distinct set of problems and lets an identical retry through. Bypasses: `DEFINE_CHECK_OK=1`,
 `ORPHAN_CHECK_OK=1`, `BACKLINK_CHECK_OK=1`, `STALE_SCAN_OK=1`, or `HOOKS_QUIET=1` for all.
+
+**The automatic stale scan.** After every edit made with the file-editing tool (an edit, a rewrite or a patch), a
+fifth hook, `stale-scan-after-edit`, runs `stale-status-scan` on the edited `.md`, `.tex` or
+`.txt` file, with no model call. Its phrases are the wording the edit removed: each removed
+span of three words or more, and a shorter one (a changed number or quantifier) widened with
+the unchanged words beside it to three ("supported for all n" to "supported for n < 100"
+scans "for all n"); at most forty per edit. The new wording is passed as `--keep`. If an old
+phrase still appears with no correction marker nearby, it lists the file, the phrase and the
+line numbers: update them or confirm they are meant to stay. Otherwise it says nothing. Either
+way it records the scan, so the re-dispatch nudge stays quiet for that edit. It records nothing
+for an edit it could not cover in full (only common words changed, such as "a" for "the", or
+more than forty phrases), and then no later automatic scan records that file until you run the
+scan by hand. Not covered: edits made by a shell command or a script, and the other files that
+may repeat the claim (an index row, a summary): for those run the scan by hand, as above.
+Bypass: `STALE_AUTO_SCAN_OK=1` or `HOOKS_QUIET=1`.

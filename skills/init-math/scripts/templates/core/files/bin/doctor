@@ -23,7 +23,8 @@ The checks:
     none of .codex/: no settings, no hooks), and the main thread runs on the model
     .codex/config.toml names (Codex reports it to hooks);
   * subagents run as this project's agents: once logs/usage.jsonl records subagents, at
-    least one ran as an agent defined in .codex/agents/ or .claude/agents/;
+    least one ran as an agent defined in .codex/agents/, .claude/agents/ or
+    .agents/plugins/*-agents/agents/;
   * nothing worth keeping lives only in a git-ignored scratch/ folder (a WARN: a .tex or .bib
     file, or a Markdown file with a proof or theorem in it, is in no commit; briefs never count);
   * TeX is installed where the agent runs: a Linux (or macOS, or native Windows) TeX on PATH. A WARN when
@@ -63,7 +64,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ALIVE = "harness-hooks-seen"
 FRESH_S = 180        # a stamp this young: a hook ran for this very command
 RECENT_S = 3600      # a stamp this young, or from this session: the hooks are running
-SESSION_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
+SESSION_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+               "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
 PENDING = "doctor-hooks-unconfirmed"   # when a run found no stamp (the second such run fails)
 
 Result = tuple[str, str, str]  # (PASS | WARN | FAIL | INFO, check, detail)
@@ -91,13 +93,50 @@ def current_session(env=None) -> str:
     return next((str(env[k]) for k in SESSION_ENV if env.get(k)), "")
 
 
-def check_hooks(root: Path, now: float, session: str = "", harness: str = "") -> tuple[Result, dict]:
+def detect_live_harness(env=None) -> str:
+    """Identify which harness invoked this process from its environment variables."""
+    env = os.environ if env is None else env
+    if env.get("ANTIGRAVITY_CONVERSATION_ID") or env.get("ANTIGRAVITY_VSCODE_HOST") or env.get("ANTIGRAVITY_AGENT"):
+        return "antigravity"
+    if env.get("CLAUDE_CODE_SESSION_ID") or env.get("CLAUDE_SESSION_ID") or env.get("CLAUDECODE"):
+        return "claude"
+    if env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"):
+        return "codex"
+    return ""
+
+
+def _configured_harnesses(proj: dict) -> list[str]:
+    hs = proj.get("harnesses")
+    if isinstance(hs, list) and hs:
+        return [str(h) for h in hs if h]
+    h = proj.get("harness")
+    return [str(h)] if h else []
+
+
+def check_hooks(root: Path, now: float, session: str = "", harness: str = "",
+                live_harness: str = "") -> tuple[Result, dict]:
     name = "hooks are running"
     state = root / "logs" / "state"
+    target = live_harness or (harness if harness in ("claude", "codex", "antigravity") else "")
     try:
-        rec = json.loads((state / ALIVE).read_text())
-        age = now - float(rec.get("epoch") or 0)
+        raw_rec = json.loads((state / ALIVE).read_text())
+        if not isinstance(raw_rec, dict):
+            raw_rec = {}
     except (OSError, ValueError, TypeError, AttributeError):
+        raw_rec = {}
+    if target:
+        by_h = raw_rec.get("by_harness") if isinstance(raw_rec.get("by_harness"), dict) else {}
+        if isinstance(by_h.get(target), dict):
+            rec = by_h[target]
+        elif raw_rec.get("harness") == target:
+            rec = raw_rec
+        else:
+            rec = {}
+    else:
+        rec = raw_rec
+    try:
+        age = now - float(rec.get("epoch") or 0) if rec else None
+    except (ValueError, TypeError):
         rec, age = {}, None
     mine = bool(session) and session in (rec.get("session"), rec.get("main_session"))
     if rec and age is not None and (age <= RECENT_S or mine):
@@ -107,7 +146,7 @@ def check_hooks(root: Path, now: float, session: str = "", harness: str = "") ->
             pass
         how = ("a hook ran for this command" if age <= FRESH_S else
                "a hook ran in this session" if mine else f"the last hook ran {int(age // 60)} min ago")
-        return (("PASS", name, f"{rec.get('harness', '?')} hooks are live ({how})"), rec)
+        return (("PASS", name, f"{rec.get('harness', target or '?')} hooks are live ({how})"), rec)
     # No hook seen in this session or the last hour. The first run only warns: the session may
     # not have started its hooks yet. A second run within the hour, still none, fails.
     try:
@@ -121,7 +160,7 @@ def check_hooks(root: Path, now: float, session: str = "", harness: str = "") ->
             (state / PENDING).write_text(f"{now}\n")
         except OSError:
             pass
-    codex = harness != "claude"   # the Codex-only advice is also shown when the harness is unknown
+    codex = target == "codex" or (not target and harness != "claude" and harness != "antigravity")
     earlier = "" if age is None else f" (the last one ran {int(age // 3600)} h ago, in an earlier session)"
     if not again:
         return (("WARN", name,
@@ -173,9 +212,28 @@ def check_model(root: Path, rec: dict) -> Result:
             "not loaded (an untrusted folder), or the model was switched for this session")
 
 
+def check_antigravity_model(root: Path, rec: dict) -> Result:
+    """Report the live Antigravity main-thread model vs configured strong tier."""
+    cfg = _toml(root / "project.toml")
+    tiers = cfg.get("tiers") if isinstance(cfg.get("tiers"), dict) else {}
+    ag_tiers = tiers.get("antigravity") if isinstance(tiers.get("antigravity"), dict) else tiers
+    strong = str(ag_tiers.get("strong") or "inherit")
+    got = str(rec.get("main_model") or "")
+    if not got:
+        return ("INFO", "Antigravity main model",
+                "not reported by hooks (choose your strongest model in Antigravity or `agy --model`)")
+    if strong in ("inherit", "pro", "flash", "flash_lite"):
+        return ("INFO", "Antigravity main model", f"{got} (strong tier: {strong})")
+    if got == strong:
+        return ("PASS", "Antigravity main model", got)
+    return ("WARN", "Antigravity main model", f"running on {got}, configured {strong}")
+
+
 def agent_names(root: Path) -> set[str]:
     names = {p.stem for p in (root / ".codex" / "agents").glob("*.toml")}
     names |= {p.stem for p in (root / ".claude" / "agents").glob("*.md")}
+    names |= {p.stem for p in (root / ".agents" / "plugins").glob("*-agents/agents/*.md")}
+    names |= {p.stem for p in (root / ".agents" / "agents").glob("*.md")}
     return names
 
 
@@ -448,14 +506,20 @@ def check_writeups(root: Path) -> Result:
     return ("PASS", name, f"{len(papers)} paper(s)")
 
 
-def run_checks(root: Path, cwd: Path, now: float, codex_home: Path, session: str = "") -> list[Result]:
-    harness = str(_toml(root / "project.toml").get("project", {}).get("harness", ""))
+def run_checks(root: Path, cwd: Path, now: float, codex_home: Path, session: str = "",
+               live_harness: str | None = None) -> list[Result]:
+    proj = _toml(root / "project.toml").get("project", {})
+    harnesses = _configured_harnesses(proj)
+    harness = str(proj.get("harness", ""))
+    live = detect_live_harness() if live_harness is None else live_harness
     out = [check_folder(root, cwd)]
-    hooks, rec = check_hooks(root, now, session, harness)
+    hooks, rec = check_hooks(root, now, session, harness, live_harness=live)
     out.append(hooks)
-    if harness == "codex":
+    if live == "codex" or (not live and "codex" in harnesses):
         out.append(check_codex_trust(root, codex_home))
         out.append(check_model(root, rec))
+    if live == "antigravity" or (not live and "antigravity" in harnesses):
+        out.append(check_antigravity_model(root, rec))
     out.append(check_agents(root))
     out.append(check_scratch(root))
     out.append(check_tex(root))
@@ -648,8 +712,8 @@ def selftest() -> int:
 
         H = "hooks are running"
 
-        def statuses(cwd=root, at=now, session=""):
-            return {n: s for s, n, _ in run_checks(root, cwd, at, home, session)}
+        def statuses(cwd=root, at=now, session="", live_harness=""):
+            return {n: s for s, n, _ in run_checks(root, cwd, at, home, session, live_harness=live_harness)}
 
         pending = root / "logs" / "state" / PENDING
         s = statuses(cwd=Path(t))  # wrong folder, no hooks yet, no trust record
@@ -720,7 +784,7 @@ def selftest() -> int:
         os.utime(old, (now - 30 * 86400, now - 30 * 86400))
         (sc / "lemma-notes.md").write_text("# Notes\n\nLemma 1. Every x has a y.\n\nProof. Take z. \u220e\n")
         (sc / "plain-notes.md").write_text("Nothing to see: the proof is left open here.\n")
-        s = {n: (st, d) for st, n, d in run_checks(root, root, now, home)}
+        s = {n: (st, d) for st, n, d in run_checks(root, root, now, home, live_harness="")}
         st, d = s["nothing worth keeping only in scratch/"]
         if st != "WARN" or "paper.tex" not in d or "lemma-notes.md" not in d or "2 file(s)" not in d \
                 or any(x in d for x in ("old.py", "brief.md", "plain-notes.md")):
@@ -752,6 +816,42 @@ def selftest() -> int:
         (root / "project.toml").write_text('[project]\nharness = "claude"\n')
         if "Codex trusts this folder" in statuses():
             bad.append("the Codex checks must not run on Claude Code")
+
+        # Antigravity & dual Claude+Antigravity checks
+        (root / ".agents" / "plugins" / "proj-agents" / "agents").mkdir(parents=True)
+        (root / ".agents" / "plugins" / "proj-agents" / "agents" / "proof-referee.md").write_text(
+            "---\nname: proof-referee\nmodel: inherit\ntools:\n  - read_file\n---\nBody\n")
+        if "proof-referee" not in agent_names(root):
+            bad.append("Antigravity plugin agents must be discovered in agent_names()")
+        if current_session({"ANTIGRAVITY_CONVERSATION_ID": "ag-cid-1"}) != "ag-cid-1":
+            bad.append("current_session must read ANTIGRAVITY_CONVERSATION_ID")
+        if detect_live_harness({"ANTIGRAVITY_CONVERSATION_ID": "ag-cid-1"}) != "antigravity":
+            bad.append("detect_live_harness must detect Antigravity")
+
+        (root / "project.toml").write_text(
+            '[project]\nharness = "claude"\nharnesses = ["claude", "antigravity"]\n'
+            '[tiers.antigravity]\nstrong = "inherit"\nworker = "flash"\n')
+        pending.unlink(missing_ok=True)
+        (root / "logs" / "state" / ALIVE).write_text(json.dumps({
+            "harness": "claude", "epoch": now - 5, "main_model": "opus",
+            "by_harness": {"claude": {"harness": "claude", "epoch": now - 5, "session": "c1", "main_model": "opus"}}
+        }))
+        dual_ag = {n: (st, d) for st, n, d in run_checks(root, root, now, home, "ag-1", live_harness="antigravity")}
+        if dual_ag[H][0] != "WARN":
+            bad.append(f"a Claude-only stamp must not satisfy an Antigravity session: {dual_ag[H]}")
+        if "Codex trusts this folder" in dual_ag or "Antigravity main model" not in dual_ag:
+            bad.append(f"dual claude+antigravity checks unexpected: {dual_ag}")
+        pending.unlink(missing_ok=True)
+        (root / "logs" / "state" / ALIVE).write_text(json.dumps({
+            "harness": "antigravity", "epoch": now - 5, "session": "ag-1",
+            "by_harness": {
+                "claude": {"harness": "claude", "epoch": now - 50, "session": "c1"},
+                "antigravity": {"harness": "antigravity", "epoch": now - 5, "session": "ag-1", "main_model": "gemini-4-neon-high"},
+            }
+        }))
+        dual_ag2 = {n: (st, d) for st, n, d in run_checks(root, root, now, home, "ag-1", live_harness="antigravity")}
+        if dual_ag2[H][0] != "PASS" or "gemini-4-neon-high" not in dual_ag2["Antigravity main model"][1]:
+            bad.append(f"healthy Antigravity stamp in dual project failed: {dual_ag2}")
     for b in bad:
         print("SELFTEST FAIL", b)
     print(f"doctor selftest: {'ok' if not bad else f'{len(bad)} failed'}")

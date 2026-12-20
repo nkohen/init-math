@@ -182,10 +182,17 @@ def cmd_append(root: Path, args) -> int:
     if args.force:  # drop this key+quantity from the target table, then write the new row
         mine = {r["_line"] for r in same if r["_table"] == target}
         lines = [ln for i, ln in enumerate(lines, start=1) if i not in mine]
+        old_vals = [r["value"] for r in same if r["_table"] == target]
         for r in same:
             if r["_table"] != target and r["value"] != val:
                 print(f"warning: {rel(root, r['_table'])}:{r['_line']} still holds {r['value']!r}",
                       file=sys.stderr)
+        fb = root / "logs" / "feedback.jsonl"
+        fb.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "kind": "bypass",
+               "text": f"cache --force: {rel(root, target)} {key} {qty}={val!r} (replaced {old_vals})"}
+        with open(fb, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, sort_keys=True) + "\n")
     lines.append(new_line)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"appended to {rel(root, target)}")
@@ -252,6 +259,9 @@ def selftest() -> int:
         checks.append(("-0.5 and -1e-3 are accepted as values", rc == 0 and rc2 == 0))
         rc, out = run("append", "cache/results/neg.tsv", "-2", "4", "slope", "-inf", "hand", "--force")
         checks.append(("a key starting with - is accepted, with --force after it", rc == 0))
+        fb_lines = (root / "logs/feedback.jsonl").read_text().splitlines() if (root / "logs/feedback.jsonl").exists() else []
+        checks.append(("--force overwrite is logged to logs/feedback.jsonl",
+                       any("cache --force:" in ln for ln in fb_lines)))
         rc, out = run("lookup", "5", "6", "--quantity", "slope")
         checks.append(("the stored negative value reads back", rc == 0 and "slope\t-3/5" in out))
         rc, out = run("lookup", "-2", "4")

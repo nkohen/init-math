@@ -6,6 +6,7 @@
 - **satellite**: a smaller, independently interesting question around an active one (`satellite_of: Q<nnn>`), whose answer would supply a tool or a case the main question needs. While `[questions] satellites = true`, an open satellite of an active question is eligible for work without activation.
 - **active**: a question's status once the owner has approved it (recorded in `activated-by:`). Only active questions generate work.
 - **parked**: a question that is still open but not being pursued.
+- **withdrawn**: a question taken out of work with its whole subtree (every satellite and special case below it) by one frontmatter line, `withdrawn: YYYY-MM-DD <reason>`; the statuses stay, and deleting the line restores them. The coordinator may withdraw a subtree an agent proposed; an active question is parked only by the owner.
 - **answered**: a question whose answer is recorded in its file.
 - **activated-by**: the frontmatter line filled with the owner's name when a question is made active, by the owner or by an agent the owner asked in the conversation. An empty value on an active question is an error.
 - **allocation order**: the order of the questions in `wiki/questions/_index.md`; earlier questions get more of the work, and every active question gets some in each working session unless the owner says otherwise. Set by the owner.

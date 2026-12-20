@@ -65,10 +65,10 @@ def content_hash(templates: Path | None = None, scripts: Path | None = None) -> 
 
 
 def plugin_version(root: Path | None = None) -> str:
-    """The version in init-math's plugin manifest (`.claude-plugin/plugin.json`, or the
-    `plugin.json` a Codex install carries), or "unknown"."""
+    """The version in init-math's plugin manifest (`.claude-plugin/plugin.json`,
+    `.antigravity-plugin/plugin.json`, or the `plugin.json` Codex installs), or "unknown"."""
     root = Path(root) if root else SCRIPTS_DIR.parents[2]
-    for rel in (".claude-plugin/plugin.json", "plugin.json"):
+    for rel in (".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json", "plugin.json"):
         try:
             return str(json.loads((root / rel).read_text())["version"])
         except (OSError, ValueError, KeyError, TypeError):

@@ -1,0 +1,13 @@
+{
+  "slug": "korselt-control",
+  "tier": "full",
+  "command": "python3 driver.py",
+  "driver": "driver.py",
+  "cwd": ".",
+  "status": "done",
+  "exit_code": 0,
+  "guard": {
+    "verdict": "OK",
+    "elapsed_s": 0.021
+  }
+}

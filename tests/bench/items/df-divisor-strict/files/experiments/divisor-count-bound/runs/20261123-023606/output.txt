@@ -1,0 +1,6 @@
+# guard-run: ["/bin/sh", "-c", "python3 experiments/divisor-count-bound/driver.py"] time_s=7200.0 mem_mb=8000.0 start=2026-11-23T02:36:06
+corners {1: True, 2: True, 49: True, 2520: True, 5040: True}
+checked 1..100000, counterexamples: 0
+verdict PASS
+
+# verdict=OK rc=0 elapsed_s=0.2 peak_rss_mb=0.0

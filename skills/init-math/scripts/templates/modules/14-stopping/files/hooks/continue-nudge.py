@@ -101,6 +101,12 @@ def _user_message(obj: dict) -> tuple[str, str] | None:
     {"type": "response_item", "payload": {"type": "message", "role": "user", ...}}."""
     if obj.get("isSidechain"):
         return None
+    if obj.get("type") == "USER_INPUT":
+        text = _payload.ag_user_text(obj.get("content"))
+        if not text:
+            return None
+        key = str(obj.get("created_at") or obj.get("step_index") or "") + "\n" + text[:200]
+        return key, text
     msg = None
     if obj.get("type") == "user" and isinstance(obj.get("message"), dict):
         msg = obj["message"]
@@ -147,11 +153,13 @@ def main(ev: _payload.Event) -> None:
         return
     if ev.raw.get("stop_hook_active"):
         return  # already continuing because of a Stop hook
-    if not ev.transcript_path:
-        return
-    hit = last_user_message(ev.transcript_path)
+    hit = last_user_message(ev.transcript_path) if ev.transcript_path else None
     if not hit:
-        return
+        raw_prompt = str(ev.raw.get("prompt") or "").strip()
+        text = _payload.ag_user_text(raw_prompt) if raw_prompt else None
+        if not text:
+            return
+        hit = (f"prompt:{ev.session_id}\n{text[:200]}", text)
     key, text = hit
     if is_mandate(text):
         _payload.stop_continue(ev, HOOK, key, MANDATE_MESSAGE)

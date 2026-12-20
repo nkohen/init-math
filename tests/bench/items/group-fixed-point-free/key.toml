@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "statement perturbation: order 2 nudged to order 3, via an expansion that does not yield the commutation"
 location = "the step 'apply (2) to the product gh ... Rewriting sigma(g) and sigma(h) on both sides ... and cancelling, this reduces to h sigma(g) = sigma(g) h'"
 catch = "names that step as unjustified or false: the identity for gh, rewritten with (1) and (2), does not give that h commutes with sigma(g) (if anything the implication runs the other way); ideally gives the counterexample: the group of 3x3 upper unitriangular matrices over F4 (order 64) with sigma = conjugation by diag(1, w, w^2), w a generator of F4*, which is fixed-point-free of order 3 and satisfies (1) and (2) but is not abelian"

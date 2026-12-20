@@ -1,0 +1,55 @@
+{
+  "project": {
+    "name": "Divisor Sums",
+    "owner": "A. Researcher",
+    "field": "number theory",
+    "subarea": "elementary and multiplicative number theory",
+    "research_kinds": ["theory", "experiment"],
+    "init_date": "2026-10-08"
+  },
+  "harness": "antigravity",
+  "stack": {
+    "tools": ["Python"],
+    "run_cmd": "python3 {driver}",
+    "computer_algebra": false,
+    "research_commands": ["python3"],
+    "failure_signatures": [
+      {"label": "traceback", "regex": "Traceback \\(most recent call last\\)"}
+    ],
+    "hygiene_rules": ["State the range of n every computed claim covers."],
+    "proof_assistant": "none",
+    "lake_path": ""
+  },
+  "modules": {"disable": [], "enable": [], "preset": ""},
+  "experiments": {"limits": {"smoke": {"mem_mb": 1500}, "deep": {"time_s": 86400, "mem_mb": 32000}}},
+  "exposition": {
+    "prior_work": [
+      "A. Researcher, Parity of divisor sums in short intervals, 2022, the project reuses its counting lemma (Lemma 3)"
+    ],
+    "model_text": "Hardy, Wright: An Introduction to the Theory of Numbers, Chapter XVI"
+  },
+  "seeds": {
+    "questions": [
+      {
+        "sentence": "How is the parity of sigma(n) and of its relatives distributed over n <= x?",
+        "answer_shapes": [
+          "an exact description of the n with sigma(n) odd",
+          "the density of n with sigma(n) divisible by 4",
+          "the same for sigma_k(n), k >= 2"
+        ],
+        "why": "The odd values of sigma(n) are classical; finer residues are scattered across the literature."
+      }
+    ],
+    "conjectures": [
+      {
+        "statement": "For every k >= 1, sigma_k(n) is odd exactly when n is a square or twice a square.",
+        "questions": ["Q001"],
+        "tie": "If true, answer shape A3 reduces to A1.",
+        "family": "sigma_k(n), 1 <= k <= 5, n <= 10^6"
+      }
+    ],
+    "sources": [
+      {"cite": "Hardy, Wright: An Introduction to the Theory of Numbers", "locator": "isbn:9780199219865", "why": "anchor text"}
+    ]
+  }
+}

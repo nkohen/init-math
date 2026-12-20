@@ -5,3 +5,13 @@ main_branches = ["main", "master"]
 nudge_git_add_all = true
 # Nudge on in-place `sed -i` / `perl -i` edits of .md / .tex / .txt files.
 nudge_inplace_docs = true
+# Refuse a scripted write (redirect, tee, sed -i, cp or mv over it, a python write) to a git-tracked .md file.
+block_scripted_doc_writes = true
+# Nudge on a recursive search of the owner's home folder outside the project.
+nudge_home_search = true
+# Refuse the owner's git user.email in a network request.
+block_email_in_request = true
+# Push each commit to backup_remote in the background (.githooks/post-commit). The owner's
+# decision: off until they set it to true.
+backup_push = false
+backup_remote = "origin"

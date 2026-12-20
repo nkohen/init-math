@@ -1,0 +1,1 @@
+Let $E$ be a metric space and let $(f_n)_{n \ge 1}$ be a sequence of continuous functions $f_n : E \to \mathbb{R}$ converging uniformly on $E$ to $f : E \to \mathbb{R}$. Then $f$ is continuous on $E$.

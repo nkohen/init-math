@@ -7,7 +7,8 @@ The command's output passes through unchanged (stdout and stderr merged). Every 
 seconds a line `[heartbeat] elapsed=... last: <last output line>` goes to stderr, so a
 long run is never silent. If the command prints nothing new for STALL seconds, a
 `[heartbeat] STALL` line is printed; with --kill-on-stall the command is stopped and
-heartbeat exits 125. Otherwise heartbeat exits with the command's own exit code.
+heartbeat exits 125. Otherwise heartbeat exits with the command's own exit code; a command that
+a signal killed gives 128 + the signal number (137 for KILL), never 0.
 
 Defaults: --tick 30 (env HB_TICK_S), --stall 300 (env HB_STALL_S), --log none (env HB_LOG).
 selftest: yes
@@ -90,7 +91,11 @@ def run(cmd: list[str], tick: float, stall: float, kill_on_stall: bool, log: str
     th.join(2)
     if logf:
         logf.close()
-    return proc.returncode
+    rc = proc.returncode
+    if rc < 0:  # killed by a signal: the shell's code (128 + signal), never a bare negative
+        print(f"[heartbeat] the command was killed by signal {-rc}", file=sys.stderr, flush=True)
+        rc = 128 - rc
+    return rc
 
 
 def selftest() -> int:
@@ -105,6 +110,10 @@ def selftest() -> int:
         assert "step 2" in r.stdout, r.stdout
         assert "[heartbeat] elapsed=" in r.stderr, r.stderr
         assert "step 1" in open(log).read()
+        r = subprocess.run([py, me, "--tick", "0.2", "--stall", "30", "--", py, "-c",
+                            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"],
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 137 and "killed by signal 9" in r.stderr, ("signal kill", r.returncode, r.stderr)
         r = subprocess.run([py, me, "--tick", "0.2", "--stall", "0.5", "--kill-on-stall", "--",
                             py, "-c", "import time; print('start', flush=True); time.sleep(20)"],
                            capture_output=True, text=True, timeout=30)

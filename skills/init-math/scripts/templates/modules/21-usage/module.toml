@@ -16,6 +16,7 @@ event = "Stop"
 [[hooks]]
 script = "hooks/usage-log.py"
 event = "SubagentStop"
+harnesses = ["claude", "codex"]   # Antigravity fires Stop in children; _payload renames to SubagentStop
 
 [[hooks]]
 script = "hooks/usage-log.py"

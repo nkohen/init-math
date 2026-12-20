@@ -29,7 +29,8 @@ from renderer import render  # noqa: E402
 from renderer.answers import load_answers, validate  # noqa: E402
 
 FIX = ROOT / "tests/fixtures"
-FIXTURES = ("answers-claude-lean.json", "answers-codex-theory.json")
+FIXTURES = ("answers-claude-lean.json", "answers-codex-theory.json",
+            "answers-antigravity-lean.json", "answers-dual-claude-antigravity.json")
 FORBIDDEN = re.compile(r"/Users/|/home/")
 TAG = re.compile(r"\{\{[#/!]?[a-zA-Z_.@!]")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
@@ -67,6 +68,18 @@ def build_templates(ids: list[str], dest: Path) -> list[str]:
     return done
 
 
+def leave_out(mods: list, ids: list[str]) -> list[str]:
+    """The modules switched off when `ids` are left out: them and, transitively, every module
+    that depends on one of them (tests/behavior/run.py --without uses this too)."""
+    off = set(ids)
+    grew = True
+    while grew:
+        more = {m.id for m in mods if m.id not in off and off & set(m.depends)}
+        off |= more
+        grew = bool(more)
+    return sorted(off)
+
+
 def answers(fx: str, mods: list, disable: list[str]) -> dict:
     a = json.loads((FIX / fx).read_text())
     a["modules"]["disable"] = disable
@@ -88,16 +101,18 @@ def check_output(out: Path, label: str) -> None:
                     continue
                 if not (out / rel).parent.joinpath(t.split("#")[0]).resolve().exists():
                     problems.append(f"{label}: dangling link {rel} -> {t}")
-    # Every hook script shipped must be registered with the harness (else it is dead weight).
-    cfg = next((out / c for c in (".claude/settings.json", ".codex/hooks.json") if (out / c).exists()), None)
-    reg = cfg.read_text() if cfg else ""
+    # Every hook script shipped must be registered with at least one harness (else it is dead weight).
+    cfgs = [(out / c).read_text() for c in (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json")
+            if (out / c).exists()]
+    reg = "\n".join(cfgs)
     for h in sorted((out / "hooks").glob("*.py")) if (out / "hooks").is_dir() else []:
         if not h.name.startswith("_") and f"hooks/{h.name}" not in reg:
             problems.append(f"{label}: hooks/{h.name} is emitted but not registered"
-                            " (put a one-harness hook under files/@<harness>/)")
+                            " (put a harness-specific hook under files/@<harness>/)")
+    budget = 24000 if (out / ".agents/hooks.json").exists() else BUDGET
     n = len((out / "AGENTS.md").read_bytes())
-    if n > BUDGET:
-        problems.append(f"{label}: AGENTS.md is {n} bytes (> {BUDGET})")
+    if n > budget:
+        problems.append(f"{label}: AGENTS.md is {n} bytes (> {budget})")
     r = subprocess.run([sys.executable, str(out / "bin/selftest"), "-v"], capture_output=True,
                        text=True, timeout=600)
     if r.returncode != 0:
@@ -136,7 +151,7 @@ def main() -> int:
             m = next(x for x in mods if x.id == mid)
             if m.core or m.status == "deferred":
                 continue
-            off = sorted({mid} | {d.id for d in mods if mid in d.depends})
+            off = leave_out(mods, [mid])
             out = tmp / f"loo-{mid}"
             try:
                 render.render_project(answers(FIXTURES[0], mods, off), out, tmp / "t")

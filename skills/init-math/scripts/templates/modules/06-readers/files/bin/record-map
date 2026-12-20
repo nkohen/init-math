@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""record-map: draft a write-up's theorem-to-record map and AI-use statement from the record.
+
+selftest: yes
+
+    bin/record-map writeups/<paper-slug>           write writeups/<paper-slug>/ai-use.md
+    bin/record-map writeups/<paper-slug> --out F   write it to F instead
+    bin/record-map --check writeups/<paper-slug>   exit 1 until the owner has confirmed it
+    bin/record-map --selftest                      run the built-in tests
+
+The draft has two parts (docs/discipline/exposition.md, "The record map and the AI-use
+statement"):
+
+  Record map    one row per theorem, lemma, proposition, corollary or claim of the paper: where
+                it is stated, the record it comes from, that record's status, its passing
+                reviews (.gates/stamps.jsonl), the lines of attack that reached it (the attempt
+                records whose target is it, with their worker returns), and a "proposed by"
+                cell left as <confirm> for the owner.
+  AI use        what the record shows: lines of attack and worker returns, passing reviews by
+                reviewer and the models the stamps name, the models in logs/usage.jsonl, the
+                owner's recorded decisions on the mapped records; then a request for every use
+                outside the record, and a draft statement with <confirm> where only the owner
+                can say.
+
+A statement's record is named in the source on the line before it (the nearest non-blank one),
+or inside it:
+`% record: C004` (TeX) or `<!-- record: C004 -->` (Markdown); several are comma-separated. A
+record is a conjecture id (C<nnn>), or a project path (a work-folder file, a known-result file,
+optionally with a #anchor). Without a marker, a conjecture id written in the statement is used.
+The paper is the README's `root:` file (with the files it \\input), plus the `reference:` file
+when the README names a companion reference.
+
+Nothing is filled in for the owner: every "proposed by" cell and the statement keep a
+<confirm> until the owner answers, and the `confirmed-by-owner:` line stays `no` until the
+owner's words and the date are written there. --check exits 1 while either remains; the map
+and the statement enter the write-up only after it passes. A rewrite refuses to overwrite a
+draft that has any confirmed cell (pass --force to start over). Statements are found by
+bin/statement-inventory. No model; read-only except the draft file.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import re
+import sys
+import tempfile
+import tomllib
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DRAFT = "ai-use.md"
+CONFIRM = "<confirm"
+PROPOSED = "<confirm: owner / agent / both / literature>"
+MARKER = re.compile(r"record:\s*([^\s>][^>\n]*?)\s*(?:-->|$)", re.M)
+CID = re.compile(r"\bC\d{3}\b")
+DECISION = re.compile(r"^\s*[-*]?\s*`?(owner-(?:decision|override)):`?\s*(.+)$", re.M)
+NEEDS = {"Theorem", "Lemma", "Proposition", "Corollary", "Claim"}
+
+
+def inventory():
+    """bin/statement-inventory, loaded as a module (it parses the statements)."""
+    path = Path(__file__).resolve().with_name("statement-inventory")
+    loader = SourceFileLoader("statement_inventory", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def frontmatter(text: str) -> dict[str, str]:
+    m = re.match(r"\A---\n(.*?)\n---\n", text, re.S)
+    out: dict[str, str] = {}
+    for line in (m.group(1).splitlines() if m else []):
+        k, sep, v = line.partition(":")
+        if sep and k.strip() and not k.startswith("#"):
+            out[k.strip()] = re.sub(r"\s+#.*$", "", v).strip()
+    return out
+
+
+def config(root: Path) -> dict:
+    try:
+        with open(root / "project.toml", "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def jsonl(path: Path) -> list[dict]:
+    rows = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return rows
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            rows.append(r)
+    return rows
+
+
+def cell(s: str) -> str:
+    return " ".join(str(s).split()).replace("|", "\\|") or "-"
+
+
+class Record:
+    """What the project holds about one record a statement comes from."""
+
+    def __init__(self, root: Path, token: str, cfg: dict):
+        self.token = token
+        self.path: str | None = None
+        self.status = ""
+        self.decisions: list[str] = []
+        self.settled_by = ""
+        target = token.split("#", 1)[0]
+        if CID.fullmatch(target):
+            d = root / cfg.get("conjectures", {}).get("dir", "wiki/conjectures")
+            hits = sorted(d.glob(f"{target}-*.md")) + sorted(d.glob(f"{target}.md"))
+            if hits:
+                self.path = hits[0].relative_to(root).as_posix()
+        elif (root / target).is_file():
+            self.path = target
+        if self.path:
+            text = (root / self.path).read_text(encoding="utf-8", errors="replace")
+            self.status = frontmatter(text).get("status", "")
+            self.decisions = [f"{k}: {v}" for k, v in DECISION.findall(text)]
+            m = re.search(r"^settled-by:\s*(\S.*)$", text, re.M)
+            self.settled_by = m.group(1).strip() if m else ""
+
+
+def attempts_for(root: Path, cfg: dict, rec: Record) -> list[tuple[str, str, int]]:
+    """(id, status, worker returns) of each attempt record whose target is the record's
+    conjecture id or whose text names the record's path."""
+    rel = cfg.get("attempts", {}).get("dir")  # set only when the project keeps attempt records
+    if not rel:
+        return []
+    d = root / rel
+    target = rec.token.split("#", 1)[0]
+    out = []
+    for p in sorted(d.glob("L[0-9]*-*.md")):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        fm = frontmatter(text)
+        if fm.get("target") != target and not (rec.path and rec.path in text):
+            continue
+        returns, in_entry, quoted = 0, False, False
+        for ln in text.splitlines() + ["- end"]:
+            if ln.startswith("- "):
+                if in_entry and quoted:
+                    returns += 1
+                in_entry, quoted = bool(re.match(r"- \d{4}-\d{2}-\d{2}:", ln)), False
+            elif in_entry and ln.startswith("  >"):
+                quoted = True
+        out.append((fm.get("id") or p.name.split("-", 1)[0], fm.get("status", "?"), returns))
+    return out
+
+
+def passing(stamps: list[dict], path: str | None) -> list[str]:
+    """'gate (date, model)' for the latest passing stamp of each gate on the path."""
+    best: dict[str, dict] = {}
+    for r in stamps:
+        if path and r.get("path") == path and r.get("pass"):
+            g = str(r.get("gate", "?"))
+            if g not in best or str(r.get("ts", "")) >= str(best[g].get("ts", "")):
+                best[g] = r
+    out = []
+    for g in sorted(best):
+        r = best[g]
+        bits = [str(r.get("ts", ""))[:10]] + ([str(r["model"])] if r.get("model") else [])
+        out.append(f"{g} {r.get('verdict', '')} ({', '.join(b for b in bits if b)})")
+    return out
+
+
+def paper_files(root: Path, folder: Path) -> tuple[list[Path], dict[str, str]]:
+    readme = folder / "README.md"
+    fm = frontmatter(readme.read_text(encoding="utf-8", errors="replace")) if readme.is_file() else {}
+    names = [fm[k] for k in ("root", "reference") if fm.get(k)]
+    return [folder / n for n in names if (folder / n).is_file()], fm
+
+
+def build(root: Path, folder: Path) -> str:
+    inv = inventory()
+    cfg = config(root)
+    files, fm = paper_files(root, folder)
+    if not files:
+        raise SystemExit(f"record-map: {folder}/README.md names no `root:` file that exists")
+    paths = inv.expand_inputs(files)
+    texts = [(str(p), p.read_text(encoding="utf-8", errors="replace")) for p in paths]
+    raw = dict(texts)
+    doc = inv.build(texts)
+    stamps = jsonl(root / ".gates" / "stamps.jsonl")
+    rows, unmapped, records = [], [], {}
+    for s in doc.stmts:
+        if s.kind not in NEEDS:
+            continue
+        text = raw.get(s.file, "")
+        lines = text.splitlines()
+        i = s.line - 2
+        while i >= 0 and not lines[i].strip():
+            i -= 1
+        near = (lines[i] if i >= 0 else "") + "\n" + text[s.start:s.end]
+        tokens = [t.strip() for m in MARKER.finditer(near) for t in m.group(1).split(",") if t.strip()]
+        tokens = tokens or sorted(set(CID.findall(text[s.start:s.end])))
+        where = f"{Path(s.file).resolve().relative_to(root).as_posix()}:{s.line}"
+        name = s.id if not s.id.startswith(s.kind + "@") else f"{s.kind} at line {s.line}"
+        if not tokens:
+            unmapped.append(name)
+            rows.append(f"| {cell(name)} | {cell(where)} | (none marked) | - | - | - | {PROPOSED} |")
+            continue
+        for t in tokens:
+            rec = records.setdefault(t, Record(root, t, cfg))
+            att = attempts_for(root, cfg, rec)
+            att_s = "; ".join(f"{i} {st}, {n} worker return{'s' if n != 1 else ''}" for i, st, n in att)
+            status = rec.status or ("not found" if not rec.path else "")
+            if rec.settled_by:
+                status += f"; settled by {rec.settled_by}"
+            rows.append(f"| {cell(name)} | {cell(where)} | {cell(rec.path or t)} | {cell(status)} | "
+                        f"{cell('; '.join(passing(stamps, rec.path)))} | {cell(att_s)} | {PROPOSED} |")
+    slug = folder.name
+    out = ["---", f"paper: {slug}",
+           "confirmed-by-owner: no   # the date and the owner's words, once they confirm; bin/record-map --check",
+           "---", f"# Record map and AI-use statement: {slug}", "",
+           "Drafted by `bin/record-map` from the project's record. Every `<confirm>` is the owner's to",
+           "answer; nothing here enters the write-up until `bin/record-map --check` passes.", "",
+           "## Record map", "",
+           "| statement | stated at | record | status | passing reviews | lines of attack | proposed by |",
+           "|---|---|---|---|---|---|---|"]
+    out += rows or ["| (no theorem, lemma, proposition, corollary or claim found) | | | | | | |"]
+    if unmapped:
+        out += ["", f"No record is marked for: {', '.join(unmapped)}. Mark it in the source "
+                "(`% record: <id or path>` on the line before the statement), or confirm that the "
+                "statement is proved in the paper itself."]
+    all_att = {a for r in records.values() for a in attempts_for(root, cfg, r)}
+    root_rel = [f.resolve().relative_to(root).as_posix() for f in files]
+    gates: dict[str, int] = {}
+    models: set[str] = set()
+    tracked = {r.path for r in records.values() if r.path} | set(root_rel)
+    for r in stamps:
+        if r.get("pass") and r.get("path") in tracked:
+            gates[str(r.get("gate"))] = gates.get(str(r.get("gate")), 0) + 1
+            if r.get("model"):
+                models.add(str(r["model"]))
+    usage: dict[str, int] = {}
+    for r in jsonl(root / "logs" / "usage.jsonl"):
+        m = str(r.get("model") or "")
+        if m and m != "unknown" and r.get("kind", "usage") != "limits":
+            usage[m] = usage.get(m, 0) + 1
+    decisions = sorted({f"- {r.path}: {d}" for r in records.values() for d in r.decisions})
+    out += ["", "## What the record shows about AI use", "",
+            f"- Lines of attack on the mapped records: {len(all_att)}, with "
+            f"{sum(n for _, _, n in all_att)} worker returns.",
+            "- Passing reviews on the mapped records and the paper: "
+            + (", ".join(f"{g} {n}" for g, n in sorted(gates.items())) or "none recorded") + ".",
+            "- Models the review stamps name: " + (", ".join(sorted(models)) or "none recorded") + ".",
+            "- Models in the usage log (`logs/usage.jsonl`, rows per model): "
+            + (", ".join(f"{m} {n}" for m, n in sorted(usage.items())) or "none recorded") + ".",
+            "- The owner's recorded decisions on the mapped records:"]
+    out += decisions or ["  none recorded"]
+    out += ["", "## Uses outside this project's record", "",
+            "<confirm: every other use of AI in this work (other assistants, literature search or "
+            "writing tools, earlier sessions not recorded here), or \"none\" in the owner's words. "
+            "A use missing from the record is never taken as no use.>",
+            "", "## Draft statement", "",
+            "<confirm: what AI did in this work, in the owner's words, from the facts above: which "
+            "steps it proposed, derived, checked or drafted; which models; what the owner did; how the "
+            "results were checked (the reviews above).>", ""]
+    return "\n".join(out)
+
+
+def answered(text: str) -> bool:
+    """Whether a draft already holds any of the owner's answers (a confirmed line, a filled
+    proposer cell, or a section whose <confirm> was replaced)."""
+    if frontmatter(text).get("confirmed-by-owner", "no").lower() not in ("", "no"):
+        return True
+    rows = [ln for ln in text.splitlines() if ln.startswith("| ") and not ln.startswith("| statement ")
+            and not ln.startswith("| (no ")]
+    if any(not ln.rstrip().endswith(PROPOSED + " |") for ln in rows):
+        return True
+    return any(CONFIRM not in part for part in text.split("\n## ")[3:])
+
+
+def unconfirmed(text: str) -> list[str]:
+    probs = []
+    fm = frontmatter(text)
+    if fm.get("confirmed-by-owner", "no").lower() in ("", "no"):
+        probs.append("confirmed-by-owner: is still `no`")
+    n = text.count(CONFIRM)
+    if n:
+        probs.append(f"{n} <confirm> left for the owner")
+    return probs
+
+
+def resolve(arg: str, root: Path) -> Path:
+    p = Path(arg)
+    if not p.is_absolute():
+        p = (Path.cwd() / p) if (Path.cwd() / p).exists() else root / p
+    if not p.exists() and (root / "writeups" / arg).exists():
+        p = root / "writeups" / arg
+    return p.resolve()
+
+
+def run(arg: str, out: str | None, check: bool, force: bool, root: Path = ROOT) -> int:
+    root = root.resolve()
+    folder = resolve(arg, root)
+    draft = Path(out) if out else folder / DRAFT
+    if check:
+        if not draft.is_file():
+            print(f"record-map: {draft} does not exist; run bin/record-map {arg} first")
+            return 1
+        probs = unconfirmed(draft.read_text(encoding="utf-8"))
+        for p in probs:
+            print(f"record-map: {draft}: {p}")
+        if not probs:
+            print(f"record-map: {draft}: confirmed by the owner")
+        return 1 if probs else 0
+    if not (folder / "README.md").is_file():
+        print(f"record-map: {folder} has no README.md (a paper folder is writeups/<paper-slug>/)")
+        return 2
+    if draft.is_file() and not force and answered(draft.read_text(encoding="utf-8")):
+        print(f"record-map: {draft} already holds the owner's answers; not overwritten "
+              "(--force starts over)")
+        return 1
+    text = build(root, folder)
+    draft.write_text(text, encoding="utf-8")
+    n = text.count(PROPOSED)
+    print(f"record-map: wrote {draft}: {n} mapped row(s); ask the owner to confirm every <confirm>")
+    return 0
+
+
+def selftest() -> int:
+    fails: list[str] = []
+
+    def check(cond: bool, what: str) -> None:
+        if not cond:
+            fails.append(what)
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "wiki/conjectures").mkdir(parents=True)
+        (root / "wiki/conjectures/C004-sums.md").write_text(
+            "---\nid: C004\nstatus: proved\n---\n# C004\n- owner-decision: 2026-01-02 take it to proved\n",
+            encoding="utf-8")
+        (root / "project.toml").write_text('[attempts]\ndir = "lines"\n', encoding="utf-8")
+        (root / "lines").mkdir(parents=True)
+        (root / "lines/L001-induction.md").write_text(
+            "---\nid: L001\ntarget: C004\nstatus: succeeded\n---\n# L001\n\n## Log\n"
+            "- 2026-01-01: status -> active: started\n- 2026-01-01: worker\n  > DONE: the step\n"
+            "- 2026-01-02: worker again\n  > PARTIAL\n", encoding="utf-8")
+        (root / ".gates").mkdir()
+        (root / ".gates/stamps.jsonl").write_text(
+            json.dumps({"gate": "proof-referee", "path": "wiki/conjectures/C004-sums.md", "pass": True,
+                        "verdict": "CLEAN", "ts": "2026-01-03T10:00:00Z", "model": "model-x"}) + "\n"
+            + json.dumps({"gate": "red-team", "path": "wiki/conjectures/C004-sums.md", "pass": False,
+                          "verdict": "REFUTED", "ts": "2026-01-01T10:00:00Z"}) + "\n", encoding="utf-8")
+        paper = root / "writeups/sums"
+        paper.mkdir(parents=True)
+        (paper / "README.md").write_text("---\nstatus: draft\nroot: paper.tex\n---\n# Sums\n", encoding="utf-8")
+        (paper / "paper.tex").write_text(
+            "\\begin{document}\n% record: C004\n\\begin{theorem}\\label{thm:main}\nEvery n.\n\\end{theorem}\n"
+            "\\begin{lemma}\\label{lem:aux}\nA lemma.\n\\end{lemma}\n\\begin{proof}Easy.\\end{proof}\n"
+            "\\end{document}\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = run("writeups/sums", None, False, False, root)
+        text = (paper / DRAFT).read_text(encoding="utf-8")
+        check(rc == 0, f"draft written: rc={rc}")
+        row = next((ln for ln in text.splitlines() if ln.startswith("| thm:main")), "")
+        check("wiki/conjectures/C004-sums.md" in row and "proved" in row, f"record and status: {row}")
+        check("proof-referee CLEAN (2026-01-03, model-x)" in row and "red-team" not in row,
+              f"only passing reviews: {row}")
+        check("L001 succeeded, 2 worker returns" in row, f"lines of attack: {row}")
+        check(row.endswith(PROPOSED + " |"), f"proposer left for the owner: {row}")
+        check("| lem:aux |" in text and "No record is marked for: lem:aux" in text, "an unmapped lemma is listed")
+        check("owner-decision: 2026-01-02 take it to proved" in text, "owner decisions listed")
+        check("model-x" in text.split("## What the record shows", 1)[1], "models from the stamps")
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(run("writeups/sums", None, True, False, root) == 1, "--check fails on a fresh draft")
+        done = text.replace("confirmed-by-owner: no", "confirmed-by-owner: 2026-01-04 \"yes, as written\"")
+        done = re.sub(r"<confirm[^>]*>", "owner", done)
+        (paper / DRAFT).write_text(done, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(run("writeups/sums", None, True, False, root) == 0, "--check passes once confirmed")
+            check(run("writeups/sums", None, False, False, root) == 1, "a confirmed draft is not overwritten")
+            check(run("writeups/sums", None, False, True, root) == 0, "--force starts over")
+        check(CONFIRM in (paper / DRAFT).read_text(encoding="utf-8"), "--force writes a fresh draft")
+        md = root / "writeups/note"
+        md.mkdir()
+        (md / "README.md").write_text("---\nroot: note.md\n---\n", encoding="utf-8")
+        (md / "note.md").write_text("# Note\n\n<!-- record: wiki/conjectures/C004-sums.md -->\n"
+                                    "**Theorem 1.** It holds.\n\n**Lemma 2.** Also C004 holds.\n",
+                                    encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            run("writeups/note", None, False, False, root)
+        t2 = (md / DRAFT).read_text(encoding="utf-8")
+        check(t2.count("wiki/conjectures/C004-sums.md | proved") == 2,
+              f"Markdown marker and a conjecture id in the statement: {t2}")
+    if fails:
+        for f in fails:
+            print(f"record-map selftest FAIL: {f}")
+        return 1
+    print("record-map selftest: ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="\n".join(__doc__.splitlines()[2:]))
+    ap.add_argument("paper", nargs="?", help="the paper's folder, writeups/<paper-slug>")
+    ap.add_argument("--out", help="write the draft here instead of <paper>/ai-use.md")
+    ap.add_argument("--check", action="store_true", help="exit 1 until the owner has confirmed the draft")
+    ap.add_argument("--force", action="store_true", help="overwrite a draft that holds the owner's answers")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    if not a.paper:
+        ap.print_usage()
+        return 2
+    return run(a.paper, a.out, a.check, a.force)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

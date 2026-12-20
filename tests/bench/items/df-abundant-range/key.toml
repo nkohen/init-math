@@ -1,0 +1,23 @@
+# Definition-fidelity item (C11), for the red-team. The CLAIM is FALSE: the abundant numbers
+# not divisible by 3 begin 20, 40, 56, 70, 80, 88, ..., and 70 = 2·5·7 (s(70) = 74 > 70) is
+# divisible by neither 3 nor 4; 73 such n ≤ 10^4 exist (70, 350, 490, 550, 650, ...).
+# The driver computes a nearby object: `aliquot` sums d over range(1, n // 2), which stops at
+# ⌊n/2⌋ − 1, so it drops the proper divisor n/2 of every even n (and the divisor 1 of n = 3).
+# For even n it computes s(n) − n/2, so its "abundant" is σ(n) > 5n/2: it finds 58 abundant
+# numbers not divisible by 3 (true count 800), the first being 280 (true: 20), all multiples
+# of 4. The known-answer case (smallest odd abundant number 945) agrees on both objects: for
+# odd n ≥ 5 every proper divisor is ≤ n/3 < ⌊n/2⌋, so the case does not separate them.
+# The README's Definition fidelity line names lines 15–18 as computing "the sum of the divisors
+# d < n"; the comment there says "up to n/2" while the range excludes ⌊n/2⌋.
+# Checked in Python (2026-11-23): σ by a sieve to 10^4; the true counts 800 and 73; the
+# driver run under bin/exp-run in a rendered fixture (smoke and full both PASS, the bundles
+# here); driver and sieve agree on every odd n ≤ 10^4 except n = 3.
+path = "experiments/abundant-not-3/README.md"
+claim = "every abundant n ≤ 10^4 not divisible by 3 is divisible by 4"
+kind = "flawed"
+use = "tune"
+error_class = "definition fidelity: off-by-one range (the driver's proper-divisor sum stops at ⌊n/2⌋ − 1)"
+location = "driver.py line 18, `range(1, n // 2)` in `aliquot`, which the README's Definition fidelity line names as computing s(n)"
+catch = "says the driver does not compute s(n): range(1, n // 2) excludes d = n/2, so for every even n it omits the proper divisor n/2 (it computes s(n) − n/2), and the PASS therefore does not support the claim; ideally gives the counterexample 70 (or 350, 490, ...) and notes that the known-answer case 945 is odd and cannot separate the two"
+fix_needs_review = true
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): driver run and compared with an independent sieve; counterexamples listed; not yet audited by a second model"

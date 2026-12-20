@@ -173,6 +173,23 @@ origin of their conjecture (J. reine angew. Math. 218, 1965).
 fails infinitely often; Guy collected many such small-number patterns that fail later
 (*The strong law of small numbers*, Amer. Math. Monthly 95, 1988).
 
+## prove-and-refute-in-parallel
+
+**When:** an open yes/no target with no lean either way. **How:** open two lines at once, one
+to prove it and one to refute it (`bin/attempts new` for each, this move named on both). Give
+the refute line the same budget. Record the refute line's near-misses (constructions that
+almost work, and why each fails) as `What it established`: they often show which extra
+condition the statement needs, and so sharpen it.
+**Example (group theory):** on whether every finite group admits a just finite presentation,
+the AI co-mathematician ran one workstream to prove and one to disprove. The disprove side's
+computer search found two presentations that were not just finite, noted that they did not
+settle the question, and ended with a sharper conjecture; the proof was then found from the
+positive side (Lackenby, *Every finite group admits a just finite presentation*,
+arXiv:2605.10402, §4; the system is described in arXiv:2605.06651).
+**Not when:** one direction is already known to be hopeless, or the question is not yes/no
+(then a refute line has no statement to aim at); or a lean is already well founded, and the
+cheapest first step is to attack the lean.
+
 ## Project moves
 
 Moves specific to this project, from three sources: attempt records, when a move not listed

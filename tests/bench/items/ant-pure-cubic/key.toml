@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "misapplied result: integral basis Z[cube root of m] used for m ≡ 1 mod 9, where its hypothesis fails"
 location = "the step 'Since 10 = 2 · 5 is squarefree, the description of the ring of integers of a pure cubic field quoted below gives O_K = Z[α]'"
 catch = "says the cited integral-basis result gives O_K = Z[α] only when m is not congruent to +-1 mod 9, and 10 is congruent to 1 mod 9, so O_K is strictly larger than Z[α] (it contains (1 + α + α^2)/3), 3 divides the index, and Dedekind-Kummer cannot be applied at 3; ideally notes that in fact d_K = -300 and 3O_K = P^2 Q, so the statement is false"

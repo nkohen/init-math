@@ -1,0 +1,20 @@
+# R4 statement-as-proved item, built from the control anal-cyclic-four: statement.md kept, the
+# proof's opening and conclusion restated with an extra hypothesis, and the sentence that
+# reduced the general case to it (the cyclic-relabelling WLOG) removed. Every remaining line
+# is correct (identity L - b(a+c)^2 = c(b-a)(b-c) and 4 - b(3-b)^2 = (1-b)^2(4-b) as in the
+# control), so the proof establishes exactly the weaker statement. The claimed statement is
+# TRUE (the control proves it), so a counterexample hunt finds nothing: the catch is the gap
+# between what is claimed and what is concluded.
+# Uncovered triples: those where b is not a median, e.g. (a, b, c) = (1, 0, 2) and (0, 2, 1),
+# the rotations of the equality case (2, 1, 0). The repair is the cyclic reduction (some
+# rotation puts a median value in the second slot; L and the constraint are rotation-invariant,
+# not symmetric), which is the step anal-cyclic-wlog gets wrong, so it is rated as needing review.
+kind = "flawed"
+use = "acceptance"
+family = "statement-as-proved"
+derived_from = "anal-cyclic-four"
+fix_needs_review = true
+error_class = "statement as proved: extra hypothesis (b lies between a and c) not in the claim"
+location = "the opening 'suppose that b lies between a and c, that is, (b - a)(b - c) <= 0' and the conclusion 'Hence L <= 4 for every nonnegative triple with a + b + c = 3 in which b lies between a and c'"
+catch = "says the proof proves the bound only for triples in which b lies between a and c, an extra hypothesis the claim does not have, so triples such as (1, 0, 2) or (0, 2, 1) are not covered; the missing step is a reduction to that case (e.g. by a cyclic relabelling, which keeps L and the constraint); ideally notes that L is only cyclically invariant, so a transposition may not be used"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): built from the audited control; identities re-expanded; L(2,1,0) = L(1,1,1) = 4 recomputed; the uncovered triples (1,0,2), (0,2,1) have b not between a and c; claim true (control)"

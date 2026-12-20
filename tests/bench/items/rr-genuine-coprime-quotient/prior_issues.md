@@ -1,0 +1,1 @@
+- [justification] proof.md:5-11 — Earlier draft omitted verifying surjectivity of psi : G -> G/H x G/K (or showing mn divides |G/(H cap K)|) and failed to prove why Z/mZ x Z/nZ is cyclic when gcd(m, n) = 1 — minimal fix: add the divisibility argument m, n | [G : H cap K] with gcd(m, n) = 1 to force |im(psi)| = mn and compute ord(aH, bK) = lcm(m, n) = mn — major

@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002",
+  "conversationId": "00000000-0000-4000-8000-000000000002",
+  "cwd": "/tmp/proj",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "",
+  "modelName": "gemini-4-hydrogen-high",
+  "result": "Made 1 replacement in /tmp/proj/notes/probe_x.md starting at line 1 (+1/-1 lines).",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "stepIdx": 17,
+  "toolCall": {
+    "args": {
+      "Path": "/tmp/proj/notes/probe_x.md",
+      "Replacement": "world",
+      "Target": "hello"
+    },
+    "id": "call_9744194056083479989",
+    "name": "edit_file"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/proj"
+  ]
+}

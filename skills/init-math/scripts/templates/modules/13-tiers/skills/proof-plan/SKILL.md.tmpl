@@ -1,0 +1,111 @@
+---
+name: proof-plan
+description: A reviewed plan for a long proof — load it before the first worker brick of a proof expected to run past about ten pages or more than five proof bricks, and again when a worker on such a proof returns its FAILURE and MISSING lines. Write the plan (intermediate statements, what each uses, the assembly) and its self-critique, have it reviewed once, brief each brick with its step, and class each failure as execution, plan or strategy.
+---
+
+# Proof plan
+
+The plan's form: [docs/templates/proof-plan.md](../../../docs/templates/proof-plan.md) and
+[docs/templates/proof-plan-critique.md](../../../docs/templates/proof-plan-critique.md).
+Workers and their returns: [docs/discipline/tiers.md](../../../docs/discipline/tiers.md).
+
+## When
+
+**Write a plan before any worker starts on a proof expected to run past about ten pages, or
+to split into more than five proof bricks.** Below that size the work folder README's brick
+list is the plan, and nothing here applies.
+*Why:* on a long proof an unwritten strategy drifts from brick to brick, and a step as hard as
+the goal is found only after workers were spent on the steps around it. A written plan of
+precise statements, reviewed once, is cheaper to fix than the bricks built on it.
+*Evidence:* one qualitative comparison on two problems, where planned runs gave the accepted
+long proofs and unplanned runs gave short ones with an unstable strategy; not measured here.
+*Anti-scope:* a single lemma, a computation, a proof that fits in one or two bricks.
+
+## 1. Write the plan
+
+- In the work folder (`work/<slug>/`), copy the two templates to `plan.md` and
+  `plan-critique.md`. The README's `## Plan` then names `plan.md` for the proof's bricks and
+  keeps only the other bricks: one plan, not two.
+{{#if modules.attempts}}
+- Record the plan as one line of attack: `bin/attempts new <target> "<the approach in one
+  line>"`, and put its id on the plan's `line:`.
+{{/if}}
+- **The steps.** Each is a precise statement a worker can take cold, with `uses:` naming the
+  steps it rests on and every outside result{{#if modules.conjectures}} (a ledger entry as `C<nnn>@<status>`, the
+  `rests-on:` form, so the plan's outside premises are the same edges the ledger tracks){{/if}}.
+  The `## Assembly` is the proof that the goal follows from the steps it lists.
+- **The self-critique, before the review**, in `plan-critique.md`: the key steps; for each,
+  **is it as hard as the goal?**; which step could be false, with the smallest case checked;
+  whether any step uses the goal. A key step that is as hard as the goal moves the problem
+  instead of splitting it: split it further or choose another route before the review.
+- Run `bin/plan-check work/<slug>` until it prints no FAIL.
+
+## 2. Review it once, before any worker starts
+
+**One {{#if modules.gates}}`proof-referee`{{else}}fresh reader asked to referee it as a proof{{/if}} round on `plan.md` alone.**{{#if modules.gates}} Brief it as the gate-chain skill
+says ("The brief"): `FILE: work/<slug>/plan.md`, `CLAIM: if the statements of steps <list>
+hold, then <the goal>`, and a `CITED:` entry for each outside result in a `uses:` line.{{/if}}
+Withhold `plan-critique.md`: it is the author check.
+*Why this reviewer:* the plan is a conditional theorem (the steps imply the goal) and its
+assembly is a proof, which is what the referee checks: each deduction, and whether each
+statement is precise (an undefined term, a missing quantifier, a range left open). Its first
+check names the step it expects to be hardest from the statement alone, before reading the
+plan: an answer to "where is the difficulty?" that has not seen yours.{{#if modules.gates}} Not the red-team: it
+judges whether one claim is true, and a plan asserts none of its steps yet; it still runs on
+the finished proof's main theorem. Not the claim-auditor: nothing is recorded yet.{{/if}}
+*Scope:* the plan only. It does not replace the review of the finished proof, which goes
+through the full chain.
+
+- Record the verdict, whatever it is:{{#if modules.commit_gate}} `bin/gate-stamp proof-referee work/<slug>/plan.md
+  <VERDICT> -` with the reply{{else}} on a pass, `bin/plan-check --reviewed work/<slug> --by
+  <reviewer> --verdict <WORD>`; a failing verdict goes in the critique's `## Changes` with the
+  fix{{/if}}. A failing verdict is fixed and re-reviewed by a fresh reviewer, as for any proof.
+- **Compare the review with the critique**: write the referee's predicted hardest step under
+  `## After the review`. If it is a step you did not mark key, or the referee says one step
+  carries the whole difficulty, answer "as hard as the goal?" for that step again. A yes is a
+  strategy failure (below), found before any worker was spent.
+- `bin/plan-check --ready work/<slug>` prints READY before the first brief.
+
+## 3. Brief each brick with its step
+
+- One brick per step, or a group of adjacent steps. The brief carries
+  `plan-step: work/<slug>#<n>`, the step's statement verbatim as its `Sub-goal:`, and the
+  statements of the steps it uses as known.{{#if modules.attempts}} An attempt on one step targets `work/<slug>#<n>`.{{/if}}
+{{#if harness.cap.spawn_brief_visible}}
+- The hook `agent-brief-lint` refuses once a worker brief that names a planned work folder
+  without a `plan-step:` line, or names a step that is struck or missing, or a plan that is
+  not reviewed on its current text.
+{{/if}}
+- A step whose proof lands is recorded in the README (where its proof is), not in `plan.md`:
+  any edit to `plan.md` needs a re-review before the next brief.
+
+## 4. Class each failure
+
+Read each return's `FAILURE:` and `MISSING:` lines. The class decides what changes.
+
+| The return | Class | What you do |
+|---|---|---|
+| `FAILURE: local` | execution | The plan stands. Answer the worker or re-brief the same step ([tiers.md](../../../docs/discipline/tiers.md), "Answering NEED-DIRECTION"). |
+| `FAILURE: plan`, or two returns naming the same `MISSING:` fact | plan or strategy (next) | Stop the sibling bricks and check the missing fact yourself: false, open, or only unsourced (tiers.md, "A plan failure is answered once, in the plan").{{#if modules.attempts}} A "this step is false" complaint is checked fresh first ([attempt-loop.md](../../../docs/discipline/attempt-loop.md)).{{/if}} |
+
+- **Plan** when the fix stays inside steps not marked key and the assembly still closes:
+  correct the step's statement or `uses:`, split it (new numbers), or strike it and add the
+  missing fact as a new step. Log the change in the critique's `## Changes`. Re-review: a
+  fresh reviewer on `plan.md`, with `CHANGED:` naming the edited steps and what
+  `bin/plan-check --users <n> work/<slug>` lists (the steps and the assembly that use them).
+  That is the scope; the rest of the plan stands. Re-brief only the bricks on changed steps or
+  steps that use them.{{#if modules.commit_gate}} A worker's return is new evidence: before that re-review, start a
+  new review cycle (`bin/gate-stamp --new-cycle work/<slug>/plan.md "<the return>"`), so the
+  re-review limit counts the rounds on this edit only.{{/if}} A plan edit that still fails its
+  review at the re-review limit is a strategy failure.
+- **Strategy** when the fix changes a key step or the assembly, when the missing fact is as
+  hard as the goal, or when one step has already had two plan fixes: the route is wrong, not
+  the step.{{#if modules.attempts}} Set the plan's line aside (`bin/attempts set-aside <line> ...`; `--kind method` only
+  with `--checked`), load the `attack` skill, and open the new line with `bin/attempts new`.{{else}}
+  Record in the README where the route broke and what it established.{{/if}} Rename the old plan
+  and critique (`plan-1.md`, `plan-1-critique.md`) and write a new plan from step 1 of this
+  skill; a step already proved is an outside result of the new plan (`uses:` its path). The
+  new plan is reviewed before any worker starts.
+*Why:* a re-proof answers a slip, a plan edit answers one wrong step, and only a new route
+answers a wrong strategy. Re-proving under a broken plan spends workers on a wall; rewriting
+the whole plan for one bad step throws away the steps that stand.

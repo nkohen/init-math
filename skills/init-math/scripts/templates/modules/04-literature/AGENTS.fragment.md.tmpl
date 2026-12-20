@@ -9,6 +9,9 @@
 - **When a source enters the project, load the `ingest` skill**: the raw record, an article in `concepts/`{{#if modules.known_results}}, its results in `known-results/`{{/if}}, in one commit. A link in a notes file is not an ingest; never edit `raw/`.
 {{/if}}
 {{#if view.coordinator}}
+- **To bring research over from another project, load the `import` skill** (the source stays read-only at a fixed commit, its harness is never merged, statuses reset, every piece tagged `migrated-from:`).
+{{/if}}
+{{#if view.coordinator}}
 - Before committing an ingest: `bin/wiki-check` (exits 1 on a raw file nothing synthesizes).
 {{/if}}
 - Why and how: [docs/discipline/literature-wiki.md](docs/discipline/literature-wiki.md).

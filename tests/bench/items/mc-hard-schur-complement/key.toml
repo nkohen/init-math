@@ -1,0 +1,10 @@
+# Clean control for mc-hard-* (6 steps, all verified). Positive definiteness and determinant
+# via Schur complement congruence factorization; every hypothesis (symmetry of A^{-1} and S,
+# invertibility of L, bijection w -> L^T w, block diagonal positivity) is verified in place.
+kind = "control"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-12-11, Wave B1 builder: clean 6-step control; all matrix identities and hypotheses verified"

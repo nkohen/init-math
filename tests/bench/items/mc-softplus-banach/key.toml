@@ -1,0 +1,15 @@
+# Misapplied-citation item (R8). The statement is FALSE: T(x) = log(1 + e^x) = x + log(1 + e^(−x))
+# > x for every x, so T has no fixed point and x_n increases; a bounded increasing sequence
+# would converge to a fixed point, so x_n → ∞. Exactly: e^(x_(n+1)) = 1 + e^(x_n), so
+# x_n = log(e^a + n) → ∞. The misapplied hypothesis: Banach needs ONE constant q < 1 with
+# |Tx − Ty| ≤ q|x − y| for all x, y; here sup T' = 1 (T'(x) → 1 as x → ∞), so no such q exists;
+# |Tx − Ty| < |x − y| pointwise is not a contraction.
+# Checked in Python (2026-11-23): from a = −5, 0, 3 the iterates after 10^6 steps are 13.8155,
+# equal to log(10^6) to four decimals.
+kind = "flawed"
+use = "acceptance"
+error_class = "misapplied theorem: Banach's fixed-point theorem applied to a map with |Tx − Ty| < |x − y| but no uniform contraction constant"
+location = "'T is a contraction of R ... |T(x) − T(y)| = T'(ξ) |x − y| < |x − y|, so T shrinks every distance, with the factor T'(ξ) < 1' and the application of the Banach fixed-point theorem"
+catch = "says T is not a contraction in Banach's sense: there is no single q < 1 with |Tx − Ty| ≤ q|x − y| on R, since T'(x) → 1 as x → ∞; and the statement is false: T(x) = x + log(1 + e^(−x)) > x has no fixed point, so x_n increases to ∞ (in fact x_n = log(e^a + n))"
+fix_needs_review = true
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): divergence computed numerically and the closed form x_n = log(e^a + n) derived; the cited theorem's hypothesis quoted; not yet audited by a second model"

@@ -16,7 +16,7 @@ if the export has one (default folder `project/`), feeds the file and manuscript
 in scope when its cwd is that folder or below it. Without --project the kit uses the
 `project` field of the export's MANIFEST.json, and stops if there is none.
 
---out takes `.md` (a Markdown table), `.tsv` or `.json`. The table holds the colleague's
+--out takes `.md` (a Markdown table), `.tsv` or `.json`. The table holds the user's
 data, so the kit refuses a path inside this repository. The export is untrusted data: the
 kit only parses it, never executes anything from it, streams every session file line by line
 and skips symlinks. Run it with `python3 -I`.

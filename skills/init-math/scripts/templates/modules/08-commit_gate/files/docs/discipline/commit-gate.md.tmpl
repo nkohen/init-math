@@ -52,10 +52,11 @@ Set in `project.toml` under `[gates]`:
   record, or a changed one, needs a passing stamp at its staged content; an unchanged record, a
   moved one (a pure rename), the folder's `_index.md` and `wiki/raw/local/` need none, and
   neither does a full-text copy (`kind: text`, extracted by a tool, not transcribed). Brief the
-  reviewer, naming the record's path: *check the transcription of each quoted statement against
-  the source (the file in `wiki/raw/local/`, or the cited version): hypotheses, signs,
-  exponents, indices, theorem numbers. Do not re-derive any proof.* The brief is yours; the
-  reviewer's own protocol is unchanged. Why this rule and not a proof review: the question is
+  reviewer with a first line `LITERATURE RECORD: <the record's path>`, then the source's
+  statements the record copies (or the path of the file in `wiki/raw/local/`). That line switches
+  the claim-auditor to its record check: is each quoted statement transcribed faithfully
+  (hypotheses, signs, exponents, indices, theorem numbers), and is any statement applied outside
+  its hypotheses; it re-derives no proof. Why this rule and not a proof review: the question is
   fidelity to a source, one reviewer answers it, and a record is never edited afterwards
   (a bad extraction is ingested again as a new file), so it costs one review per source.
 {{/if}}
@@ -68,19 +69,40 @@ Set in `project.toml` under `[gates]`:
   `proved`, the `proof-referee`, the `claim-auditor` and the `red-team`, then the
   `claim-auditor`'s last look (`last_look` on the rule). A `proved` file
   with a `settled-by: <source>` line (a result settled by a cited proof) needs only the
-  `claim-auditor`; that exception is the `when` / `unless` regex on the two `proved` rules.
+  `claim-auditor`; that exception is the `when` / `unless` regex on the two `proved` rules. The gate also checks
+  the `settled-by:` target itself (`settled-by: known-results/<file>.md#R<n>`): the file and
+  entry must exist, the entry `kind: proved` with `read: firsthand` or `corroborated`, not
+  superseded or narrowed, polarity `stated`; otherwise it refuses, with the field that fails.
 {{/if}}
 {{#if modules.readers}}
 - **A paper set to `release` or `submitted`** (its README, `writeups/<paper-slug>/README.md`,
   changes its `status:` line). The reader reviewers (`provenance`, `expositor`,
   `cold-reader`) are then required on the paper's root file, the one the README's `root:`
   line names, at its staged content; not on the README, and not on edits to a draft. The
-  rule's `require_on = "root"` key does this. See [writeups.md](writeups.md).
+  rule's `require_on = "root"` key does this. A paper whose README names a spine (a `spine:`
+  line: it went through the writing pipeline) also needs the `structure-editor` there. See
+  [writeups.md](writeups.md).
 {{/if}}
+- **Labelled findings in work notes**: an added or edited line carrying a `[computed ...]`
+  or `[proved ...]` label (any case) in `work/<slug>/*.md`, the folder's README excepted,
+  needs the `claim-auditor`, with or without a proof block. An edit elsewhere in the note
+  needs nothing. The rule's `changed_when` key does this.
+- **Rewriting, reverting or deleting a stamped result.** A commit that removes or rewords a
+  line of a stated result or proof that held a passing stamp (the file deleted, renamed with
+  changes, edited, or reverted to an older stamped version) is refused unless a reviewer that
+  passed the old text has passed the new one since, or a new review cycle recorded since that
+  stamp cites the evidence: `bin/gate-stamp --new-cycle <path> "<the counterexample,
+  computation or file:line that shows the error>"`. The reason must name something a reader
+  can check (a file or file:line, a commit or content hash, a C/Q id, an arXiv id, a URL); "the
+  referee says it is wrong" does not. *Why:* an objection is an accusation, and it can be
+  wrong. In a 2026 benchmark, a false accusation made agents roll back correct work in one run
+  in eight for the best model tested, and more often for the others; a gate that held back the
+  rollback until evidence arrived cut the harm sharply (on two models).
 - **Any rule you add**: `[[gates.rules]]` with `paths` (globs), `gates`, and optionally
   `status` (without it, any change to a matching file triggers the rule), `exclude` (globs
   to skip), `when` / `unless` (a regex the staged file must or must not contain; also on a rule with no
-  `status`), and
+  `status`), `changed_when` (on a rule with no `status`: a regex an added or edited line must
+  match), and
   `last_look` (reviewers whose last look is needed too), and `require_on` (a frontmatter
   key: the reviews are required on the file that line names, relative to the matching
   file's folder, instead of on the matching file). Every
@@ -105,7 +127,9 @@ have already cleaned.
 {{#if harness.cap.spawn_brief_visible}}
    It fires when a new reviewer agent is spawned (the agent
    type names the gate; failing that, exactly one reviewer name must appear in the brief),
-   and it records each existing project file the brief names. A follow-up message to a
+   and it records each existing project file the brief names: only the files on its
+   `FILE:` (or `Reviewed:`) line when it has one, and those a brief file the prompt points to
+   names (`brief: <path>`), not the brief file itself. A follow-up message to a
    reviewer that is already running is **not** a dispatch and is not recorded: spawn the
    reviewer again on the new text.
 {{else}}
@@ -129,28 +153,46 @@ have already cleaned.
    EOF
    ```
 
-   The stamp in `.gates/stamps.jsonl` keeps the text, so no verdict file is written (a file
-   path in place of `-` still works). Only a passing word (`[gates.verdicts]`) satisfies the
+{{#if harness.has.claude}}
+   Or let the script read the reply itself: `bin/gate-stamp <gate> <path> <VERDICT>
+   --from-agent <agent-id>`, with the id the Agent tool returned. It reads the reviewer's
+   final reply and its model from the saved transcript (under `$CLAUDE_CONFIG_DIR`, else
+   `~/.claude`), so nothing is retyped. A stamp from standard input is compared with the
+   reviewer replies saved there: when none of them appears in the text, the stamp pauses once
+   (a retyped or summarised copy); the same command again goes through.
+{{/if}}
+   The stamp in `.gates/stamps.jsonl` keeps the text, whole up to 20000 characters (8000 for
+   a failing verdict), so no verdict file is written (a file path in place of `-` still
+   works). A stamp under 300 characters is recorded with a warning: that is a summary or a
+   verdict line, not the reply. Options may come anywhere among the arguments. Only a passing word (`[gates.verdicts]`) satisfies the
    commit gate; a failing one (`[gates.failing]`) is recorded as review history, so
    `bin/gate-stamp --list <path>` shows every review of the file, and a dispatch with no
    verdict recorded shows as a hole. It refuses if that gate was never dispatched on the
    file's current content, if the word is neither passing nor failing for that gate (a
-   typo), if a passing excerpt holds a caveat phrase (below), or if the same gate already
+   typo; the refusal prints the valid words), if the reply's Verdict line gives another
+   word, if a passing excerpt holds a caveat phrase (below), or if the same gate already
    failed this content and no dispatch of it is recorded since the failing stamp: a pass on
    text a reviewer failed comes from a fresh reviewer.{{#if harness.cap.spawn_brief_visible}} Only spawning a reviewer writes a
    dispatch row, so a verdict that came back by follow-up message to the reviewer that failed
    the text is refused, even when the text did not change.{{else}} On this harness a follow-up's
    reply writes a dispatch row too, so this does not catch a reused reviewer.{{/if}}
+   **An abstention is not a verdict.** A reply that errored or timed out (an API error, an
+   error line where the report should start{{#if harness.has.claude}}, a transcript that ends
+   in an error{{/if}}), or that cannot be read as a verdict (no verdict word of that reviewer,
+   or two Verdict lines that disagree), is not recorded (exit 3): it neither passes nor fails
+   the file. Do not count it as a rejection. Dispatch the reviewer again, as a new agent; if
+   the session must stop first, record it with `--interrupted`.
 3. Stage and commit. The pre-commit check hashes the **staged** content of each file that
    needs review and wants a dispatch and a passing stamp for that exact content.
 
 **A passing stamp over the reviewer's own caveat.** If the excerpt of a passing verdict
 holds a caveat phrase (`[gates] caveat_phrases`: "sketched", "not verified", "incorrect",
 "from memory" and the like), the stamp is refused: a reviewer that writes "Step 4 is
-sketched" and then "SOUND" has not passed it. If a line does not apply (a gap the author
-closed, a phrase about something else), stamp with
-`--caveat-ok "<the line, word for word> — <why it does not apply>"`; the script checks that
-the reason contains each such line, keeps the reason, and `--list` prints it, so {{owner}}
+sketched" and then "SOUND" has not passed it. The refusal lists every such line at once. If a
+line does not apply (a gap the author closed, a phrase about something else), stamp with one
+`--caveat-ok "<the line, word for word> — <why it does not apply>"` per line (the refusal
+prints this form for each); list markers, `**` and backtick emphasis and spacing are ignored
+in the match. The script checks that a reason contains each such line, keeps the reasons, and `--list` prints them, so {{owner}}
 sees it in the review summary. The scan stops at the red-team's "Attack surface" line, which
 lists what is uncovered by design, and skips a line the reviewer marks minor, except under the
 proof-referee's `CLEAN`, which says nothing is left to fix (minor points belong under `CLEAN-MINOR`). It checks only what you give it, which is why
@@ -161,9 +203,39 @@ not be caught.
 count toward the re-review limit (`docs/discipline/gate-chain.md`); the default is
 `review`. An exchange is a fresh full review, so a passing one satisfies the gate like a
 review. A last look answers one question, so it never stands in for the reviewer's review;
-it satisfies only a `last_look` requirement. `bin/gate-stamp --new-cycle <path> "<what is new>"` starts a new count for a file:
+it satisfies only a `last_look` requirement. `--kind fix-check` is a reviewer that passed the
+file with minor points listed, sent only those points and the diff: its pass satisfies the
+gate only when the same gate passed an earlier version of the file in this cycle (otherwise
+it is refused), never counts as a last look, and does not count toward the limit. It is for
+the tidy-up round and for a check {{owner}} asks for; otherwise a pass's minor points are held
+(below), not re-checked.
+`bin/gate-stamp --new-cycle <path> "<what is new>"` starts a new count for a file:
 run it when you record the claim at the end of a cycle, or when new evidence or a new proof
-arrives. `--list <path>` prints each gate's reviews this cycle.
+arrives; without the reason it only shows the current cycle. A `.gates` file the script
+creates is added to git as intent-to-add, so a commit can name it in its path list.
+The limit is `project.toml` `[review] limit` (only {{owner}} raises it):
+a review stamp that reaches it prints what to do at the limit, and `--list <path>` marks a gate
+at it.
+`--list <path>` prints each gate's reviews this cycle, each stamp's model (`--model` records
+it where no transcript gives it), and a note when every passing gate on the file's current
+content ran on one model family: those reviews are not independent across models.
+`bin/gate-state <path>` prints, per gate, the last verdict, whether it is on the current or
+an earlier version, the cycle and count, and the scope the reviewer stated. Read it before
+writing a document's Status line; the commit gate warns (never refuses) when a staged file's
+Status line says review is open though every gate passes, or says full chain though a
+passing stamp was a scoped review. It also warns when a tracked `logs/*.jsonl` or
+`.gates/*.jsonl` changed but is left out of the commit's path list.
+**Held minor points.** A passing verdict whose reply lists issues marked minor holds them: the
+stamp says so, and `bin/gate-stamp --held [path]` lists each one word for word, with its gate,
+verdict and date, and whether the file has changed since. They stay held until that gate's
+next verdict on the file, which reviews the revision that applies them. Commit the text as
+reviewed first. A failing reply whose every issue is marked minor, from a reviewer in
+`[gates] minors_only_pass` (the `claim-auditor`, which has no passing verdict with minor
+points), is recorded as passing (`"minors_only": true`, the verdict word kept) after the
+checks a passing stamp gets, and its points are held the same way; one major issue, or a
+numbered or flagged issue left unmarked, keeps it failing.{{#if harness.cap.spawn_brief_visible}} A hook (`minors-round-nudge`) refuses once a reviewer dispatch on a changed
+file whose last verdict from that reviewer passed with minor points held.{{else}} No hook can
+see a brief on this harness, so not running a round for held points alone is yours to follow.{{/if}}
 `--interrupted <gate> <path> "<cause>"` records a review cut off before its verdict (a usage
 limit, a tool failure): neither a pass nor a fail (a later verdict needs no new dispatch, no
 failing review is overruled by it, the limit ignores it), and `--list` shows it until a
@@ -175,7 +247,15 @@ mechanical form of the rule "never write a verdict label until the reviewer re-r
 revised text". One exception: the `proof-referee`'s dispatch and stamp are keyed to the
 file's stated results and proof blocks (`[gates.proof] keyed`), so an edit to the header or
 the prose leaves its stamp current, and an edit to a statement or a proof makes it stale.
-The other reviewers read the whole file, and their stamps are on the whole file. A stamp
+The `claim-auditor`'s are keyed to the stated results and the claim lines (`[gates.proof]
+claim_keyed`): the frontmatter, every heading, bold leads, labelled lines (`status:`, `claim:`,
+`scope:` and the like) and the claim sections (Summary, Status, Results, Conclusion, Scope,
+Evidence, Gaps and the like), so the referee's minor points applied to a proof, or a prose
+edit, leave its stamp current, and an edit to a statement or a claim line makes it stale. Both
+keys apply only in a file the proof check covers that holds a proof and a stated result. The
+other reviewers' stamps, and these two elsewhere, are on the whole file. Not covered: a
+sentence of plain prose that states a claim outside those lines can change under a current
+claim-auditor stamp; put a claim in a claim section or a labelled line. A stamp
 recorded before keys existed has none: it holds for the exact content it names, and the
 first edit after it asks for one new referee review.
 
@@ -209,7 +289,7 @@ retry through, for projects that prefer a nudge.
   with an unknown label or no premises. Shown, never enforced ({{owner}}'s decision).
 {{#if modules.conjectures}}
 - **Argued-only support.** A conjecture moved above `weakly-supported` whose evidence entries
-  all carry an `argued:` line is refused unless the file records {{owner}}'s decision
+  all carry an `argued:` line (`argued: none` is not one) is refused unless the file records {{owner}}'s decision
   (`owner-override: <date> <their words>`); one moved to `proved` while an `@assumes:` line is
   open is refused unless a `conditional-on:` line names the premise
   (`docs/discipline/conjecture-ledger.md`).
@@ -233,14 +313,17 @@ is set; `enabled = true` (the default) only takes effect in a clone that has run
 
 `.gates/dispatches.jsonl`, `.gates/stamps.jsonl` and `.gates/cycles.jsonl` are append-only
 and union-merged, so two branches that both reviewed files merge without conflict. Rows may
-then appear twice or out of order; the scripts match rows as a set and de-duplicate by `id`.
+then appear twice or out of order; the scripts match rows as a set and de-duplicate by `id`. Never remove a row by hand: a cycle marker written by mistake is withdrawn by its id with
+`bin/gate-stamp --withdraw-cycle <id> "<why>"` (a peer session may have appended after it,
+so "the last line" may be theirs).
 
 ## If the check crashes
 
 It lets the commit through (fails open) and prints a WARNING, with the traceback in
 `logs/state/hook-errors.log`. A gate that wedges every commit would be switched off; a gate
 that fails silently would be trusted when it should not be. Fix the cause and re-run
-`bin/selftest`.
+`bin/selftest`. A syntax error in `project.toml` is refused (rather than failing open) until
+`project.toml` parses again or `GATE_OK=1` is set.
 
 The check needs Python 3.11 or newer. git starts it with the first `python3` on the path,
 which can be older (macOS's own is 3.8 or 3.9); the check then re-runs itself under the

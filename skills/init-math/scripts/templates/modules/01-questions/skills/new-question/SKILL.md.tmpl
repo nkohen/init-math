@@ -62,6 +62,13 @@ Test the draft against each of these; rewrite until all pass.
   question, do it as a task; otherwise mention it in your report as a quick check you could
   run.
 
+- **No degenerate answer.** When the question asks for a construction or an existence ("is
+  there an f with ...", "construct a ... such that ..."), name the cheapest object that
+  meets the conditions as written (the zero map, the constant, the empty set, the identity,
+  a limiting case) and check it against them. If it meets them, the conditions say less than
+  you meant: add the exclusion to the sentence ("nonzero", "non-constant", "not the identity")
+  or, if you cannot tell what {{owner}} means to exclude, ask.
+
 Examples (illustrations from several fields; the left side fails, the right side passes):
 - "Study the partition function mod primes." → "For which primes l does p(l n + b) = 0 mod l
   hold for all n, for some b?"
@@ -82,12 +89,15 @@ must be specific enough that a result can be said to settle or narrow it.
    next free number and a short slug.
 2. Keep `status: proposed` and leave `activated-by:` empty.
 3. Fill `## Reading`: the other readings of the sentence and its conventions, then the
-   intended one and why. If you cannot tell which reading {{owner}} means, ask.
+   intended one and why. If you cannot tell which reading {{owner}} means, ask. For a
+   construction or existence question, fill the `Cheapest object:` line with the object from
+   step 2's degenerate-answer check and what the question excludes.
    Fill `## Examples` with any simplest or most structured examples you already know; leave
    the rest empty.
 4. Fill `## Why it matters` (at most three sentences: what an answer would decide or
    connect) and `## What is known`. Under `## What is known`, say why the answer is not
-   quick: what you tried, or which known result falls short. Fill `## Ladder` only when the question naturally climbs
+   quick: what you tried, or which known result falls short. Leave `## Surface if found` at
+   `(none yet)`: its lines are {{owner}}'s. Fill `## Ladder` only when the question naturally climbs
    from instances to families to a general class; otherwise delete it.
 5. Add a row to the table in `wiki/questions/_index.md` with status `proposed`, at the END
    (list order is the owner's allocation order; do not reorder).

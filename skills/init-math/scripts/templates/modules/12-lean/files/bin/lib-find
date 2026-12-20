@@ -18,6 +18,11 @@ Names are matched as written at the declaration, which leaves out the enclosing
 `namespace`: search for the last components (`Prime\.two_le$`), not the full name
 (`Nat\.Prime\.two_le`). A miss on a full name is not evidence of absence.
 
+Beyond Mathlib: `[stack] lib_packages = true` (every Lake package) or a list of package names
+(`["batteries", "aesop"]`) and `[stack] lib_dirs = ["path", ...]` (extra directories, absolute or
+relative to the project) in project.toml add to the default search; `--packages` does the same
+for one run. A hit in another package is shown with its package directory.
+
 The library is found at <lake project>/.lake/packages/mathlib/Mathlib, where the Lake project
 is [stack].lake_path in project.toml, else a lakefile under formal/; MATHLIB_DIR overrides.
 """
@@ -46,11 +51,16 @@ DECL = re.compile(
     r"[ \t]+([^\s:({\[]+)", re.M)
 
 
-def lake_dir(root: Path) -> Path | None:
-    cfg = {}
-    if (root / "project.toml").exists():
+def stack_cfg(root: Path) -> dict:
+    try:
         with open(root / "project.toml", "rb") as f:
-            cfg = tomllib.load(f).get("stack", {})
+            return tomllib.load(f).get("stack", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def lake_dir(root: Path) -> Path | None:
+    cfg = stack_cfg(root)
     lp = str(cfg.get("lake_path") or "")
     if lp:
         p = Path(lp) if Path(lp).is_absolute() else root / lp
@@ -80,10 +90,20 @@ def search_roots(root: Path, lib: str | None, packages: bool) -> list[Path]:
         return []
     out = [lake]  # the project's own Lean files (.lake is skipped while walking)
     pk = lake / ".lake" / "packages"
-    if packages:
+    cfg = stack_cfg(root)
+    want = cfg.get("lib_packages")
+    if packages or want is True:
         out += sorted(p for p in pk.glob("*") if p.is_dir())
-    elif (pk / "mathlib" / "Mathlib").is_dir():
-        out.append(pk / "mathlib" / "Mathlib")
+    else:
+        if (pk / "mathlib" / "Mathlib").is_dir():
+            out.append(pk / "mathlib" / "Mathlib")
+        if isinstance(want, list):
+            out += [pk / str(n) for n in want if str(n).lower() != "mathlib" and (pk / str(n)).is_dir()]
+    for d in cfg.get("lib_dirs") or []:
+        p = Path(str(d))
+        p = p if p.is_absolute() else root / p
+        if p.is_dir() and p not in out:
+            out.append(p)
     return out
 
 
@@ -160,6 +180,19 @@ def selftest() -> int:
         decl = find([lib], re.compile("foo_bar"), False, None)
         anyw = find([lib], re.compile("foo_bar"), True, None)
         miss = find([lib], re.compile("nothing_here"), False, None)
+        (proj / "formal" / "P" / ".lake" / "packages" / "mathlib" / "Mathlib").mkdir(parents=True)
+        (proj / "formal" / "P" / ".lake" / "packages" / "batteries" / "Batteries").mkdir(parents=True)
+        (proj / "formal" / "P" / ".lake" / "packages" / "aesop").mkdir(parents=True)
+        (proj / "extra").mkdir()
+
+        def roots_with(toml: str, packages: bool = False) -> list[str]:
+            (proj / "project.toml").write_text(toml)
+            return [show(r, proj) for r in search_roots(proj, None, packages)]
+
+        pk = "formal/P/.lake/packages/"
+        r0 = roots_with("[stack]\n")
+        r1 = roots_with('[stack]\nlib_packages = ["batteries", "nope"]\nlib_dirs = ["extra"]\n')
+        r2 = roots_with("[stack]\nlib_packages = true\n")
         checks = [
             ("finds declarations by name in every directory",
              sorted(Path(f).parent.name for f, _, _ in decl) == ["Algebra", "Algebra", "Order"]),
@@ -169,6 +202,11 @@ def selftest() -> int:
             ("a missing Mathlib prints the notice, a present one does not",
              bool(note) and "NOT evidence of absence" in note and "lake exe cache get" in note
              and mathlib_notice(proj, None) is None and mathlib_notice(proj, str(lib)) is None),
+            ("by default Mathlib and the project only", r0 == ["formal/P", pk + "mathlib/Mathlib"]),
+            ("[stack] lib_packages names packages and lib_dirs adds directories",
+             r1 == ["formal/P", pk + "mathlib/Mathlib", pk + "batteries", "extra"]),
+            ("[stack] lib_packages = true searches every package",
+             r2 == ["formal/P", pk + "aesop", pk + "batteries", pk + "mathlib"]),
             ("a miss exits 1", report(miss, [lib], base, "nothing_here") == 1),
         ]
     for n, ok in checks:

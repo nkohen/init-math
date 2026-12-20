@@ -1,0 +1,2 @@
+abundant <= 2000: 493, counterexamples: 0
+verdict PASS

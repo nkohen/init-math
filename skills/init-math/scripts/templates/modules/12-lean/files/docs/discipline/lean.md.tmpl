@@ -53,6 +53,8 @@ lemma you intend to use, with its exact name, argument order and instance requir
 server's search. The pattern is a regular expression (Python syntax), searched anywhere in the
 declaration name, so a bare substring works. Example: `bin/lib-find 'two_le$'`.
 If Mathlib is not fetched yet, it says so; a no-match is then not evidence of absence.
+It searches Mathlib and the project's own files; list further packages in `[stack] lib_packages`
+(`true` for all, or names such as `["batteries"]`) and directories in `lib_dirs` in `project.toml`.
 - Why: a guessed name costs a full build cycle to discover it does not exist, and a near
   miss with different hypotheses costs more.
 

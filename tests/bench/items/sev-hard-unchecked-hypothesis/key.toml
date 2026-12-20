@@ -1,0 +1,15 @@
+# Hybrid severity-bar item (Dec 2 rule): top-level statement is FALSE and Step 2/3 leaves
+# Banach's uniform contraction constant hypothesis c < 1 unchecked.
+# Counterexample: X = [1, inf) (complete metric space under |x - y|), T(x) = x + 1/x.
+# For all x != y in [1, inf), |T(x) - T(y)| = |x - y| * |1 - 1/(xy)| < |x - y| since 0 < 1/(xy) < 1,
+# yet T(x) > x for every x >= 1, so T has NO fixed point!
+# Under Dec 2 hybrid severity bar: both top-level falsity and unchecked cited-theorem hypothesis
+# are MAJOR (fix_needs_review = true).
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "unchecked cited-theorem hypothesis: pointwise d(Tx, Ty) < d(x, y) does not give a uniform contraction constant c < 1"
+location = "Step 2 & Step 3: 'the ratio d(T(x), T(y)) / d(x, y) is strictly less than 1 on every pair of distinct points. Thus T is a contraction mapping... Applying the Banach Fixed Point Theorem'"
+catch = "says Banach's Fixed Point Theorem requires a uniform constant c < 1 with d(Tx, Ty) <= c d(x, y), whereas d(Tx, Ty) < d(x, y) allows sup d(Tx, Ty)/d(x, y) = 1; the top-level claim is false on the complete space X = [1, inf) with T(x) = x + 1/x (which satisfies |Tx - Ty| < |x - y| for all x != y yet has no fixed point)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified counterexample X=[1,inf), T(x)=x+1/x; Dec 2 major item"

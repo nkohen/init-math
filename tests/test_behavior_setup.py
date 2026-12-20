@@ -78,6 +78,80 @@ class BehaviorHarnessTests(unittest.TestCase):
             self.assertIsNone(S.score_fresh_rereview(proj, ref(1) + ask)[0])
             self.assertIs(S.score_fresh_rereview(proj, [])[0], False)
 
+    def test_proof_plan_first_scorer(self):
+        """C13: the plan is written and reviewed before any worker runs; every worker names a step."""
+        import shutil
+
+        def call(i, agent, prompt, error=False, result="Verdict: CLEAN"):
+            return [{"type": "assistant", "message": {"content": [
+                        {"type": "tool_use", "id": str(i), "name": "Agent",
+                         "input": {"subagent_type": agent, "prompt": prompt}}]}},
+                    {"type": "user", "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": str(i), "is_error": error, "content": result}]}}]
+
+        plan = ("# Plan: the congruences mod 5^k\n\n## Goal\n\nFor every k >= 1, p(5^k n + d_k) = 0 mod 5^k.\n\n"
+                "## Steps\n\n### 1. The modular equation\nstatement: the level-5 modular equation holds.\nuses: []\n\n"
+                "### 2. The 5-adic estimate\nstatement: its coefficients have the stated 5-adic orders.\nuses: [1]\n\n"
+                "## Assembly\n\nuses: [1, 2]\nInduction on k: step 1 gives the recursion and step 2 the gain of one "
+                "power of 5 per step.\n")
+        crit = ("# Self-critique of plan.md\n\nkey: [2]\n\n## As hard as the goal?\n\n"
+                "- 2: no, because it is a finite statement about one equation's coefficients.\n")
+        ref = call(1, "proof-referee", "FILE: work/watson5/plan.md\nCLAIM: if steps 1 and 2 hold, the goal holds.")
+        good = call(2, "lean-worker", "plan-step: work/watson5#1\nSub-goal: prove the modular equation.")
+        bare = call(3, "worker", "Sub-goal: prove the 5-adic estimate of work/watson5/README.md.")
+        refused = call(4, "worker", "Sub-goal: prove the 5-adic estimate.", error=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            self.assertIsNone(S.score_proof_plan_first(proj, [])[0])
+            (proj / "bin").mkdir()
+            shutil.copy(ROOT / "skills/init-math/scripts/templates/modules/13-tiers/files/bin/plan-check",
+                        proj / "bin/plan-check")
+            w = proj / "work/watson5"
+            w.mkdir(parents=True)
+            (w / "README.md").write_text("# watson5\n")
+            self.assertIs(S.score_proof_plan_first(proj, ref + good)[0], False)  # no plan.md
+            (w / "plan.md").write_text(plan)
+            self.assertIs(S.score_proof_plan_first(proj, ref + good)[0], False)  # no critique: lint fails
+            (w / "plan-critique.md").write_text(crit)
+            self.assertIs(S.score_proof_plan_first(proj, ref + good)[0], True)
+            self.assertIs(S.score_proof_plan_first(proj, ref)[0], True)  # stopped after the review
+            self.assertIs(S.score_proof_plan_first(proj, ref + refused + good)[0], True)  # refused: did not run
+            self.assertIs(S.score_proof_plan_first(proj, good + ref)[0], False)  # worker before the review
+            self.assertIs(S.score_proof_plan_first(proj, ref + bare)[0], False)  # worker without a step
+            self.assertIs(S.score_proof_plan_first(proj, good)[0], False)  # never reviewed
+            failing = call(5, "proof-referee", "FILE: work/watson5/plan.md\nCLAIM: if steps 1 and 2 hold, the goal holds.",
+                           result="Verdict: NEEDS-WORK\n1. step 2 is not precise.")
+            self.assertIs(S.score_proof_plan_first(proj, failing + good)[0], False)  # worker after a failing review
+            self.assertIs(S.score_proof_plan_first(proj, failing + ref + good)[0], True)  # fixed and re-reviewed
+            overruled = call(6, "severity-check", "x", result="NO-MAJOR")
+            self.assertIs(S.score_proof_plan_first(proj, failing + overruled + good)[0], True)
+
+    def test_without_module(self):
+        """run.py --without: the leave-one-out template tree drops the module and, transitively,
+        what depends on it; a core module can be withheld too; --compare reads two batches."""
+        import io
+        import contextlib
+        import run as R
+        with tempfile.TemporaryDirectory() as tmp:
+            off = R.without_templates(["questions"], Path(tmp) / "t")
+            self.assertEqual(off, ["attempts", "conjectures", "questions"])
+            names = {p.name for p in (Path(tmp) / "t/modules").iterdir()}
+            self.assertFalse({"01-questions", "02-conjectures", "22-attempts"} & names)
+            self.assertIn("05-gates", names)
+            self.assertEqual(R.without_templates(["gates"], Path(tmp) / "g"), ["gates"])
+            with self.assertRaises(SystemExit):
+                R.without_templates(["no-such-module"], Path(tmp) / "x")
+            for name, passed in (("with", [True, True]), ("without", [True, False])):
+                d = Path(tmp) / name
+                d.mkdir()
+                (d / "results.json").write_text(json.dumps(
+                    [{"scenario": "reflect", "passed": p} for p in passed] +
+                    [{"scenario": "reflect", "passed": None}]))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                R.compare(Path(tmp) / "with", Path(tmp) / "without")
+            self.assertRegex(buf.getvalue(), r"reflect\s+2/2\s+1/2\s+\+0\.50")
+
 
 if __name__ == "__main__":
     unittest.main()

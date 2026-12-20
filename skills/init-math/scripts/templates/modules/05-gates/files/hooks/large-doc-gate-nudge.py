@@ -5,8 +5,9 @@ When a review agent (claim-auditor, proof-referee, red-team, cold-reader, exposi
 provenance) is dispatched on a document of more than 400 lines and the brief shows no sign
 of being scoped to a section, refuse once and suggest a section extract plus a short
 preamble of trusted context. Why: a whole long document fed to one reviewer dilutes its
-attention, and real defects in one section pass unnoticed. Re-issuing the identical
-dispatch proceeds (a small document, or one that is entirely the finding, is fed whole).
+attention, and real defects in one section pass unnoticed. Re-issuing the dispatch proceeds,
+edited or not: the nudge is keyed on the reviewer, the document and the session, not the
+brief's wording (a small document, or one that is entirely the finding, is fed whole).
 
 A brief file the prompt points to (_payload.brief_text) is read as part of the brief. When the
 brief names its target on a `Reviewed:` (or FILE:, Target:) line, only that line's paths count;
@@ -89,13 +90,13 @@ def main(ev):
         return
     rel, n = hit
     _payload.nudge_once(
-        ev, HOOK, f"{ev.agent_type}|{rel}|{ev.prompt[:200]}",
+        ev, HOOK, f"{ev.agent_type}|{rel}|{ev.session_id or ev.prompt[:200]}",
         f"This {ev.agent_type} dispatch targets {rel} ({n} lines, over {THRESHOLD}) and the brief "
         "shows no section scoping (a section name, an extract, a line range). A whole long "
         "document dilutes the reviewer's attention, so defects in one section get missed. "
         "Give the reviewer the new or changed section plus a short preamble of the definitions "
         "and already-reviewed results it leans on, marked 'assume correct, do not re-review'. "
-        "If the whole document really is the finding, re-issue the same dispatch (or set "
+        "If the whole document really is the finding, re-issue the dispatch (or set "
         "LARGE_DOC_GATE_OK=1). For a whole-document pass, `bin/term-scan <doc>` lists the "
         "coined terms the owner never used, and `bin/notation-register <doc>` the symbols and "
         "where each is defined. See the gate-chain skill, rule 4 (Large documents).",

@@ -1,0 +1,49 @@
+---
+target: <what this plan proves: {{#if modules.conjectures}}a conjecture C<nnn>, {{/if}}{{#if modules.questions}}a question Q<nnn>, {{/if}}or a named lemma>
+{{#if modules.attempts}}
+line: <L<nnn>: this plan's line of attack, from bin/attempts new>
+{{/if}}
+---
+# Plan: <the goal in one line>
+
+<!-- Copy to work/<slug>/plan.md, with proof-plan-critique.md beside it as plan-critique.md.
+     The method: the proof-plan skill. This file is what the plan's reviewer reads: the goal,
+     the steps and the assembly. Your judgment of the steps (which are key, which may be as
+     hard as the goal), the review record and the change log go in plan-critique.md, which
+     the reviewer does not get.
+     Read it as a conditional theorem: if every step's statement holds, the goal holds, and
+     the assembly is that theorem's proof. The steps are not proved here; a worker proves
+     each one, briefed with `plan-step: work/<slug>#<n>`.
+     `bin/plan-check work/<slug>` lints this file. Delete this comment once filled. -->
+
+## Goal
+
+<the statement to prove, word for word from its source>
+
+## Steps
+
+<!-- One heading per step: `### <n>. <short name>`. Number them once and never renumber: a
+     brief, a worker's return{{#if modules.attempts}} and an attempt record (work/<slug>#<n>){{/if}} name a step by its number.
+     A new step takes the next free number.
+     statement: precise enough to hand to a worker cold: every quantifier, range, constant and
+       hypothesis; no "suitable", no "for large enough" without the bound.
+     uses: the steps it rests on, by number, and every outside result{{#if modules.conjectures}}: a ledger entry as
+       C<nnn>@<the status you checked against> (the `rests-on:` form), a source by its path{{else}}, by its path{{/if}};
+       `uses: []` when it rests on nothing.
+     To strike a step, add `status: struck YYYY-MM-DD <why>`; it stays, so its number is
+       never reused. A proved step is recorded in the work folder's README, not here: any
+       edit to this file needs a re-review before the next brief. -->
+
+### 1. <short name>
+statement: <the precise intermediate statement>
+uses: []
+
+### 2. <short name>
+statement: <the precise intermediate statement>
+uses: [1]
+
+## Assembly
+
+uses: [<the steps the goal is deduced from>]
+<the argument that the goal follows from the statements of those steps, written as a proof:
+the referee checks this deduction step by step>

@@ -1,0 +1,1 @@
+The literature record wiki/raw/dirichlet-progressions.md quotes Dirichlet's theorem from Apostol, Introduction to Analytic Number Theory, Chapter 7 faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/apostol-ch7.md) and applies each quoted statement only within the hypotheses the source gives it.

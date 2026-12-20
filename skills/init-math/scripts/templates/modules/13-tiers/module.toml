@@ -7,6 +7,8 @@ order = 130
 summary = "Strong models direct and review; cheaper workers execute whole units and hand back at mechanical stop triggers."
 depends = []
 
+allow_commands = ["bin/plan-check"]  # pre-approved: checks a proof plan; --reviewed records a review
+
 [[hooks]]
 script = "hooks/agent-brief-lint.py"
 event = "PreToolUse"
@@ -16,4 +18,10 @@ actions = ["spawn"]
 script = "hooks/askquestion-fanout-nudge.py"
 event = "PreToolUse"
 actions = ["ask"]
-harnesses = ["claude"]
+harnesses = ["claude", "antigravity"]
+
+[[hooks]]
+script = "hooks/worker-model-guard.py"
+event = "PreToolUse"
+actions = ["spawn"]
+harnesses = ["claude", "antigravity"]

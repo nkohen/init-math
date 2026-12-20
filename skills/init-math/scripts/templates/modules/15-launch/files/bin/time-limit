@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Run a command under a wall-time limit that kills its whole process group.
+
+selftest: yes
+
+    bin/time-limit SECONDS [--grace S] -- CMD [ARGS...]
+    bin/time-limit --selftest
+
+For machines with no `timeout` command (macOS has none). The command runs in a new process
+group with this script's stdin, stdout and stderr, so its output passes straight through.
+When SECONDS pass, the whole group (the command and every child it started) gets SIGTERM,
+then SIGKILL after --grace seconds (default 5). Exit status: the command's own, 124 when
+the limit was hit (as GNU timeout), 127 when it could not be started, 130 when interrupted.
+A line on stderr says when the limit killed the run.
+"""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+
+
+def _kill_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run(limit: float, cmd: list, grace: float = 5.0) -> int:
+    try:
+        p = subprocess.Popen(cmd, start_new_session=True)
+    except OSError as e:
+        print(f"time-limit: cannot start {cmd[0]!r}: {e}", file=sys.stderr)
+        return 127
+    try:
+        return p.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        _kill_group(p.pid, signal.SIGTERM)
+        try:
+            p.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            _kill_group(p.pid, signal.SIGKILL)
+            p.wait()
+        _kill_group(p.pid, signal.SIGKILL)  # children that outlived the leader
+        print(f"time-limit: killed after {limit:g} s (TIMEOUT): {' '.join(cmd)[:200]}",
+              file=sys.stderr)
+        return 124
+    except KeyboardInterrupt:
+        _kill_group(p.pid, signal.SIGKILL)
+        p.wait()
+        return 130
+
+
+def parse(argv: list):
+    if "--" not in argv:
+        raise ValueError("put the command after `--`")
+    k = argv.index("--")
+    opts, cmd = argv[:k], argv[k + 1:]
+    if not cmd or not opts:
+        raise ValueError("give SECONDS before `--` and a command after it")
+    grace = 5.0
+    if "--grace" in opts:
+        j = opts.index("--grace")
+        grace = float(opts[j + 1])
+        opts = opts[:j] + opts[j + 2:]
+    if len(opts) != 1:
+        raise ValueError("expected exactly one SECONDS value")
+    return float(opts[0]), grace, cmd
+
+
+def selftest() -> int:
+    fails = []
+    py = sys.executable
+    t0 = time.time()
+    if run(30, [py, "-c", "import sys; sys.exit(3)"]) != 3:
+        fails.append("the command's own exit status was not passed on")
+    rc = run(1, ["sh", "-c", "sleep 30 & sleep 30; wait"], grace=1)
+    if rc != 124:
+        fails.append(f"a run past its limit should exit 124, got {rc}")
+    if time.time() - t0 > 15:
+        fails.append("the limit did not stop the run in time")
+    out = subprocess.run([py, __file__, "20", "--", py, "-c", "print('through')"],
+                         capture_output=True, text=True, timeout=60)
+    if out.stdout.strip() != "through":
+        fails.append("stdout did not pass through")
+    if run(5, ["/nonexistent/program"]) != 127:
+        fails.append("a missing program should exit 127")
+    try:
+        parse(["5", "x"])
+        fails.append("a missing `--` should be refused")
+    except ValueError:
+        pass
+    for f in fails:
+        print("FAIL", f)
+    print("time-limit selftest:", "FAIL" if fails else "ok")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args == ["--selftest"]:
+        sys.exit(selftest())
+    if args[:1] in (["-h"], ["--help"]) or not args:
+        print(__doc__)
+        sys.exit(0 if args else 2)
+    try:
+        limit, grace, cmd = parse(args)
+    except (ValueError, IndexError) as e:
+        print(f"time-limit: {e}\nusage: bin/time-limit SECONDS [--grace S] -- CMD [ARGS...]",
+              file=sys.stderr)
+        sys.exit(2)
+    sys.exit(run(limit, cmd, grace))

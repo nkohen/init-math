@@ -44,7 +44,8 @@ write the answers into the experiment's notes or the run's README, not only into
    about its limits (range, precision, the size at which it stops resolving the
    difference you care about) before paying for the run.
 3. **Smoke the smallest case first,** under a resource limit, with the exact command you
-   will launch.
+   will launch. `bin/time-limit <seconds> -- <cmd>` is the time limit on any machine
+   (macOS has no `timeout`).
 4. **Bound the cost of every item.** Any loop over items whose individual cost is
    unbounded needs a per-item limit (time or size), so one bad item cannot eat the run.
 {{#if modules.experiments}}

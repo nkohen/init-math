@@ -42,6 +42,7 @@ import argparse
 import datetime as dt
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -82,30 +83,81 @@ def compact_limit(root: Path) -> int | None:
         return None
 
 
-def tier_of(model: str, tiers: dict) -> str:
-    """'strong' / 'worker' when the model is (or contains) that tier's model name."""
+def tier_of(model: str, tiers: dict, harness: str = "", role: str = "",
+            agent_type: str = "", ag_main: set[str] | tuple[str, ...] = (),
+            ag_worker: set[str] | tuple[str, ...] = ()) -> str:
+    """'strong' / 'worker' when the model is (or contains) that tier's model name.
+    On Antigravity, concrete model IDs are inferred from 'inherit' (main/inherited) and
+    worker-agent tier settings when tiers use abstract Antigravity tier names."""
     m = model.lower()
-    for name in ("strong", "worker"):
-        t = str(tiers.get(name) or "").lower()
-        if t and (m == t or t in m):
-            return name
+    tables = []
+    if harness and isinstance(tiers.get(harness), dict):
+        tables.append(tiers[harness])
+    tables.append(tiers)
+    for v in tiers.values():
+        if isinstance(v, dict) and v not in tables:
+            tables.append(v)
+    for tbl in tables:
+        for name in ("strong", "worker"):
+            t = str(tbl.get(name) or "").lower()
+            if t and t not in ("inherit",) and (m == t or t in m):
+                return name
+    if harness == "antigravity" and model:
+        ag_tbl = tiers.get("antigravity") if isinstance(tiers.get("antigravity"), dict) else tiers
+        strong_cfg = str(ag_tbl.get("strong") or "").lower()
+        worker_cfg = str(ag_tbl.get("worker") or "").lower()
+        worker_agents = set(tiers.get("worker_agents") or ())
+        if strong_cfg == "inherit" and (role == "main" or model in ag_main):
+            return "strong"
+        if worker_cfg in ("flash", "flash_lite", "pro") and (
+                model in ag_worker or (role == "subagent" and agent_type in worker_agents
+                                       and model not in ag_main)):
+            return "worker"
     return "other"
 
 
+_EFFORT_SUFFIX = re.compile(r"-(?:low|medium|high|xhigh)$", re.I)
+
+
+def _lookup_entry(model: str, table: dict):
+    """Exact (or effort-stripped) entry in `table`, else longest case-insensitive substring."""
+    base = _EFFORT_SUFFIX.sub("", model)
+    for cand in (model, base):
+        if cand in table:
+            return table[cand]
+    mlow, blow = model.lower(), base.lower()
+    keys = [k for k in table if k.lower() in mlow or k.lower() in blow]
+    return table[max(keys, key=len)] if keys else None
+
+
 def price_for(model: str, prices: dict) -> dict | None:
-    """The [usage.prices] entry for a model: an exact key, else the longest key it contains."""
-    if model in prices and isinstance(prices[model], dict):
-        return prices[model]
-    keys = [k for k in prices if isinstance(prices[k], dict) and k.lower() in model.lower()]
-    return prices[max(keys, key=len)] if keys else None
+    """The [usage.prices] entry for a model: exact (or without effort suffix), else longest substring."""
+    tbl = {k: v for k, v in prices.items() if isinstance(v, dict)}
+    return _lookup_entry(model, tbl)
 
 
-def key_of(r: dict, by: str, tiers: dict) -> str:
+def quota_weight_for(model: str, quota_weights: dict) -> dict | None:
+    """The [usage.quota_weights] entry for a model as a dict, or None if absent."""
+    raw = _lookup_entry(model, quota_weights)
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        return raw
+    try:
+        return {"pct_per_usd": float(raw), "bucket": "main", "status": "measured"}
+    except (TypeError, ValueError):
+        return None
+
+
+def key_of(r: dict, by: str, tiers: dict, ag_main: set[str] | tuple[str, ...] = (),
+           ag_worker: set[str] | tuple[str, ...] = ()) -> str:
     if by == "model":
         return r.get("model") or "unknown"
     if by == "role":
         label = "main" if r.get("role") == "main" else f"subagent:{r.get('agent_type') or '?'}"
-        return f"{label} [{tier_of(r.get('model') or '', tiers)}]"
+        t = tier_of(r.get("model") or "", tiers, str(r.get("harness") or ""),
+                    str(r.get("role") or ""), str(r.get("agent_type") or ""), ag_main, ag_worker)
+        return f"{label} [{t}]"
     day = (r.get("ts") or "")[:10] or "unknown"
     if by == "day":
         return day
@@ -119,9 +171,11 @@ def key_of(r: dict, by: str, tiers: dict) -> str:
 
 
 def summarize(rows: list[dict], bys: list[str], tiers: dict, prices: dict,
-              limit: int | None = None) -> dict:
+              limit: int | None = None, quota_weights: dict | None = None) -> dict:
     usage = [r for r in rows if r.get("kind", "usage") == "usage"]
-    out: dict = {"total": _blank(), "groups": {}, "share": {}, "limits": None, "cost": None}
+    out: dict = {"total": _blank(), "groups": {}, "share": {}, "limits": None, "cost": None,
+                 "quota": None,
+                 "has_antigravity": any(r.get("harness") == "antigravity" for r in usage)}
     # Rows written before peak_context existed have none; they count as unknown, not 0.
     peaks = [_int(r.get("peak_context")) for r in usage
              if r.get("role") == "main" and r.get("peak_context")]
@@ -129,10 +183,17 @@ def summarize(rows: list[dict], bys: list[str], tiers: dict, prices: dict,
                       "main_days_near_limit": sum(1 for p in peaks if limit and p >= 0.9 * limit)}
     for r in usage:
         _add(out["total"], r)
+    worker_agents = set(tiers.get("worker_agents") or ())
+    ag_main_models = {r["model"] for r in usage
+                      if r.get("harness") == "antigravity" and r.get("role") == "main" and r.get("model")}
+    ag_worker_models = {r["model"] for r in usage
+                        if r.get("harness") == "antigravity" and r.get("role") == "subagent"
+                        and r.get("agent_type") in worker_agents and r.get("model")
+                        and r["model"] not in ag_main_models}
     for by in bys:
         g: dict[str, dict] = {}
         for r in usage:
-            _add(g.setdefault(key_of(r, by, tiers), _blank()), r)
+            _add(g.setdefault(key_of(r, by, tiers, ag_main_models, ag_worker_models), _blank()), r)
         out["groups"][by] = dict(sorted(g.items(), key=lambda kv: (-kv[1]["output"], kv[0]))
                                  if by in ("model", "role", "session") else sorted(g.items()))
     main = sum(_int(r.get("output")) for r in usage if r.get("role") == "main")
@@ -157,6 +218,30 @@ def summarize(rows: list[dict], bys: list[str], tiers: dict, prices: dict,
             per_model[r.get("model") or "unknown"] = per_model.get(r.get("model") or "unknown", 0) + c
         out["cost"] = {"usd": round(cost, 4), "by_model": {k: round(v, 4) for k, v in per_model.items()},
                        "unpriced_models": sorted(unpriced)}
+    if quota_weights:
+        quota_units, unweighted = 0.0, set()
+        by_bucket: dict[str, float] = {}
+        per_model_q: dict[str, float] = {}
+        for r in usage:
+            model = r.get("model") or "unknown"
+            qw = quota_weight_for(model, quota_weights)
+            p = price_for(model, prices) if prices else None
+            if (qw is None or qw.get("status", "measured") != "measured"
+                    or not qw.get("pct_per_usd") or p is None):
+                unweighted.add(model)
+                continue
+            c = sum(_int(r.get(k)) * float(p.get(k, 0) or 0) for k in PRICE_KEYS) / 1e6
+            q = c * float(qw["pct_per_usd"])
+            bucket = str(qw.get("bucket") or "main")
+            quota_units += q
+            by_bucket[bucket] = by_bucket.get(bucket, 0.0) + q
+            per_model_q[model] = per_model_q.get(model, 0.0) + q
+        out["quota"] = {
+            "quota_units": round(quota_units, 4),
+            "by_bucket": {k: round(v, 4) for k, v in sorted(by_bucket.items())},
+            "by_model": {k: round(v, 4) for k, v in sorted(per_model_q.items())},
+            "unweighted_models": sorted(unweighted),
+        }
     return out
 
 
@@ -219,8 +304,17 @@ def render_text(s: dict, since: str | None) -> str:
     else:
         c = s["cost"]
         out.append(f"estimated cost at your [usage.prices] rates: ${c['usd']:,.2f}")
+        if s.get("has_antigravity"):
+            out.append("  (Antigravity is quota-billed; dollar figures for its rows are estimates)")
         if c["unpriced_models"]:
             out.append(f"  no rate for: {', '.join(c['unpriced_models'])} (not included)")
+    q = s.get("quota")
+    if q is not None:
+        out.append(f"estimated quota units at [usage.quota_weights]: {q['quota_units']:,.2f}")
+        if q["by_bucket"]:
+            out.append("  buckets: " + ", ".join(f"{b} {v:,.2f}" for b, v in q["by_bucket"].items()))
+        if q["unweighted_models"]:
+            out.append(f"  unweighted (unmeasured or unpriced; not equated to USD): {', '.join(q['unweighted_models'])}")
     return "\n".join(out) + "\n"
 
 
@@ -255,6 +349,7 @@ def backfill(root: Path, transcripts: str | None) -> tuple[int, int, int, list[s
     else:
         files = [f for d in _usage.claude_store(root) for f in _usage.claude_files(d)]
         files += _usage.codex_files(root)
+        files += _usage.antigravity_files(root)
     rows, problems = _usage.collect(root, [(f, "") for f in files], check_log=True)
     calls = sum(_int(r.get("calls")) for r in rows if r.get("kind") == "usage")
     return len(files), len(rows), calls, problems
@@ -284,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_toml(root)
     tiers = cfg.get("tiers") or {}
     prices = (cfg.get("usage") or {}).get("prices") or {}
+    quota_weights = (cfg.get("usage") or {}).get("quota_weights") or {}
     if a.backfill:
         n, nrows, calls, problems = backfill(root, a.transcripts)
         for p in problems:
@@ -293,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = _usage.read_rows(root)
     if a.since:
         rows = [r for r in rows if (r.get("ts") or "")[:10] >= a.since]
-    s = summarize(rows, [a.by] if a.by else ["model", "role"], tiers, prices, compact_limit(root))
+    s = summarize(rows, [a.by] if a.by else ["model", "role"], tiers, prices, compact_limit(root), quota_weights)
     s["unreadable"] = unreadable(root, a.since)
     if a.json:
         print(json.dumps({"since": a.since, **s}, indent=1, sort_keys=True))
@@ -397,6 +493,71 @@ def selftest() -> int:
             f.write(line.replace('"m9"', '"m10"'))
         run("--backfill", "--transcripts", str(store / "b"))
         assert json.loads(run("--json"))["total"]["output"] == 54
+
+        # Antigravity transcript backfill: src_of uses conversation id, effort suffix stripped in prices
+        ag_dir = store / "ag_cid_1" / ".system_generated" / "logs"
+        ag_dir.mkdir(parents=True)
+        (ag_dir / "transcript_full.jsonl").write_text(
+            json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-09T10:00:00Z", "content": "hi"}) + "\n"
+            + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-09T10:00:01Z",
+                          "model": "big-high", "input_tokens": 100, "cache_read_tokens": 200, "output_tokens": 20}) + "\n"
+        )
+        run("--backfill", "--transcripts", str(store / "ag_cid_1"))
+        j_ag = json.loads(run("--json"))
+        assert j_ag["total"]["output"] == 74 and j_ag["has_antigravity"] is True, j_ag
+        assert "estimates" in run()
+
+        # Antigravity role tier inference: inherit/flash -> [strong]/[worker]
+        (root / "project.toml").write_text(
+            '[tiers]\nstrong = "inherit"\nworker = "flash"\nworker_agents = ["worker"]\n')
+        ag_rows = [
+            {"kind": "usage", "harness": "antigravity", "session": "am", "role": "main",
+             "agent_type": "", "model": "gemini-4-neon-high", "calls": 1, "input": 10,
+             "output": 20, "cache_read": 0, "cache_write": 0, "reasoning": 0,
+             "ts": "2026-12-09T10:00:00Z", "src": "am", "upto": 10},
+            {"kind": "usage", "harness": "antigravity", "session": "ac", "role": "subagent",
+             "agent_type": "claim-auditor", "model": "gemini-4-neon-high", "calls": 1, "input": 10,
+             "output": 15, "cache_read": 0, "cache_write": 0, "reasoning": 0,
+             "ts": "2026-12-09T10:01:00Z", "src": "ac", "upto": 10},
+            {"kind": "usage", "harness": "antigravity", "session": "aw", "role": "subagent",
+             "agent_type": "worker", "model": "gemini-4-hydrogen-tiered-high", "calls": 1,
+             "input": 10, "output": 10, "cache_read": 0, "cache_write": 0, "reasoning": 0,
+             "ts": "2026-12-09T10:02:00Z", "src": "aw", "upto": 10},
+        ]
+        (root / "logs" / "usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ag_rows))
+        roles_ag = set(json.loads(run("--json"))["groups"]["role"])
+        assert roles_ag == {"main [strong]", "subagent:claim-auditor [strong]",
+                            "subagent:worker [worker]"}, roles_ag
+
+        # quota_weights: empty leaves output unchanged; populated computes quota_units and unweighted_models
+        (root / "logs" / "usage.jsonl").write_text(text)
+        (root / "project.toml").write_text(
+            toml + '[usage.prices.big]\ninput = 2.0\noutput = 10.0\ncache_read = 1.0\ncache_write = 3.0\n'
+            '[usage.quota_weights]\n')
+        assert json.loads(run("--json"))["quota"] is None
+        assert "quota units" not in run()
+
+        (root / "project.toml").write_text(
+            toml
+            + '[usage.prices.big]\ninput = 2.0\noutput = 10.0\ncache_read = 1.0\ncache_write = 3.0\n'
+            + '[usage.prices.fable]\ninput = 10.0\noutput = 50.0\ncache_read = 0.25\ncache_write = 12.5\n'
+            + '[usage.quota_weights.big]\npct_per_usd = 2.0\nbucket = "main"\nstatus = "measured"\n'
+            + '[usage.quota_weights.fable]\npct_per_usd = 2.11\nbucket = "fable"\nstatus = "measured"\n'
+            + '[usage.quota_weights.small]\npct_per_usd = 0.0\nbucket = "main"\nstatus = "unmeasured"\n')
+        q_rows = rows[:2] + [
+            {"kind": "usage", "harness": "claude", "session": "s1", "role": "subagent",
+             "agent_type": "advisor", "model": "fable-5-1", "calls": 1, "input": 100000,
+             "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0,
+             "ts": "2026-10-09T10:30:00Z", "src": "adv", "upto": 10},
+        ]
+        (root / "logs" / "usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in q_rows))
+        jq = json.loads(run("--json"))["quota"]
+        want_q = want * 2.0 + 1.0 * 2.11
+        assert abs(jq["quota_units"] - round(want_q, 4)) < 1e-9, jq
+        assert jq["unweighted_models"] == ["small-2"], jq
+        assert set(jq["by_bucket"]) == {"fable", "main"}, jq
+        q_out = run()
+        assert "estimated quota units" in q_out and "unweighted" in q_out and "small-2" in q_out, q_out
     print("bin/usage-report selftest: ok")
     return 0
 

@@ -19,7 +19,10 @@ argument file){{else}}claim{{/if}}, in a write-up, or {{#if modules.tiers}}in a 
 3. its **handle**: the step that does the work, separated from ancillary detail, so it is
    clear what each input is used for;
 4. where it is known to be false, and why that may not matter.
-
+{{#if modules.known_results}}5. the `Known results checked:` line: the known-results entries searched for each ingredient
+   the argument leans on and what they hold ("none found" names the files searched). An
+   argued step is sometimes a cited theorem already.
+{{/if}}
 Each sub-claim can then be attacked, formalized or searched for a counterexample on its own.
 Record your credence in the conclusion when you write it down, before any check, and again
 after, on five words (very unlikely, unlikely, even, likely, very likely): once the checks

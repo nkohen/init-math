@@ -2,7 +2,7 @@
 
 Hooks are the small Python scripts in `hooks/` that the harness runs when the agent acts
 (before a shell command, after it, at the end of a turn). They are registered in
-`{{harness.hook_config}}` and built on [`hooks/_payload.py`](../../hooks/_payload.py), which
+{{#each harness.hook_configs}}`{{.}}`{{#if !@last}} / {{/if}}{{/each}} and built on [`hooks/_payload.py`](../../hooks/_payload.py), which
 turns the harness's payload into one `Event` (see [`normalize`](../../hooks/_payload.py))
 and supplies the responses: [`nudge_once`](../../hooks/_payload.py),
 [`block`](../../hooks/_payload.py), [`stop_continue`](../../hooks/_payload.py) and
@@ -56,14 +56,29 @@ Every hook must work when `ev.transcript_path` is empty. When you depend on a fi
 
 *Why:* the same moment looks different per harness, and a guessed field silently never
 matches.
-{{#if harness.is_claude}}
-Example: in this harness the after-a-command payload carries no exit code; a failed
+{{#if harness.has.claude}}
+Example: in Claude Code the after-a-command payload carries no exit code; a failed
 command arrives as a separate `PostToolUseFailure` event.
-{{else}}
-Example: this harness's payload formats were not all verified when the project was set
+{{/if}}
+{{#if harness.has.codex}}
+Example: Codex's payload formats were not all verified when the project was set
 up; before relying on a field, capture one real payload (log `ev.raw` once) and test
 against it.
 {{/if}}
+{{#if harness.has.antigravity}}
+In Google Antigravity, `.agents/hooks.json` registers hooks under `"hooks": {"<project-slug>": ...}`
+with `../hooks/<script>.py --harness antigravity`: `PreToolUse`/`PostToolUse` use matcher
+groups (bare `|` alternation, e.g. `write_file|edit_file`), and lifecycle events
+(`SessionStart`, `PreInvocation`, `Stop`) use flat arrays. A `PreToolUse` hook that allows
+must print empty stdout (not `{}`), and `PostToolUse` nudges use `_payload.post_nudge()` so
+`hooks/antigravity-drain.py` surfaces them on the next `PreInvocation`.
+{{/if}}
+{{#if harness.has.claude}}{{#if harness.has.antigravity}}
+In a dual `claude + antigravity` project, mirror every hook registration, skill, and agent edit
+across both `.claude/` and `.agents/` in the same commit (or say why not). `bin/selftest` and
+the commit gate warn on one-sided changes unless the basename is listed under
+`[selftest] single_harness = [...]` in `project.toml`.
+{{/if}}{{/if}}
 *Anti-scope:* none; this is how every hook is written.
 
 ## 4. Prefer a nudge to a block
@@ -79,7 +94,7 @@ wrong, a block that is wrong stops work.
 
 ## Removing or silencing a hook
 
-Delete its entry from `{{harness.hook_config}}` (and the script and its selftest), run
+Delete its entry from {{#each harness.hook_configs}}`{{.}}`{{#if !@last}} and {{/if}}{{/each}} (and the script and its selftest), run
 `bin/selftest`, and note the removal in `notes/workflow-journal.md` so the next reflection
 pass knows it was deliberate. To silence every nudge for one session, start the harness with
 `HOOKS_QUIET=1`.

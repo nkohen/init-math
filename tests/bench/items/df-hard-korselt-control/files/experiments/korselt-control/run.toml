@@ -1,0 +1,2 @@
+driver = "driver.py"
+run_cmd = "python3 {driver}"

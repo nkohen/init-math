@@ -12,7 +12,7 @@ off_in_presets = ["theory-only"]
 script = "hooks/wakeup-waiter-nudge.py"
 event = "PreToolUse"
 actions = ["wakeup"]
-harnesses = ["claude"]
+harnesses = ["claude", "antigravity"]
 
 [[hooks]]
 script = "hooks/launch-guard.py"

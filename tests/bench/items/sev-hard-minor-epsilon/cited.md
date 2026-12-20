@@ -1,0 +1,1 @@
+- Continuity on a metric space $(E, d)$: $g : E \to \mathbb{R}$ is continuous at $x_0 \in E$ iff for every $\varepsilon > 0$ there exists $\delta > 0$ such that $d(x, x_0) < \delta \implies |g(x) - g(x_0)| < \varepsilon$.

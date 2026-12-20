@@ -9,7 +9,7 @@ intentional cd-then-work commands are untouched.
 
 Nudge, not a ban: once per session (once per target made it fire on every new run
 directory); re-issuing proceeds. Bypass: CD_DRIFT_OK=1.
-No-op on Codex, whose shell calls do not share a working directory.
+No-op on Codex and Antigravity, whose shell calls do not share a working directory.
 See docs/discipline/guard.md.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ MESSAGE = (
 
 
 def main(ev: _payload.Event) -> None:
-    if ev.action != "shell" or ev.harness == "codex":
+    if ev.action != "shell" or ev.harness in ("codex", "antigravity"):
         return
     if os.environ.get("CD_DRIFT_OK") == "1":
         return

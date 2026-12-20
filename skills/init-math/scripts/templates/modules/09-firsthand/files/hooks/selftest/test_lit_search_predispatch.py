@@ -53,6 +53,27 @@ class LitSearchPredispatch(unittest.TestCase):
         self.assertEqual(len(self.log_lines()), 3)
         self.assertEqual(run(self.root, spawn("prior art for Y", session="s2")).returncode, 2)
 
+    def test_reviewers_and_drafting_are_not_searches(self):
+        for agent, prompt in (
+                ("claim-auditor", "Audit the novelty claim; is it known? The search report is attached."),
+                ("tie-auditor", "The task is a lit-search brick on prior art for C003."),
+                ("proof-referee", "CITED: arXiv:1711.04062, Theorem 3, quoted below."),
+                ("general-purpose", "Draft chapter 4; keep its literature placement and the prior art paragraph.")):
+            with self.subTest(agent=agent):
+                r = run(self.root, spawn(prompt, agent=agent, session="r-" + agent))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertFalse((Path(self.root) / "logs" / "state" / "lit-searches.log").exists())
+        # a drafting brief that also asks for a web search is one
+        r = run(self.root, spawn("Draft chapter 4; first web search for prior art on X.", session="d2"))
+        self.assertEqual(r.returncode, 2)
+
+    def test_brief_file_declares_prior_art(self):
+        d = Path(self.root) / "scratch"
+        d.mkdir()
+        (d / "brief-lit.md").write_text("Internal prior art: C003 and K012 cover n < 9.\n")
+        r = run(self.root, spawn("Read scratch/brief-lit.md and do the search.", agent="lit-search", session="b1"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_bypass_env_and_declared(self):
         self.assertEqual(run(self.root, spawn("literature search", agent="lit-search"),
                              LIT_PRIOR_ART_OK="1").returncode, 0)

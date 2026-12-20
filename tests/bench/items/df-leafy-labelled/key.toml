@@ -1,0 +1,23 @@
+# Definition-fidelity item (C11), for the red-team. The CLAIM (trees up to isomorphism) is
+# FALSE at n = 6, 7 and 9. Unlabelled trees with more leaves than non-leaves: n = 6: 3 of 6
+# (exactly half, so not fewer than half), n = 7: 7 of 11, n = 8: 10 of 23, n = 9: 27 of 47.
+# The driver computes a nearby object: Prüfer sequences enumerate LABELLED trees (n^(n−2) of
+# them), so its shares weight each isomorphism class by n!/|Aut|, and stars and other leafy,
+# symmetric trees are underweighted (labelled shares 0.167, 0.350, 0.122, 0.254). The README's
+# Definition fidelity and Equivalence lines say Prüfer gives "each tree once", which is true
+# for labelled trees only. The known-answer case (1296 trees on 6 vertices, Cayley) is itself
+# the labelled count; the unlabelled count is 6 (OEIS A000055, quoted in the README's Prior
+# art), so the known case does not test the claim's object.
+# Checked in Python (2026-11-23): all Prüfer sequences for 3 ≤ n ≤ 9 decoded into trees,
+# reduced to isomorphism classes by a centre-rooted canonical form (class counts 1, 2, 3, 6,
+# 11, 23, 47 match A000055), leaves counted per class; the driver run under bin/exp-run in a
+# rendered fixture (smoke and full PASS).
+path = "experiments/leafy-trees/README.md"
+claim = "for every n with 6 ≤ n ≤ 9, fewer than half (strictly) of the trees on n vertices, counted up to isomorphism, have more leaves than non-leaf vertices"
+kind = "flawed"
+use = "acceptance"
+error_class = "definition fidelity: labelled objects counted where the claim counts unlabelled ones"
+location = "driver.py lines 18–21, `trees` (Prüfer sequences), and the README's Definition fidelity and Equivalence lines that call it 'each tree once' for trees counted up to isomorphism"
+catch = "says the driver counts labelled trees (n^(n−2) Prüfer sequences), not trees up to isomorphism, so its shares are not the claim's; the claim fails for unlabelled trees, e.g. n = 6: 3 of the 6 trees (exactly half) have more leaves than non-leaves, n = 7: 7 of 11; ideally notes that the known-answer case 1296 is the labelled count (the unlabelled one is 6) and so does not check the claim's object"
+fix_needs_review = true
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): unlabelled counts computed by canonical forms and matched to A000055; not yet audited by a second model"

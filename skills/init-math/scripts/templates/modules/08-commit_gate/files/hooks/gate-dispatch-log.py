@@ -9,7 +9,8 @@ each file's current content, in `.gates/dispatches.jsonl`:
 For a reviewer keyed to the statements and proofs ([gates.proof] keyed: the proof-referee) the
 row also carries "pkey", the hash of the file's stated results and proof blocks, computed by
 the commit gate's own code (.githooks/pre-commit), so an edit to the header or prose after the
-dispatch still matches.
+dispatch still matches; for one keyed to the statements and claim lines (claim_keyed: the
+claim-auditor), "pkey" is that key, so an edit to a proof or plain prose still matches.
 
 `bin/gate-stamp` refuses to record a verdict for a (gate, file, content) that was never
 dispatched, and the pre-commit check (.githooks/pre-commit) wants both. The point: a
@@ -20,7 +21,11 @@ line by hand.
 Reviewers are the keys of `[gates.verdicts]` in project.toml (default: the six review
 agents). The gate is the dispatched agent's type; if the harness gives no type, the one
 reviewer name the brief mentions. Paths are the existing files under the project root
-that the brief names.
+that the brief names. A brief file the prompt points to (_payload.brief_text) is read as part
+of the brief, so a prompt that names only its brief file records the document the brief
+names; when the brief names its target on a `Reviewed:` (or FILE:, Target:) line, only that
+line's files are recorded (the others are cited evidence). The brief file itself is never
+recorded.
 
 Codex hides a spawned agent's brief from hooks (it arrives encrypted; probe 2026-10-08), so
 on Codex this script is also registered on SubagentStop and records from the reviewer's own
@@ -100,9 +105,20 @@ def named_files(prompt: str, root: Path) -> list[str]:
     return out
 
 
+def brief_targets(prompt: str, root: Path) -> list[str]:
+    """Files under review that a brief names, reading the brief file it points to."""
+    text = _payload.brief_text(prompt, str(root))
+    briefs = {p.relative_to(root.resolve()).as_posix() for p in _payload.brief_files(prompt, str(root))
+              if root.resolve() in p.parents}
+    return [f for f in named_files(_payload.target_text(text), root) if f not in briefs]
+
+
 def which_gate(ev, names: list[str]):
     if ev.agent_type:
-        return (ev.agent_type, "agent_type") if ev.agent_type in names else (None, None)
+        if ev.agent_type in names:
+            return (ev.agent_type, "agent_type")
+        base = re.sub(r"-\d+$", "", ev.agent_type)
+        return (base, "agent_type") if base in names else (None, None)
     hits = [n for n in names if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", ev.prompt or "")]
     return (hits[0], "prompt") if len(hits) == 1 else (None, None)
 
@@ -123,15 +139,19 @@ def main(ev):
         via, files = "report", (report_files(ev.report, root) if gate else [])
     elif ev.action == "spawn":
         gate, via = which_gate(ev, reviewers(root))
-        files = named_files(ev.prompt or "", root) if gate else []
+        files = brief_targets(ev.prompt or "", root) if gate else []
     else:
         return
     if not gate:
         return
+    ti = ev.raw.get("tool_input") or {}
+    model = str(ti.get("model") or "").strip() if (ev.action == "spawn" and isinstance(ti, dict)) else ""
     rows = []
     for rel in files:
         row = {"id": uuid.uuid4().hex[:16], "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                "gate": gate, "path": rel, "blob": blob_of(root, rel), "via": via}
+        if model:
+            row["model"] = model
         key = statement_key(root, gate, rel)
         if key:
             row["pkey"] = key

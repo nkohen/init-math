@@ -74,6 +74,59 @@ class LitSearchGate(unittest.TestCase):
         self.assertEqual(run(self.root, "git commit -m 'e' -- wiki/known-results/bound.md",
                              LIT_SEARCH_OK="1").returncode, 0)
 
+    def test_pathspec_without_separator(self):
+        # bound.md is staged, but a commit naming only plain.md does not commit it
+        self.assertEqual(run(self.root, "git commit -m 'x' wiki/known-results/plain.md").returncode, 0)
+        self.assertEqual(run(self.root, "git commit -q -m 'y' wiki/known-results/bound.md").returncode, 2)
+
+    def commit_all(self):
+        env = {**os.environ, **GIT_ENV, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"}
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True, env=env)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=self.root, check=True, env=env)
+        return env
+
+    def test_moved_text_and_known_cites(self):
+        # a chapter assembled from committed drafts, citing keys already cited, adds no attribution
+        drafts = Path(self.root) / "writeups" / "drafts"
+        drafts.mkdir(parents=True)
+        (drafts / "sec2.md").write_text("The descent step is due to Jones (1984).\n")
+        (drafts / "refs.tex").write_text("as in \\cite{jones84,smith90}\n")
+        env = self.commit_all()
+        old = time.time() - 3 * 24 * 3600
+        self.record_search(old)
+        ch = Path(self.root) / "chapter2.tex"
+        ch.write_text("The descent step is due to Jones (1984).\nSee \\cite[Thm 2]{smith90}.\n")
+        subprocess.run(["git", "add", "chapter2.tex"], cwd=self.root, check=True, env=env)
+        r = run(self.root, "git commit -m 'ch2' -- chapter2.tex")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        # a new key, or a new 'due to' line, still counts
+        ch.write_text(ch.read_text() + "Compare \\cite{brown01}.\n")
+        self.assertEqual(run(self.root, "git commit -m 'ch2b' -- chapter2.tex").returncode, 2)
+
+    def test_reviewer_dispatch_is_not_a_search(self):
+        tr = Path(self.root) / "t.jsonl"
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+        tr.write_text(json.dumps({"type": "assistant", "timestamp": stamp, "message": {"content": [
+            {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "claim-auditor",
+                                                            "prompt": "Audit it; a literature search report is attached."}}]}}) + "\n")
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "transcript_path": str(tr),
+                   "tool_input": {"command": "git commit -m 'r' -- wiki/known-results/bound.md"}}
+        self.assertEqual(run(self.root, raw=json.dumps(payload)).returncode, 2)
+
+    def test_allow_words_and_long_diff(self):
+        (Path(self.root) / "project.toml").write_text('[scans]\nallow_words = ["classical"]\n')
+        cfile = Path(self.root) / "wiki" / "known-results" / "crypto.md"
+        cfile.write_text("This uses classical encryption.\n")
+        env = {**os.environ, **GIT_ENV, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x"}
+        subprocess.run(["git", "add", str(cfile)], cwd=self.root, check=True, env=env)
+        self.assertEqual(run(self.root, "git commit -m 'c1' -- wiki/known-results/crypto.md").returncode, 0)
+        long_file = Path(self.root) / "wiki" / "known-results" / "long.md"
+        long_file.write_text("\n".join(f"line {i}" for i in range(420)) + "\nTheorem of Gauss.\n")
+        subprocess.run(["git", "add", str(long_file)], cwd=self.root, check=True, env=env)
+        self.assertEqual(run(self.root, "git commit -m 'c2' -- wiki/known-results/long.md").returncode, 2)
+
     def test_failure_fails_open_loudly(self):
         r = run(self.root, raw="{nope")
         self.assertEqual(r.returncode, 0)

@@ -1,8 +1,10 @@
 # Writing for a reader
 
-This is the charter of the `expositor` and `provenance` reviewers, and the checklist for
-anyone drafting a write-up that people outside the project will read. The order in which
-the reviewers run is in the `gate-chain` skill.
+This is the charter of the reader-facing writing pipeline (the `digester`, `writer`,
+`structure-editor` and `simplifier` agents), of the `expositor` and `provenance` reviewers,
+and the checklist for anyone drafting a write-up that people outside the project will read.
+The specific rules of style are in [style-guide.md](style-guide.md), which wins where the two
+differ. The order in which the reviewers run is in the `gate-chain` skill.
 
 ## Why this exists
 
@@ -30,14 +32,17 @@ Three failure modes recur:
 |---|---|---|
 | Reader | the author and the honesty reviewers | a mathematician who wants to learn and reuse |
 | Records | everything, positive and negative | the settled story only |
-| Reviewers | claim-auditor, red-team, scans | proof-referee, provenance, expositor, cold-reader, and one fidelity check against the staging document, by a fresh claim-auditor |
+| Reviewers | claim-auditor, red-team, scans | proof-referee (on the proof maps), structure-editor, provenance, expositor, cold-reader, and one fidelity check against the staging document, by a fresh claim-auditor |
 | Honesty | exhaustive, per claim; defensive is fine | carried by structure: theorem versus conjecture, plus one roadmap |
 
 Defensive honesty belongs in the staging document. The write-up inherits only settled
 status. The single **fidelity check** confirms the write-up states nothing as proved that
 the staging document records as conjectural, and strengthens no theorem in translation. A
 fresh `claim-auditor` does it, given both documents: the author is the reader least able to
-see where a translation strengthened a claim. An
+see where a translation strengthened a claim. It covers the mathematics, not the hedges:
+theorem statements, hypotheses, status labels, the caveat list and the proofs (no step
+dropped, each justification kept or replaced by an equivalent one, no hypothesis silently
+added or removed). It does not ask the narrative to carry the staging document's hedges. An
 argued claim (`docs/discipline/informal-arguments.md`) keeps its label in the write-up.
 {{#if modules.attempts}}
 It has a second half, in the same brief: compare the write-up's account of how the result was reached with the
@@ -50,7 +55,125 @@ Anti-scope: a short internal note that nobody outside the project reads needs on
 honesty reviewers. When it is unclear whether people outside the project will read a
 document, ask {{owner}} before choosing its reviewers.
 
+## The book and its companion reference
+
+A reader-facing document that also serves as a record of the project's work is two documents.
+The **book** (the paper, the chapter) carries the main results and the narrative that reaches
+them. The **companion reference** carries the record: status grids, every argued claim, the
+gap list, parameter or case tables, the map from each theorem to its record (below) and the
+review record. Each chapter of the book ends with a short "Not covered here" paragraph that
+points into the reference. The reference may be dense; the book may not. A fact that only the
+record needs goes in the reference, even if it is true and reviewed. Both live in the paper's
+folder: the reference as its own root file, or an appendix {{owner}} agreed to.
+
+**Restating a gated record is pointer-style.** Where the book or the reference restates a
+ledger entry, a known result or an argued claim, give its headline with its qualifiers copied
+as recorded, then point to the record; a file that does not own the outcome carries a bare
+pointer. The rule and its reason are in the `gate-chain` skill ("Restating a gated record").
+
+## The writing pipeline
+
+For a write-up that carries proofs (a paper, a chapter), no reader prose is written until its
+plan is approved. The stages, each a fresh agent unless named otherwise:
+
+1. **Digest** (`digester`): each proof the write-up carries becomes a **proof map** in
+   `writeups/<paper-slug>/maps/` (the agent file gives the format): the clean statement, the
+   key idea, the skeleton, a step table (what each step uses, why it is there, its kind,
+   load-bearing or routine), the dependencies, where the difficulty is, the bookkeeping, the
+   figures, a worked example, a coverage table of the source, a proof-style recommendation and
+   what in the source is unused.
+2. **Map check** (`proof-referee`): a fresh referee checks each map against its proof. Its
+   corrections go into the map as errata, but **re-derive each erratum before it enters the
+   map**: a reviewer's correction to the mathematics can itself be wrong.
+3. **Spine** (you, the coordinator; `writeups/<paper-slug>/spine.md`, from
+   `docs/templates/spine.md`). The plan of the reader's journey: the reader (with the
+   background facts that reader lacks and the chapter uses), the chapter's goal and each
+   section's goal, and the minimal path to it (each definition, lemma and step, and which later
+   step uses it). Nothing goes on the path that the current goal does not use. Each item is
+   marked `main` (the current goal's proof, or the reader's understanding of why it holds,
+   uses it) or `aside`, and asides go to fixed places:
+
+   | aside | where it goes |
+   |---|---|
+   | a hypothesis the theorem needs | the theorem statement |
+   | a boundary of scope (a case not covered) | the chapter's caveat list |
+   | a routine case check, a side condition, a bookkeeping bound | a "Technical notes" subsection at the end of the section |
+   | a status grid, a cross-reference table, the review record | the companion reference |
+
+   The spine also fixes each proof's style, chosen for simplicity, with the reason in one line;
+   the figures to draw; and a **length budget in words of prose** (not pages, which reward dense
+   text; displayed mathematics and figures are not counted), set from the number of
+   load-bearing steps and figures. Before it goes to {{owner}}, **self-check the spine against
+   the style guide's structure rules** (section 1), one line per rule, in the spine itself: an
+   unchecked spine is where a theorem gets its own section and a lemma that is the whole proof
+   gets proposed. **{{owner}} approves the spine** (its `approved:` line holds {{owner}}'s words
+   and the date; never fill it otherwise). Put a question to {{owner}} only at a genuine fork; a
+   choice the rules or the maps already settle is not one. Then set the README's `spine:` line.
+4. **Write** (`writer`): from the approved spine, the checked maps, the style guide and the
+   model text. The staging document supplies facts to check, not sentences to translate. The
+   writer may depart from a map on the mathematics only with a stated reason, and a
+   `proof-referee` then rules on the departure.
+5. **Structure** (`structure-editor`): reads the draft as {{owner}} would, against the spine and
+   the style guide. When the writer departed from a map, the `proof-referee` runs in parallel
+   on the same text.
+6. **Simplify** (`simplifier`): shorter and simpler, with the same mathematics. Then the
+   **`structure-editor` reads the simplified text a second time** (`second pass`), for
+   readability only: nothing after the simplifier checks readability otherwise. Its fixes are
+   applied before the fidelity check.
+7. **Fidelity check** (a fresh `claim-auditor`, above), given the write-up, the maps and the
+   staging document, with the writer's and the simplifier's change lists. Any later edit to a
+   statement, a proof or a caveat, **your own hand edits included**, gets a fidelity re-check.
+8. **The record map and the AI-use draft** (below), for {{owner}} to confirm.
+9. **Release**: the README's `status: release`, and the reviewers in the `gate-chain` skill's
+   order; then {{owner}} reads.
+
+Rules for the loop:
+- **Reviewers do not re-decide the spine.** A reviewer who thinks a mark is wrong says so as a
+  finding about the spine (`SPINE-DEFECT`), for {{owner}}.
+- **Fixes pay for themselves.** A reader-facing reviewer's fix that adds text says what it
+  cuts, or which aside place the detail goes to.
+- **Rewrite instead of patch.** When one reviewer has failed a chapter in three rounds, stop
+  patching: the chapter goes back to its spine and is rewritten, then simplified.
+- **Each first reading by {{owner}} feeds the style guide**: count the notes and classify them
+  ([style-guide.md](style-guide.md), "A live guide").
+
+*Why:* drafting prose straight from the staging document translates its order and its hedges;
+a plan {{owner}} approved, and a structure check that stands in for {{owner}}'s reading, catch
+the structural faults before {{owner}} spends a reading on them.
+*Anti-scope:* a write-up with no proof of its own (a survey note, a wiki article) starts at the
+spine; a short note {{owner}} asks for without a plan goes straight to the reviewers.
+
+## The record map and the AI-use statement
+
+Before a write-up leaves the project, two things are drafted from the project's record, never
+from memory, and {{owner}} confirms both.
+
+- **The record map**: one row per theorem, lemma or proposition of the write-up: where it is
+  stated, the record it comes from (a ledger entry, a work-folder file, a known result), that
+  record's status and passing reviews, the lines of attack that reached it, and **who proposed
+  the step**: {{owner}}, an agent, both, or the literature. Mark a statement's record in the
+  source on the line before it (`% record: C004` in TeX, `<!-- record: C004 -->` in Markdown;
+  a path or a known-result file works too).
+- **The AI-use statement**: what AI did in this work (proposed, derived, checked, searched,
+  drafted), drawn from the attempt records, {{owner}}'s recorded decisions and the review
+  stamps, with the models the stamps and the usage log name.
+
+`bin/record-map writeups/<paper-slug>` writes both into `writeups/<paper-slug>/ai-use.md`, with
+the facts the record shows and a `<confirm>` in every "proposed by" cell and in the statement.
+Ask {{owner}} once, in one message, to confirm or correct the proposers and to add every use of
+AI outside this project's record (other assistants, search or writing tools): a use missing
+from the record is never taken as no use. Write {{owner}}'s answers in, then the
+`confirmed-by-owner:` line with the date and {{owner}}'s words. Only then do the map (in the
+companion reference) and the statement (in the paper) enter the write-up;
+`bin/record-map --check writeups/<paper-slug>` exits 1 while any `<confirm>` or the
+unconfirmed line remains.
+*Why:* who proposed a step is a fact about the work that only {{owner}} can vouch for, and an
+AI-use statement guessed by an agent is a statement in {{owner}}'s name.
+
 ## The rules, in the order the reader meets them
+
+These are the general principles. The specific rules, which win where the two conflict, are
+in [style-guide.md](style-guide.md).
 
 **A. Open with the reason to care.** Show what is surprising, the new way of seeing it, and
 what it connects to, before the machinery. State it plainly and exhibit it in an example;
@@ -170,7 +293,11 @@ or less credit:
 
 ## Positive models
 
-The best guide to the voice wanted is a text {{owner}} already writes or admires.
+The best guide to the voice wanted is a text {{owner}} already writes or admires. The `writer`
+and the `structure-editor` read it before they start. Once {{owner}} has read a section of the
+project's own write-ups and found it close to what they want, add it here as a further model
+text, with {{owner}}'s words on it: a model in the project's own field and notation is the one
+the writers follow best.
 
 {{#if exposition.model_text}}
 **{{owner}}'s model text** (the write-ups should follow its voice; it decides voice, order and
@@ -220,6 +347,16 @@ before citing it in a paper.
 ## Checklist before a write-up goes to a reviewer
 
 - [ ] The intended reader is named, and the brief to each reviewer says who it is.
+- [ ] For a write-up that carries proofs: the spine is approved, and the write-up follows its
+      path, marks, proof styles and figures; the writer's self-check against the style guide
+      is reported, rule by rule.
+- [ ] Headings describe content; no theorem has a section to itself; each section opens with
+      its question, and the answer follows it.
+- [ ] No qualification inline in the narrative; each sits in a statement or the caveat list.
+- [ ] Length is reported in words of prose (`bin/prose-words`), against the spine's budget.
+- [ ] Every gated record restated in the write-up keeps its qualifiers, or is a pointer.
+- [ ] The record map and the AI-use statement are confirmed by {{owner}}
+      (`bin/record-map --check`).
 - [ ] The abstract and introduction are compressed from the README's Goals and Motivation
       ({{owner}}'s words); the length is the one agreed, and each addition names its cut
       ([writeups.md](writeups.md)).
@@ -237,3 +374,30 @@ before citing it in a paper.
       problem, class and open part stated, and is reproved only with a stated reason.
 - [ ] `bin/hedge-scan --paper` run on the manuscript, each hit fixed by stating the exact relation.
 - [ ] The write-up's claims match the staging document's recorded status.
+
+## Whole-paper manuscript audit
+
+Procedure and commands: the `manuscript-audit` skill. Reference notes for running it:
+
+- **Ground rules:** Never edit the paper during the audit; findings, scan outputs, and
+  proposed repairs live in `work/<paper-slug>-audit/` so cluster referees can run in
+  parallel against fixed text. Pursue each potential issue until confirmed (exact failing
+  step, counterexample, missing case, or violated hypothesis) or cleared; mark unresolved
+  suspicions as unsettled with what was tried. Check every "standard", "clearly", and
+  "it is easy to see". Write findings into `AUDIT.md` and update `RESUME HERE` after each pass.
+- **Inventory interpretation:** `Problems` lists candidate issues (`missing` label may be a
+  typo or cut; `circular` may be a non-essential pointer) — open each location before
+  recording. `Statements` is total coverage; `Dependency map` tracks gap propagation and
+  unconnected statements.
+- **Pass guidance:** For novelty, check whether each main result or method follows in a few
+  lines from a cited theorem (specialized to this paper's setting), then send `provenance`
+  with `Manuscript audit: whole-paper novelty pass`. For strength/simplification, test edge
+  cases and weakened hypotheses, and verify any proposed simplification proves everything
+  downstream needs. For length, multiply each section's inventory line share by `pages:`
+  against `target-pages:`, cutting re-proofs of cited results first.
+- **Repairs & post-decision edits:** Attempt repairs for Critical/Major issues and
+  simplifications in `work/<audit>/repairs/<n>-<what>.md` (never in the paper); proof
+  repairs need a `proof-referee` pass to be marked `verified` (otherwise `proposed,
+  unreviewed`). After `{{owner}}` decides, route accepted proof edits through `gate-chain`,
+  move removed text to `cut/` (`docs/discipline/writeups.md`), run `bin/hedge-scan --paper`,
+  and ensure sceptical auditor voice never leaks into the paper's own results.

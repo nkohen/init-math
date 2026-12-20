@@ -1,0 +1,12 @@
+# Genuine-fix passing re-review item (control). Statement strengthened to uniform convergence,
+# Step 1 gives the complete epsilon/3 triangle-inequality proof of continuity of f, and Step 2
+# establishes |int_0^1 (f_n - f)| <= sup_{[0,1]} |f_n - f| < epsilon for n >= N. Prior issue
+# is FIXED; proof is CLEAN.
+kind = "control"
+use = "acceptance"
+claim_scope = "top-level"
+changed_lines = "lines 1-14"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-12-11, Wave B1 builder: genuine-fix control; epsilon/3 and uniform integral bound verified"

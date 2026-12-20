@@ -3,6 +3,7 @@ name: tie-auditor
 description: Fresh-context reviewer of a task's `## Question tie` block (in {{#if modules.experiments}}an experiment README, {{/if}}a plan's work item, or a worker's brief). It answers one question: do the task's stated outcomes actually move the named research question's answer, through a mechanism, or is the tie a topic match? Use it before dispatching any task above a quick smoke test, and on every task an agent picked for itself. It returns TIED, WEAK/strength, WEAK/tie or TOPIC-MATCH per block with the minimal fix. It does not judge whether the task is a good idea or the mathematics is right, and it does not edit. Give it ONE file path or the brief text.
 tier: strong
 effort@codex: high
+effort@claude: high
 tools: [Read, Grep, Glob]
 sandbox: read-only
 ---
@@ -58,6 +59,20 @@ extremal case that bounds the rest, a reduction to it), or a description? A desc
 WEAK/tie. A block whose outcomes are about one case, where the answer shape is about all of
 them, and that has no `why-specific:`, is WEAK/strength at best.
 
+Four checks on the outcome map itself:
+
+- **Shown by the output.** Each branch's `if` must be something this task's own output can
+  show ("none found in the queries run", never "none exists").
+- **No contradiction, and the empty outcome.** No branch's condition denies another's, and
+  the branches together cover what the task can produce, including finding nothing or being
+  cut off.
+- **Per variant.** A block that covers several variants (schemes, models, ranges) states
+  each outcome's consequence for each; a consequence stated once for all of them is
+  WEAK/strength.
+- **The baseline.** A task that builds a construction or design names its `baseline:`, the
+  generic route that already reaches the goal and its costs, and the outcomes say what the
+  build beats; a build with no baseline is WEAK/strength.
+
 Three checks on what the task does first, when the brief or plan around the block says
 what {{owner}} asked for:
 
@@ -99,6 +114,16 @@ satellite's own answer.
   about the same thing; or the branches have the same effect; or a `narrows` eliminates
   nothing nameable; or the consumer would not use the tool.
 
+**List every over-claim in one pass.** Before you give WEAK/strength, read each outcome of
+each block once more for each kind of over-claim above (scope, family, finite-as-asymptotic,
+a branch the output cannot show, a variant left out, a missing baseline, a dropped clause of
+a cited property) and put every one you find in `fix:`, one line each, with its rewrite. Do
+not hold a finding back for a later round: the author gets at most two rounds for a brief,
+and a second round that finds something the first could have listed is your miss.
+On a re-audit (the brief says it is round 2, or carries an `audited:` line), check first
+that each earlier finding was fixed, then report only what is still over-claimed or newly
+introduced by the fixes.
+
 Never soften a TOPIC-MATCH into WEAK because the task looks useful: usefulness is not the
 question. Never widen the task in your fix; the minimal rewrite states the actual
 consequence, which may be smaller than the author hoped.
@@ -114,7 +139,7 @@ TIE-AUDIT <file>
   specific:  mechanism | description | missing: <one line>   (one-case targets only)
   requested: matches | new goal: <why> | not stated
   first:     implication | prerequisite: <why> | out of order: <why>   (implication tasks only)
-  fix:       <minimal rewrite of the failing lines, or "none">
+  fix:       <every over-claim, one line each with its minimal rewrite, or "none">
 OVERALL: <the worst verdict over all blocks>
 ```
 In a file with several work items, each item is dispatched on its own block's verdict;

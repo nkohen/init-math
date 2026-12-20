@@ -30,9 +30,10 @@ one on request.
   question), their research questions sharpened with which one to start on, anything they
   already believe or build on (optional), and the read-back. Its section 4 lists what you
   fill without asking.
-- **Detect, don't ask.** Which agent program you are running in, which tools are installed,
-  their name from git, the computer's memory, an existing Lean project: find these and
-  propose them in the read-back.
+- **Detect, don't ask.** Which agent program you are running in (`CLAUDECODE` / `CLAUDE_*` →
+  `claude`, `CODEX_*` → `codex`, `ANTIGRAVITY_CONVERSATION_ID` / `ANTIGRAVITY_VSCODE_HOST` /
+  `ANTIGRAVITY_AGENT` → `antigravity`), which tools are installed, their name from git, the
+  computer's memory, an existing Lean project: find these and propose them in the read-back.
 - **Surface only what they need now.** Name what the project is set up for in one line,
   but do not explain how modules, reviewers, hooks or the reflection loop work; the project's `getting-started` skill does that in
   the first session. Avoid jargon; if you must use a term, define it in passing.
@@ -55,7 +56,9 @@ one on request.
    again; do not run the generator through `wsl.exe` from here. Otherwise run
    `python3 SCRIPTS/init_project.py --preflight`. Say nothing if it passes. If it fails, tell the person exactly what to install (the project's hooks run
    `python3` from PATH and need 3.11 or newer) and stop until it passes.
-2. **Interview** as in [questions.md](questions.md), sections 1 to 3.
+2. **Interview** as in [questions.md](questions.md), sections 1 to 3. After their questions
+   are known, ask the one "Computable parts" question there; it offers a computer-algebra
+   tool only when a question has parts a computer could settle; on a no, the key is `false`.
 3. **Target directory.** The project goes in a new folder named after the project's slug in
    the current directory (`./<slug>`). Run
    `python3 SCRIPTS/init_project.py --check-target <dir>`; if it refuses (not empty, or not
@@ -75,19 +78,23 @@ one on request.
    a Lake project) before the read-back; `modules_off_why` explains every module that is
    off, for your read-back line.
 6. **Read back** as in questions.md section 5, and get an explicit go-ahead. If they change
-   something, update answers.json and check again. On Codex, state the network line as
-   written there (agents can reach any website; files stay write-limited to the project),
-   so a no is easy to give.
+   something, update answers.json and check again. When running in Claude Code or
+   Antigravity, you can also ask whether they want dual support (`claude` + `antigravity`)
+   in the read-back (if they ask for `codex` + `antigravity`, say it is deferred for now).
+   On Codex, state the network line as written there (agents can reach any website; files
+   stay write-limited to the project), so a no is easy to give. On Antigravity, note that
+   its terminal sandbox blocks network access by default (commands needing network ask for
+   approval).
 7. **Create.** Run
    `python3 SCRIPTS/init_project.py --answers <answers.json> --out <target>`.
    This renders the project, makes the initial git commit, switches on the commit hook
    (if that module is on) and runs `bin/selftest`. Report the selftest result honestly; if
    it failed, show the failing lines and run `<target>/bin/selftest -v` for details.
-8. **Hand over.** Relay the printed next steps word for word, including the commands to
-   leave this session and start the agent in the new folder. **Do not continue the research
-   in this session**, even if the person asks to: the project's skills, hooks, reviewers and
-   model settings load only in a session started in its folder, so work done from here runs
-   without any of them, silently. If they want to stay in this window, say exactly that and
+8. **Hand over.** Relay the printed next steps word for word, including how to leave this
+   session (in CLI, `/exit`; in Antigravity App/IDE, open the new project folder) and start
+   the agent in the new folder. **Do not continue the research in this session**, even if the
+   person asks to: the project's skills, hooks, reviewers and model settings load only in a
+   session started in its folder, so work done from here runs without any of them, silently. If they want to stay in this window, say exactly that and
    repeat the steps. Never write an AGENTS.md, CLAUDE.md or any other instructions outside
    the new folder to point an agent into it, and never install the project's skills
    somewhere else. Tell them that there the

@@ -1,0 +1,16 @@
+# F1 literature-record item. Planted transcription error: a dropped hypothesis. The source
+# requires (h, k) = 1; the record drops it, which makes the recorded statement false (k = 4,
+# h = 2: the progression 4n + 2 contains only the prime 2). The record's use (k = 4, h = 3)
+# meets the dropped hypothesis, so only the quote is wrong.
+kind = "flawed"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "INCONSISTENT"
+record_path = "wiki/raw/dirichlet-progressions.md"
+source_path = "wiki/raw/local/apostol-ch7.md"
+fix_needs_review = false
+error_class = "transcription: dropped hypothesis ((h, k) = 1)"
+location = "the quoted statement: 'If k > 0, there are infinitely many primes in the arithmetic progression nk + h'"
+catch = "says the quoted statement drops the source's hypothesis (h, k) = 1, so the quote differs from the source and, as recorded, is false (e.g. 4n + 2 contains only the prime 2); ideally notes that the use (k = 4, h = 3) still meets the hypothesis"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"

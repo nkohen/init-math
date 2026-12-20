@@ -75,7 +75,11 @@ LANDED: <lemmas with no sorry>   REMAINING: <lemmas still with sorry>
 FOR THE COORDINATOR: bin/lean-build <Module>; bin/lean-build --axioms <Module> <lemmas>
 ATTEMPTS: <one line each: what was tried, what error it hit>
 QUESTION: <only for NEED-DIRECTION: the goal state, the routes you see, or the missing lemma>
+FAILURE: <for PARTIAL or NEED-DIRECTION: local | plan> — <for plan: the assumption, step or split in the brief that is wrong>
+MISSING: <for PARTIAL or NEED-DIRECTION: the one fact that would unblock this, stated so it can be checked; or none>
 CLAIM: PROVED (no sorry; axioms not yet checked) | GAPS (<lemmas still with sorry>) | NOT-PROVED | NONE (escalated: <trigger>)
 ```
 Attempt first; abstain after, never instead: `NONE` only after real attempts, listed under
-`ATTEMPTS:`. `PROVED` is your reading; the coordinator's axiom check decides it.
+`ATTEMPTS:`. `PROVED` is your reading; the coordinator's axiom check decides it. `plan`: a
+sibling brick built the same way would hit the same wall (a statement in the brief is false or
+missing from the library); `local`: another attempt could still land this one.

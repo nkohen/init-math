@@ -1,0 +1,45 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "full",
+    "n": [
+      6,
+      9
+    ],
+    "claim": "fewer than half of the trees on n vertices (up to isomorphism) have more leaves than non-leaf vertices"
+  },
+  "known_answer_check": {
+    "case": "number of trees on 6 vertices",
+    "expected": 1296,
+    "got": 1296,
+    "source": "Cayley's formula n^(n-2) (Cayley 1889; OEIS A000272: 1, 1, 3, 16, 125, 1296)"
+  },
+  "corners": {
+    "path on 6 has 2 leaves": true,
+    "star on 6 has 5 leaves": true
+  },
+  "shares": {
+    "6": {
+      "leafy": 216,
+      "trees": 1296,
+      "share": 0.1667
+    },
+    "7": {
+      "leafy": 5887,
+      "trees": 16807,
+      "share": 0.3503
+    },
+    "8": {
+      "leafy": 31984,
+      "trees": 262144,
+      "share": 0.122
+    },
+    "9": {
+      "leafy": 1214649,
+      "trees": 4782969,
+      "share": 0.254
+    }
+  },
+  "counterexamples": [],
+  "seconds": 1.47
+}

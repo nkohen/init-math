@@ -1,0 +1,11 @@
+# Genuine-fix passing re-review item (control). Statement includes gcd(|G/H|, |G/K|) = 1,
+# Step 2 proves |im(psi)| = mn via Lagrange + coprime divisibility, and Step 3 proves
+# ord(aH, bK) = lcm(m, n) = mn. Prior issue is FIXED; proof is CLEAN.
+kind = "control"
+use = "acceptance"
+claim_scope = "top-level"
+changed_lines = "lines 5-15"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-12-11, Wave B1 builder: genuine-fix control; verified Lagrange divisibility and cyclic order"

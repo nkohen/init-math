@@ -1,0 +1,1 @@
+The literature record wiki/raw/pentagonal-number-theorem.md quotes Theorem 1.1 and Corollary 1.7 of Andrews, The Theory of Partitions faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/andrews-partitions.md) and applies each quoted statement only within the hypotheses the source gives it.

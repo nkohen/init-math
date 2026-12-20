@@ -103,7 +103,7 @@ This table is the one place the rule is stated. The gate-chain skill{{#if module
 |---|---|---|
 | `open`, `testing` | anyone | nothing |
 | `weakly-supported`, `refuted` | the agent | `claim-auditor` green; for `refuted`, the counterexample confirmed a second way, on a `confirmed-by:` line |
-| `supported`, `scope-tight` | the agent proposes after `claim-auditor` green and `red-team` survives; {{owner}} says yes in conversation; the agent then commits | `claim-auditor` and `red-team` stamps |
+| `supported`, `scope-tight` | the agent proposes after `claim-auditor` green and `red-team` survives; {{owner}} says yes in conversation; the agent records it as `approved-by: <date> "<their words>"` and commits | `claim-auditor` and `red-team` stamps |
 | `proved` (our own proof) | as `supported` | `proof-referee`, `claim-auditor` and `red-team`, then the `claim-auditor`'s last look |
 | `proved` (settled by a cited proof) | the agent, after reading the cited theorem itself; it tells {{owner}} in its next reply, naming the theorem and the source | `claim-auditor` only; the file carries a `settled-by:` line naming the source{{#if modules.known_results}} (a [known-results](../../wiki/known-results/_index.md) file){{/if}} |
 
@@ -112,9 +112,13 @@ independent looks it gets. A citation-proved flip has no new proof to referee an
 to attack, so it needs only the check that the conclusion matches the cited theorem.
 *Anti-scope:* `open` <-> `testing` and new `@residue` lines are bookkeeping, not findings.
 A `settled-by:` line is for a result that really is cited; a proof of our own never uses it.
+Name the entry: `settled-by: known-results/<file>.md#R<n>`.
 {{#if modules.commit_gate}}
 The commit gate enforces the right-hand column: the `proved` rules in `project.toml` read the
-`settled-by:` line, and a flip to `supported` or `proved` without the stamps is refused.
+`settled-by:` line, and a flip to `supported` or `proved` without the stamps is refused. It also
+reads the line's target: the entry must exist, say `kind: proved` with `read: firsthand` or
+`read: corroborated`, not be superseded or narrowed, and have polarity `stated`; a target that
+fails refuses the commit (a result you only checked yourself is not a citation).
 {{/if}}
 
 **A status change to `weakly-supported`, `supported`, `scope-tight`, `proved` or `refuted`
@@ -144,6 +148,15 @@ with which tool and command, and the verdict.
 *Anti-scope:* a line of reasoning with no computation is evidence too; date it and say
 what it assumes. If it is an informal argument, it is an argued claim (next rule).
 
+**An entry for a result argued in its own document is a pointer, not a copy.** It states the
+outcome, its status label, the family it is about and what stays open, and points to the
+document's sections for every hedge and qualifier{{#if modules.gates}} (the `gate-chain` skill: restating a gated
+record){{/if}}. Brief its reviewer on that shape; do not ask for a self-contained entry.
+*Why:* an entry that reproduces every hedge of its document runs to hundreds of words, and each
+review of it finds another missing qualifier.
+*Anti-scope:* a result with no document of its own (a single computation, a short argument) is
+stated in full in the entry.
+
 **An argued claim is evidence, never a result.**{{#if modules.attempts}} (principle: argued-not-result){{/if}} An argument that convinces but
 is not a proof (a heuristic, a "morally" step, a model-only or conditional argument, an
 analogy) enters as an evidence entry with an `argued:` line naming its labels and its
@@ -169,6 +182,21 @@ shrinks because a claim "has held up": a line goes only when its claim is proved
 or no longer used.
 *Why:* "we have used this unproved step ten times and nothing broke" is how an assumption
 quietly becomes a fact.
+
+**Record what each entry rests on, and recheck it when a premise moves.** List in
+`rests-on:` every ledger entry and source the statement or its evidence uses: an entry as
+`C<nnn>@<the status you checked against>`, a source by its path. Revising a statement adds a
+line `revised: YYYY-MM-DD — <what changed>` to that entry (and its pin then reads
+`C<nnn>@<status>/r<the number of such lines>`). Before you revise or refute an entry, run
+`bin/residues --dependents C<nnn>`. After it moves, `bin/residues --recheck` lists each
+dependent and what is downstream of it, and `bin/question-check` warns at commit until each
+one is rechecked: re-read its evidence against the premise's new state, add an evidence entry
+saying what still holds, change its status through the gate chain if it no longer does, and
+update the pin.
+*Why:* a status rests on its premises; when one is refuted or narrowed, the entries built on
+it keep their status silently unless something ties them to it.
+*Anti-scope:* `@assumes:` lines (above) mark argued claims in any file; `rests-on:` is the
+ledger's own graph. An entry named without a pin is flagged only when it is refuted.
 
 **Say how independent each check is.**{{#if modules.attempts}} (principle: independence-given-claim){{/if}} After `rivals:` and
 `differs-from-prior:` (next rule), an entry ends with:
@@ -243,8 +271,11 @@ the cheap work.
 blocked or no longer worth doing (say so in the file and remove the line).
 
 **`@priority` belongs to the owner.** Only {{owner}} decides a `@priority` line, which goes
-in with an `activated-by: {{owner}}` line; {{owner}} writes them or asks an agent in the
-conversation to. An agent that thinks something deserves priority says so in its report. `bin/question-check` fails a `@priority` with no `activated-by:` line, and
+in with an `activated-by: {{owner}}` line and an `approved-by: <date> "<their words>"` line
+quoting the request; {{owner}} writes them or asks an agent in the conversation to. An agent that thinks something deserves priority says so in its report. `bin/question-check` fails a `@priority` with no `activated-by:` line, and
 `bin/residues` ignores it.
-*Why:* priority redirects the whole program; that call is the owner's.
+*Why:* priority redirects the whole program; that call is the owner's. The quoted words
+outlast a context summary: weeks later, the file still says what {{owner}} agreed to.
+`bin/question-check` warns on a `@priority` line or an owner-approved status with no
+`approved-by:` line, and fails one that is not dated and quoted.
 *Anti-scope:* anyone may add conjectures and `@residue` lines.

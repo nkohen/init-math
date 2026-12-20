@@ -33,9 +33,27 @@ one of them genuinely open:
 | `stack.run_cmd` | How one experiment script runs, with `{driver}` for the file: `gp -q {driver}`, `python3 {driver}`, `magma -b {driver}`, `sage {driver}`. Derive it; never ask for a command. One per project: a second tool's command goes in `research_commands`, and a script can call it. |
 | `stack.driver` | Leave out: derived from `run_cmd` (`gp` → `driver.gp`, `magma` → `driver.m`, `python3` → `driver.py`). |
 | `stack.research_commands` | The first word of `run_cmd` plus each other tool's command, e.g. `["gp", "python3"]`. The failure hook watches only these. |
+| `stack.computer_algebra` | Set it from "Computable parts" below. Left out, it is `true` when `stack.tools` names a computer-algebra system, else `false` (answers stored before the question exist). |
 | **`stack.proof_assistant`** | `lean` if they formalize in Lean, else `none`. |
 
 Never ask for a regular expression, a command template or an exit code.
+
+### Computable parts (`stack.computer_algebra`)
+
+Once their questions are known (section 2), ask once, in plain words: "Do any of these have
+parts a computer could settle: exact algebra, counting or enumerating cases, checking
+identities or bounds numerically?" If no, or "I don't know", say nothing more and set it to
+`false`. If yes and they already named a program they compute with, keep it and set
+`stack.computer_algebra` to `true` only if that program is a computer-algebra system (PARI/GP,
+Magma, GAP, Macaulay2, SageMath, Maple, Mathematica, Singular, Maxima); do not ask again. If yes and they named no
+such program, offer one in a single sentence, and make no case for it beyond this: in a
+published test, language-model agents given a computer-algebra system solved about ten
+percentage points more problems on average, the gain smallest for the strongest models, and
+the test did not isolate the tool from its prompt. Suggest what is already installed (the
+`command -v` above), else the free SageMath or PARI/GP, and say it must be installed before
+the agents can use it; you do not install it. On their yes: add it to `stack.tools`, set
+`run_cmd` and `research_commands` as in section 1, and set `stack.computer_algebra` to
+`true`. On a no, set it to `false`. Read the choice back in one line either way.
 
 ## 2. Their questions
 
@@ -124,8 +142,8 @@ Each of these goes in the read-back as one plain line, so the person can change 
 |---|---|
 | **`project.name`** | A short name from the topic of their first question; `project.slug` is derived. |
 | **`project.owner`** | `git config user.name` (setup set it). If empty, ask for their name as it should appear in the project's history. |
-| **`harness`** | The agent program running this interview: `claude` (Claude Code) or `codex`. |
-| `tiers.strong`, `tiers.worker` | Leave empty for the defaults: Claude `opus`/`sonnet`; Codex `gpt-6-astra`/`gpt-6-luna` (as of 2026-10-22; Astra = frontier, Luna = fast and cheap, for the execution workers). Codex model names cannot be detected, so on Codex the read-back names them and says "if your account offers other models, say which". If they lack the strong model, use their best model for BOTH tiers: a reviewer must never be weaker than the author. |
+| **`harness`** | The agent program running this interview: `claude` (Claude Code), `codex`, or `antigravity` (Google Antigravity). Or set `"harnesses": ["claude", "antigravity"]` to configure both together; `codex` + `antigravity` together is deferred for now. |
+| `tiers.strong`, `tiers.worker` | Leave empty for the defaults: Claude `opus`/`sonnet`; Codex `gpt-6-astra`/`gpt-6-luna` (as of 2026-10-22; Astra = frontier, Luna = fast and cheap, for the execution workers); Antigravity `inherit`/`flash` (`inherit` matches the model chosen in the Antigravity UI or `agy --model` so reviewers never run weaker than the coordinator; concrete Antigravity model IDs are rejected by Antigravity's plugin loader). Dual `claude` + `antigravity` may also set `"tiers_by_harness": {"claude": ..., "antigravity": ...}`. If they lack the strong model, use their best model for BOTH tiers: a reviewer must never be weaker than the author. |
 | `codex.git_commits` | Codex only. Leave the default `true`: agents save their work into the project's history on their own (the commit gate still applies). Mention it in the read-back in those words. |
 | `codex.network` | Codex only. Default `true`: agents can fetch papers (arXiv, publishers, authors' pages). Read it back plainly, as one line they can answer with a no: "Agents can reach any website to fetch papers; they can still write only inside the project folder. Say no to keep them offline (then you supply the PDFs)." A no sets `false`. If they say no, also tell them where to put the PDFs: check the folder the project's ingest skill uses for local copies (`wiki/raw/local/`, with a short note in `wiki/inbox/` saying why each paper is wanted) and name it. |
 | `stack.failure_signatures` | **Leave the key out.** The project then gets the standard patterns for the tools in `research_commands` (out of memory, stack overflow, and the error lines of PARI/GP, Magma, GAP and Macaulay2); a command that exits with an error is caught without one. The reflection loop adds patterns when a run fails in a way they miss. Do not ask about error messages. Write the key only when the person volunteers a message, e.g. "my program prints `did not converge` and keeps going" (then include the defaults you still want: an explicit list replaces them). |
@@ -137,6 +155,7 @@ Each of these goes in the read-back as one plain line, so the person can change 
 | `field_profile.small_cases_informative` | Inferred from section 1; default `true`. `false` when what they study only shows up at large parameters or beyond computable range (an asymptotic phenomenon, an estimate that bites late); agents then start with the step that would falsify or narrow a plan, not with the smallest case. Read back: "Small cases are treated as informative here; say if they mostly are not." |
 | `field_profile.construction` | Inferred; default `false`. `true` when the work is mostly building objects that must meet criteria (protocols, constructions, counterexamples, configurations) rather than proving statements about given ones; construction moves then come first in the agents' menu. Read back in one line. |
 | `questions.satellites`, `questions.satellites_max` | Default `true` and `0` (no limit): agents may open satellite questions around an active one and work them without asking. Read back: "Agents may open smaller satellite questions around an active one and work them; say if you want that off, or capped at a number." Record their answer; do not argue for a number. |
+| `review.limit` | Default `3`: one reviewer gets three reviews of one document per review cycle, then the claim is recorded at the strength the last review supports, with its open issues listed. Read back: "Each reviewer gets three reviews of a document; after that the claim is recorded at the strength the last review supports. Say if you want a different number; you can raise it later in `project.toml`." Record their number; leave `review` out for the default. |
 | `arguments.labels` | Inferred from the field; leave out to take the defaults (`heuristic`, `moral`, `conditional`, `model-only`, `analogy`). Add a field's own kinds of informal argument, e.g. for cryptography the idealized models it uses are already covered by `model-only (<model>)`, but a field with its own standard heuristic adds a word for it. Read back only if you added one. |
 | `seeds.moves` | Only when they volunteer a move they habitually use when stuck ("I always map where the known attacks break first"): one entry each, `id` (a short kebab-case name), `says` (the move in one line), `when`, `example`. It joins the agents' move menu. Do not ask for moves. |
 
@@ -188,8 +207,8 @@ One short message:
 - **Settings chosen for them**, one plain line each, only those that apply: agent program and
   models, what kind of work it is set up for (the modules line), the run limits line, any
   Lean project found, and on Codex the commit and network lines. End with: "All of these can be changed
-  later by asking an agent; say now if anything is wrong." The field-profile and satellite
-  lines go here too, and one line per volunteered move.
+  later by asking an agent; say now if anything is wrong." The field-profile, satellite
+  and review-limit lines go here too, and one line per volunteered move.
 - Then ask: "Shall I create it?"
 
 The modules line names what the project is set up for; do not explain how any part works
@@ -203,15 +222,17 @@ that in the first session.
   "project": {"name": "", "owner": "", "field": "", "subarea": "",
               "research_kinds": ["theory"], "init_date": "YYYY-MM-DD"},
   "harness": "claude",
+  "harnesses": ["claude"],
   "tiers": {"strong": "", "worker": ""},
   "codex": {"git_commits": true, "network": true},
-  "stack": {"tools": [], "run_cmd": "", "research_commands": [],
+  "stack": {"tools": [], "run_cmd": "", "research_commands": [], "computer_algebra": false,
             "proof_assistant": "none", "lake_path": ""},
   "modules": {"disable": [], "enable": [], "preset": ""},
   "experiments": {"limits": {}},
   "field_profile": {"small_cases_informative": true, "construction": false},
   "questions": {"satellites": true, "satellites_max": 0},
   "arguments": {"labels": []},
+  "review": {"limit": 3},
   "seeds": {
     "questions": [{"sentence": "", "answer_shapes": [""], "why": "",
                    "examples": {"simplest": "", "structured": "", "breakers": "", "outside": ""}}],

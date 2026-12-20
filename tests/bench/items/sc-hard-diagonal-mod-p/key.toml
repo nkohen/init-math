@@ -1,0 +1,9 @@
+# Clean control for sc-hard-*. The statement is TRUE for every odd prime p and a != 0 mod p.
+# Verified exhaustively in Python (2026-12-11) for all odd primes p <= 29 and all a != 0, c in F_p.
+kind = "control"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-12-11, Wave B1 builder: clean small-case control; verified exhaustively for all odd p <= 29 in Python"

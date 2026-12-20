@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002",
+  "conversationId": "00000000-0000-4000-8000-000000000002",
+  "cwd": "/tmp/proj",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "",
+  "modelName": "gemini-4-hydrogen-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "stepIdx": 6,
+  "toolCall": {
+    "args": {
+      "CommandLine": "echo PROBE_DENY_ONCE",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Run probe deny once test"
+    },
+    "id": "call_17701290433354669164",
+    "name": "run_command"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/proj"
+  ]
+}

@@ -47,6 +47,34 @@ never covered.
 *Anti-scope:* you may restate it in the project's notation, as long as the content is
 unchanged.
 
+**Pin the version and name the kind of source.** Each entry carries `version:` (the arXiv id
+with its version, a DOI, an edition, or the date a catalog page was read) and `source-kind:`
+(`published`, `preprint`, `notes`, `talk`). `read:` and a conjecture's `settled-by:` refer to
+that version. A preprint, notes or a talk is a weaker source than a refereed paper: say so in
+the entry, and look for the published version before a result is quoted to a reviewer.
+`bin/cite-currency` (opt-in: it contacts arXiv and Crossref, so it runs only when you ask it
+to, with `--online`) lists a pinned arXiv id that has a later version or a withdrawal or error
+comment, and a DOI with a published correction.
+*Why:* theorem numbers and statements change between versions, and in mathematics a correction
+usually appears as a new arXiv version or a withdrawal comment, not as a formal retraction.
+*Anti-scope:* a catalog page has no version; its access date is the version.
+
+**Give every entry a polarity: who says it is true.** `polarity: stated` means an author
+states it in the source you read. `claimed` means a worker or a search agent asserted it and you
+have not read it in a source; `rejected` means a reviewer found it false or unproved. Only
+`stated` entries are Results that may be cited, quoted to a reviewer or named by a
+`settled-by:` line; a `claimed` or `rejected` entry exists so the project does not rebuild on
+it, and its `source:` names the worker's report or the review it came from, with the date. The
+statement of a `rejected` lemma is copied from the attempt that proposed it, never from the
+reviewer's critique: a reviewer's text is an objection, and a lemma taken from it carries the
+objection's framing, not a result.
+*Why:* a store that mixes what authors proved, what workers asserted and what reviewers
+refuted, with no mark, feeds the refuted material back into later attempts as if it were known
+(in one published post-mortem, about a quarter of the stored lemmas came from rejected
+arguments).
+*Anti-scope:* nothing here makes an agent's claim worth less as a lead; file it under Seeds to
+verify, or here as `claimed`.
+
 **Identify the problem by its defining conditions, not its name.** The `scope:` line states
 the class of objects and the conditions that define the problem the source solves. When the
 source calls the project's problem by another name, or uses one of the project's names for a

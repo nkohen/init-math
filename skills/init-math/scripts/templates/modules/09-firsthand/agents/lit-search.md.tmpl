@@ -33,8 +33,13 @@ saying what it found.
   license) and the PDF `https://arxiv.org/pdf/<id>v<k>`. A DOI resolves at
   `https://doi.org/<doi>`; otherwise try the author's page or a thesis repository. When a
   site refuses (a paywall, 403, a login, no network), look for the arXiv or author's
-  version under the same title; failing that, list the source under CAVEATS as unread, with
-  its locator, so the coordinator can ask {{owner}} for the PDF.
+  version under the same title, and for the journal's own copy (the DOI's landing page, an
+  open-access version, the publisher's preview); failing that, list the source under CAVEATS
+  as unread, with its locator, so the coordinator can ask {{owner}} for the PDF.
+- **Formulas come from the page, not the text.** A text extraction of a PDF garbles
+  formulas, subscripts and quantifier order. Quote a formula, a bound or a hypothesis only
+  after reading it on the PDF page itself (open the page range with Read); if you could only
+  read the extracted text, tag the claim `[READING]` and say so.
 - Tag every claim:
   - `[VERIFIED-FIRSTHAND]`: you read the exact statement in the source; quote it.
   - `[READING]`: your interpretation, or a theorem number you could not quote exactly.
@@ -53,6 +58,25 @@ saying what it found.
   `different problem` (say which condition differs). A `same problem` or `more general`
   source whose theorem covers the question means the result is known: say so in the
   BOTTOM LINE.
+- **One level up.** When nothing turns up for the question at its own level, also search the
+  more general setting (the wider family of objects, the ambient structure, the general
+  theory the object is an instance of) for a statement that specializes to it, and list what
+  you searched there. A general statement is a lead to specialize, not an answer: say which
+  hypotheses would have to be checked.
+- **Where an idea came from.** When the question asks where an idea or technique came from,
+  also search talk recordings, slides, workshop and seminar pages and expository blog posts:
+  provenance is often stated there and not in the paper. A claim from such a source is
+  `[READING]`, marked "talk evidence" (weaker than paper text for an attribution), with the
+  talk, speaker and date named.
+- **Recency leg.** When the brief says "recency leg" (a line of work is opening), search the
+  preprint servers on the topic's exact name, and each name in `SEARCH-ALIASES.md`, for the
+  last two years, whatever the main search found. List every hit, by date, with the
+  coordinator's marks to fill: `read` or `unread`. A hit you read is a finding; a hit you did
+  not read goes under CAVEATS as unread. A search that returns nothing says which servers and
+  queries it used.
+- For each source give its version (arXiv id with version, DOI, edition) and its kind:
+  `published`, `preprint`, `notes` (lecture notes, a thesis, a survey) or `talk`. Where a
+  published version and a preprint both exist, say whether the statement differs.
 - Do not edit files. Return text only. If a durable document will cite you, the
   coordinator copies your report, with its tags, into a committed file.
 
@@ -63,7 +87,7 @@ QUESTION: <as briefed>
 BOTTOM LINE: <2-4 sentences: known / open / partly known, and by whom; each claim carries
   the tag of the finding it rests on, and an "open" points to ABSENCE / OPENNESS>
 FINDINGS: <one bullet per source: authors, year, venue, identifier or URL, the relevant
-  statement (quoted if VERIFIED-FIRSTHAND), its tag, and its label (same problem / special
+  statement (quoted if VERIFIED-FIRSTHAND), its tag, its version and kind, and its label (same problem / special
   case / more general / different problem) with the source's name for the problem>
 PROBLEM NAMES: <names for the problem found that the table lacks, and near-names that turned
   out to be different problems, each with its label; or none>

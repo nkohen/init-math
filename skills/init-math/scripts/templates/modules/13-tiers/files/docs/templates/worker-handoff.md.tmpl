@@ -8,7 +8,7 @@ unattended stretch, write a coordinator brief instead
 Continuation mode: work through the bricks in order, reporting each one inline as it
 lands. Stop only at an escalation trigger (below) or when the list is done.
 {{#if modules.reflect}}
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 
 Chat id for the logs: <the coordinator's `bin/journal --session-id`>. Add
 `--root-session <that id>` to every `bin/journal` call, so your rows group with its chat.
@@ -24,13 +24,32 @@ Chat id for the logs: <the coordinator's `bin/journal --session-id`>. Add
 
 ```
 question: Q<nnn> / A<n>
-via: C<nnn>
-kind: <decides | narrows | mechanism | instruments | transfer>
+via: C<nnn>     (or `none <why no conjecture exists yet>`)
+kind: <decides | narrows | mechanism | instruments | transfer | explore | literature | maintenance>
 outcomes:
 - if <outcome> -> <what changes in the answer>
 - if <failure outcome> -> <what changes>
 bridge: if <result on A> then <step of B> because <mechanism>     (transfer only; delete otherwise)
 consumer: {{#if modules.experiments}}C<nnn> @residue | experiments/<slug>{{else}}C<nnn> @residue{{/if}}     (instruments only; delete otherwise)
+baseline: <the generic route that already reaches the goal, and what it costs>     (a build or design only; delete otherwise)
+```
+
+`explore` writes `cap:` and `looking-for:` instead of outcomes; `literature` and
+`maintenance` write one `reason:` line instead (no outcome map, no auditor). Every kind and
+field: `docs/discipline/question-ties.md`. A filled example (delete it from your brief):
+
+<!-- fixture: GOOD -->
+```markdown
+## Question tie (example)
+question: Q004 / A1
+via: C004
+kind: decides
+target: optimality of the square-grid sections for n up to 30
+baseline: the best grid section at each n, which is the known lower bound for A1's exponent
+outcomes:
+- if the search finds a configuration with more unit distances than the best grid section for some n up to 30 → C004 is refuted for that n and the configuration is a witness that A1's exponent is not pinned by grids
+- if the search finishes with no such configuration for any n up to 30 → C004 holds on that range and A1's exponent is not moved by this task
+- if the search is cut off at the time limit before n = 30 → the range checked is recorded and C004 is neither confirmed nor refuted beyond it
 ```
 
 {{/if}}
@@ -49,6 +68,7 @@ Known-results checked: <records in `wiki/known-results/` consulted, or "none rel
   to re-prove>
 {{/if}}
 Sub-goal: <the concrete statement to prove, construct or refute>
+plan-step: <work/<slug>#<n>, when the work folder has a proof plan (plan.md); delete otherwise>
 
 1. <brick: statement or deliverable, file, finish line, the check that proves it done>
 2. <...>
@@ -71,9 +91,16 @@ TRIGGER: <which, and the exact symptom>
 STATE: <files, last error, last output>
 TRIED: <one line per attempt, saying where it broke>
 ROUTES I SEE: <options; do NOT pick one>
+FAILURE: <local | plan> — <for plan: the assumption, step or split in this handoff that is wrong>
+MISSING: <the one fact that would unblock this, stated so it can be checked, and where you looked; or none>
 EVERYTHING ELSE LANDED: <yes, or what is open>
 CLAIM: <proof or construction bricks only: NOT-PROVED | NONE (escalated: <trigger>)>
 ```
+
+`FAILURE: local` means this brick's route failed and the handoff's assumptions stand; `plan`
+means a sibling brick built the same way would hit the same wall (a fact assumed here is
+false, open or unsourced; the split or a definition is wrong). A `PARTIAL` carries both lines
+for what did not land.
 
 A `DONE` on a proof or construction brick adds `CLAIM: PROVED | COUNTEREXAMPLE`; a `PARTIAL`
 adds `CLAIM: GAPS (core: <list>; routine: <list>)` or, for an argument that convinces but

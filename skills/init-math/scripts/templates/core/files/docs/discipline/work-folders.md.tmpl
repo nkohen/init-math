@@ -44,6 +44,13 @@ goal is a new section in the same README, not a new folder.{{/if}}
 *Anti-scope:* a one-step task that produces a single file does not need a folder; put the
 file in the folder of the work it serves.
 
+**Label a finding in a working document.** A line in `work/<slug>/` that records a result
+ends with its label: `[computed: <the command or run>]` for a computation, `[proved: <where
+the proof is>]` for a proof.{{#if modules.commit_gate}} The commit gate asks for the `claim-auditor` on each added or edited
+labelled line (the folder's README excepted).{{/if}}
+*Why:* a finding written as a plain sentence in a note is reviewed nowhere and later cited as
+settled.
+
 **Keep the README current.** Its RESUME HERE names the exact next step; its `## Files`
 section says what each file holds and whether it is a draft, reviewed or superseded.
 *Why:* the README is what a fresh session reads instead of opening every file.

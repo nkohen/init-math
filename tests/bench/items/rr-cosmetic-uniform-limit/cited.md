@@ -1,0 +1,2 @@
+- Bounded convergence theorem on $[0, 1]$: if $(f_n)$ is a sequence of continuous (or measurable) functions on $[0, 1]$ such that $f_n(x) \to f(x)$ pointwise for all $x \in [0, 1]$ and there exists a constant $M < \infty$ with $|f_n(x)| \le M$ for ALL $n \ge 1$ and ALL $x \in [0, 1]$, then $\int_0^1 f_n(x)\,dx \to \int_0^1 f(x)\,dx$.
+- Extreme value theorem: a continuous function on a compact interval $[0, 1]$ is bounded.

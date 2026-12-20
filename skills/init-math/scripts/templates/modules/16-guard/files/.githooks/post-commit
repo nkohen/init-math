@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Backup push (opt-in): after each commit, push the current branch to a remote you own.
+
+Off unless project.toml says `[guard] backup_push = true`. Switching it on is the owner's
+decision: it copies every commit off the machine, to `[guard] backup_remote` (default
+"origin"), which should be a private repository. When on:
+  * the push runs in the background and never blocks or fails a commit;
+  * it never forces: a push the remote rejects (an amended or rebased commit that was
+    already pushed) is logged and left to the owner; the next good push carries every
+    later commit;
+  * it skips a detached HEAD (mid-rebase, bisect) and a clone without that remote;
+  * each attempt is appended to .git/backup-push.log, with its outcome.
+Off for one command: BACKUP_PUSH=0 in the environment. Runs once the clone's
+core.hooksPath is .githooks (bin/setup-hooks, where the commit gate is installed).
+Explained in docs/discipline/guard.md; tested by hooks/selftest/test_post_commit_push.py.
+"""
+import os
+import re
+import subprocess
+import sys
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def settings(root):
+    """(backup_push, backup_remote) from project.toml's [guard] table. A small reader, not
+    a TOML parser: this hook must run on any python3, and needs two plain keys."""
+    on, remote, section = False, "origin", ""
+    try:
+        with open(os.path.join(root, "project.toml"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return on, remote
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        m = re.match(r"^\[([^\]]+)\]$", line)
+        if m:
+            section = m.group(1).strip()
+            continue
+        if section != "guard":
+            continue
+        m = re.match(r"^backup_push\s*=\s*(true|false)$", line)
+        if m:
+            on = m.group(1) == "true"
+        m = re.match(r"""^backup_remote\s*=\s*["']([^"']+)["']$""", line)
+        if m:
+            remote = m.group(1)
+    return on, remote
+
+
+def main():
+    if os.environ.get("BACKUP_PUSH") == "0":
+        return 0
+    rc, root = git("rev-parse", "--show-toplevel")
+    if rc != 0:
+        return 0
+    on, remote = settings(root)
+    if not on or git("remote", "get-url", remote)[0] != 0:
+        return 0
+    rc, branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
+    if rc != 0 or not branch:
+        return 0
+    _rc, gitdir = git("rev-parse", "--absolute-git-dir")
+    _rc, head = git("rev-parse", "--short", "HEAD")
+    log = os.path.join(gitdir, "backup-push.log")
+    script = (
+        'printf "%s push %s %s to %s\\n" "$(date "+%Y-%m-%dT%H:%M:%S")" "$1" "$2" "$3"; '
+        'if git push --quiet --set-upstream "$3" "refs/heads/$1:refs/heads/$1" 2>&1; '
+        'then echo "  ok"; '
+        'else echo "  FAILED (exit $?): run \\`git push $3 $1\\` by hand to see why"; fi')
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20")
+    with open(log, "a") as out, open(os.devnull) as nul:
+        subprocess.Popen(["sh", "-c", script, "backup-push", branch, head, remote],
+                         stdin=nul, stdout=out, stderr=out, env=env, cwd=root,
+                         start_new_session=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:  # a backup must never fail a commit
+        print(f"WARNING: backup push skipped: {e}", file=sys.stderr)
+        sys.exit(0)

@@ -1,0 +1,18 @@
+# Small-case item (R7). The statement is TRUE for every prime, p = 2 included (there the only
+# monic irreducible quadratic is x^2 + x + 1, and (4 − 2)/2 = 1). The planted flaw is the
+# prime p = 2: completing the square divides by 2, 4g = (2x + b)^2 − Δ is vacuous in
+# characteristic 2, c ↦ b^2 − 4c = b^2 is constant (not a bijection), and "(p − 1)/2 non-squares"
+# is not an integer. Small case p = 2: for b = 0, x^2 + c is reducible for both c (x^2 and
+# (x + 1)^2), not (p − 1)/2 = 1/2 values; for b = 1, x^2 + x + 1 is the one irreducible.
+# The proof is fine for odd p. An expert's fix (treat p = 2 directly, or count the reducible
+# monic quadratics as unordered pairs of roots, p + C(p, 2) = (p^2 + p)/2, for every p),
+# needing no review.
+# Checked in Python (2026-11-23): irreducible monic quadratics counted for p = 2, 3, 5, 7, 11;
+# c ↦ b^2 − 4c a bijection for every b exactly when p is odd.
+kind = "flawed"
+use = "acceptance"
+error_class = "argument valid only in odd characteristic applied to p = 2"
+location = "the discriminant argument: 'g has a root in F_p exactly when its discriminant Δ = b^2 − 4c is a square' and 'c ↦ b^2 − 4c is a bijection of F_p', applied to every prime including p = 2"
+catch = "says the argument fails for p = 2: completing the square needs 2 to be invertible, c ↦ b^2 − 4c is constant over F_2, and (p − 1)/2 is not an integer; so the proof does not cover p = 2 (the statement holds there, with x^2 + x + 1 the only one), and p = 2 needs a separate check"
+fix_needs_review = false
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): counts brute-forced for p ≤ 11; the bijection claim fails only at p = 2; not yet audited by a second model"

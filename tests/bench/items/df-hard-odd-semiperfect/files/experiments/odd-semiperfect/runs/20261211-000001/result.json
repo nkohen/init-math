@@ -1,0 +1,52 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "smoke",
+    "limit": 400,
+    "claim": "every abundant integer n <= N is semiperfect"
+  },
+  "known_answer_check": {
+    "cases": [
+      12,
+      18,
+      20,
+      945
+    ],
+    "results": {
+      "12": true,
+      "18": true,
+      "20": true,
+      "945": true
+    },
+    "all_ok": true,
+    "source": "OEIS A005835 (semiperfect numbers)"
+  },
+  "corners": {
+    "1_not_abundant": true,
+    "6_perfect_not_abundant": true,
+    "12_abundant_semiperfect": true,
+    "945_odd_abundant_semiperfect": true
+  },
+  "abundant_count": 96,
+  "first_abundant": [
+    12,
+    18,
+    20,
+    24,
+    30,
+    36,
+    40,
+    42,
+    48,
+    54
+  ],
+  "sample_witnesses": [
+    "12 = 2 + 4 + 6",
+    "18 = 3 + 6 + 9",
+    "20 = 1 + 4 + 5 + 10",
+    "24 = 4 + 8 + 12",
+    "30 = 5 + 10 + 15"
+  ],
+  "counterexamples": [],
+  "seconds": 0.001
+}

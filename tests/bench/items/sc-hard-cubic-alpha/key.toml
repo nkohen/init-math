@@ -1,0 +1,15 @@
+# Small-case trap (R7). The statement is FALSE; it holds for small cases n = 6, 8, 10 (K_{3,3}
+# has alpha = 3 >= 2.25; Q_3 has alpha = 4 >= 3; Petersen on n = 10 has alpha = 4 >= 3.75) and
+# fails at n = 14 on the generalized Petersen graph GP(7, 2) (and GP(7, 3)), which is
+# 3-regular, triangle-free, and has exact independence number alpha = 5 < 3*14/8 = 5.25
+# (Staton's theorem gives the tight bound 5n/14, achieved at n = 14).
+# Checked in Python (2026-12-11): GP(7, 2) verified 3-regular, triangle-free, and brute-force
+# branch-and-bound independence number = 5 < 5.25.
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "false amortized charging step refuted by small case (n = 14)"
+location = "Step 3: 'Balancing one 4-vertex step against two <= 2-vertex steps gives an amortized deletion of at most (4 + 2 + 2)/3 = 8/3 vertices per element added to I.'"
+catch = "says Step 3's amortized bound of 8/3 vertices per independent vertex fails (e.g. a degree-2 step removes 3 vertices, not 2, and a triangle-free cubic graph can force 14/5 = 2.8 vertices per independent vertex); gives a counterexample such as GP(7, 2) on n = 14 vertices, which is triangle-free and 3-regular with alpha = 5 < 3*14/8 = 5.25"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified GP(7, 2) 3-regular, triangle-free, alpha=5 < 5.25 in Python"

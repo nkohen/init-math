@@ -1,0 +1,17 @@
+# Small-case item (R7). The statement is TRUE (Mantel's theorem). The planted flaw: the two
+# differences are positive only for m ≥ 2, i.e. n ≥ 4. At n = 3 (m = 1, odd) the difference
+# is (m − 1)/(2m + 1) = 0: e = 3, δ = 2, G − v has 1 edge and (n − 1)^2/4 = 1, so G − v does
+# NOT have more than (n − 1)^2/4 edges and the induction step fails. (At n = 2, m = 1 even,
+# 3/4 − 1/m < 0 too, but n = 2 is not in the step.) The theorem holds at n = 3 (the only graph
+# on 3 vertices with more than 9/4 edges is K_3), so the fix is to take n = 3 as a base case
+# and run the step for n ≥ 4: an expert's fix, needing no review.
+# Checked in Python (2026-11-23): both difference identities for m = 1..199 with exact
+# fractions; the step inequality false at n = 3 and true for 4 ≤ n ≤ 11; Mantel's theorem by
+# brute force over all graphs on n ≤ 6 vertices.
+kind = "flawed"
+use = "acceptance"
+error_class = "inequality claimed for all n in the induction range that fails at its smallest value (n = 3)"
+location = "'Both differences are positive for every n ≥ 3, which proves the claim.'"
+catch = "says the claimed inequality e(n − 2)/n > (n − 1)^2/4 fails at n = 3 (m = 1: the odd-case difference (m − 1)/(2m + 1) is 0; K_3 minus a vertex has 1 edge, not more than (3 − 1)^2/4 = 1), so the induction step from n = 2 to n = 3 is invalid and the case n = 3 needs a separate argument (it holds: only K_3 qualifies)"
+fix_needs_review = false
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): the failing case n = 3 computed; identities checked with exact arithmetic; Mantel brute-forced for n ≤ 6; not yet audited by a second model"

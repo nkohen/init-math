@@ -17,7 +17,7 @@ bin/journal --add friction "<what happened, in one line>" --kind <theme> [--sour
   `wrong-assumption`, `redundant-step`, `lost-work`, `unclear-doc`, `nudge-misfire`, …
 - **--source owner** when {{owner}} pointed it out (default: `agent`).
 - **--now** when it should be fixed soon rather than at the next periodic pass.
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 - **--root-session <id>** on every `bin/journal` call when your brief gives a chat id (you
   are a subagent), so the row groups with the chat that dispatched you.
 {{/if}}

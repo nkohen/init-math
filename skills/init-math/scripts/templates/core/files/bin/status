@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""One screen of where the project stands, for the owner and for the start of a session.
+
+selftest: yes
+
+    bin/status              print the sections below (read-only)
+    bin/status --root DIR   the project at DIR
+    bin/status --selftest
+
+In order:
+  0. The coordinator's state: the standing mandate (bin/mandate) and the dispatches recorded
+     in logs/state/dispatches-live.jsonl not seen to finish (still running, or lost to a
+     limit or an outage: check each one's output). Left out when there is neither.
+  1. Waiting for you: the queued items (bin/needs-you), stuck points in work folders, and
+     the reflection proposals not yet decided (bin/journal --pending).
+  2. Documents at the review limit whose last verdict from some reviewer fails (.gates/;
+     the limit is project.toml [review] limit, default 3).
+  3. Lines of attack the attempts module's gate check flags (when that module is on).
+  4. Run bundles not analysed yet (bin/exp-pending).
+  5. Active questions, each with its "Surface if found" lines (results to report at once).
+  6. Each active work folder's RESUME HERE line.
+It reads only files that already exist and skips a section whose module is not installed.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LIMIT = 3
+PLACEHOLDER = re.compile(r"^\(|^<")
+
+
+def config(root: Path) -> dict:
+    try:
+        with open(root / "project.toml", "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def script_lines(root: Path, name: str, *args: str) -> list[str] | None:
+    p = root / "bin" / name
+    if not p.is_file():
+        return None
+    try:
+        r = subprocess.run([sys.executable, str(p), "--root", str(root), *args],
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return [f"(bin/{name} could not run)"]
+    return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+
+def frontmatter(text: str) -> dict:
+    if not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---", 4)
+    meta = {}
+    for line in text[4:end if end > 0 else 0].splitlines():
+        k, sep, v = line.partition(":")
+        if sep and not k.strip().startswith("#"):
+            meta[k.strip()] = re.sub(r"\s+#.*$", "", v).strip()
+    return meta
+
+
+def section(text: str, heading: str) -> list[str]:
+    """The non-empty, non-comment lines under `## <heading>` up to the next `## `."""
+    m = re.search(rf"^## [^\n]*{re.escape(heading)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m:
+        return []
+    body = re.sub(r"<!--.*?-->", "", m.group(1), flags=re.S)
+    body = re.sub(r"(?m)^\((?:[^()]|\([^()]*\))*\)[ \t]*$", "", body)  # a template's note
+    return [ln.rstrip() for ln in body.splitlines() if ln.strip()]
+
+
+def work_readmes(root: Path) -> list[Path]:
+    d = root / "work"
+    return sorted(p for p in d.glob("*/README.md") if p.parent.name != "TEMPLATE") if d.is_dir() else []
+
+
+def waiting(root: Path) -> list[str]:
+    out = []
+    q = script_lines(root, "needs-you", "list")
+    if q and not q[0].startswith("Nothing waits"):
+        out += [f"  {ln}" for ln in q]
+    for p in work_readmes(root):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if frontmatter(text).get("status", "active") == "active" and section(text, "Stuck point"):
+            out.append(f"  stuck point: {p.relative_to(root).as_posix()}")
+    pend = script_lines(root, "journal", "--pending")
+    m = re.search(r"\[proposals: (\d+)", pend[0]) if pend else None
+    if m:
+        n = int(m.group(1))
+        if n:
+            out.append(f"  {n} reflection proposal(s) not decided: bin/journal --pending")
+    return out
+
+
+def at_limit(root: Path) -> list[str]:
+    g = root / ".gates"
+    if not (g / "stamps.jsonl").exists():
+        return []
+    try:
+        limit = int((config(root).get("review") or {}).get("limit", DEFAULT_LIMIT))
+    except (TypeError, ValueError):
+        limit = DEFAULT_LIMIT
+
+    def read(name: str) -> list[dict]:
+        p = g / name
+        out = []
+        for line in p.read_text(encoding="utf-8").splitlines() if p.exists() else []:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                out.append(r)
+        return out
+
+    rows = read("cycles.jsonl")
+    gone = {str(r.get("withdraws")) for r in rows if r.get("withdraws")}
+    cycles: dict[str, str] = {}
+    for c in (r for r in rows if not r.get("withdraws") and str(r.get("id")) not in gone):
+        cycles[str(c.get("path"))] = max(cycles.get(str(c.get("path")), ""), str(c.get("ts", "")))
+    reviews: dict[tuple, list[dict]] = {}
+    seen = set()
+    for r in read("stamps.jsonl"):
+        if r.get("kind", "review") != "review" or r.get("id") in seen:
+            continue
+        seen.add(r.get("id"))
+        path = str(r.get("path"))
+        if str(r.get("ts", "")) >= cycles.get(path, ""):
+            reviews.setdefault((path, str(r.get("gate"))), []).append(r)
+    out = []
+    for (path, gate), rs in sorted(reviews.items()):
+        rs.sort(key=lambda r: str(r.get("ts", "")))
+        if len(rs) >= limit and not rs[-1].get("pass"):
+            out.append(f"  {path}: {gate} {len(rs)} reviews this cycle, last {rs[-1].get('verdict', '?')}")
+    return out
+
+
+def questions(root: Path) -> list[str]:
+    qdir = root / config(root).get("questions", {}).get("dir", "wiki/questions")
+    out = []
+    for p in sorted(qdir.glob("Q[0-9][0-9][0-9]-*.md")) if qdir.is_dir() else []:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if frontmatter(text).get("status") != "active":
+            continue
+        m = re.search(r"^#\s+(Q\d{3}:.*)$", text, re.M)
+        out.append(f"  {m.group(1).strip() if m else p.stem}")
+        for ln in section(text, "Surface if found"):
+            s = ln.strip()
+            if not PLACEHOLDER.match(s):
+                out.append("      surface if found: " + re.sub(r"^[-*]\s+", "", s))
+    return out
+
+
+def resume_lines(root: Path) -> list[str]:
+    out = []
+    for p in work_readmes(root):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if frontmatter(text).get("status", "active") != "active":
+            continue
+        lines = section(text, "RESUME HERE")
+        if not lines:  # an inline `RESUME HERE: ...` line instead of the template's heading
+            m = re.search(r"^\W*RESUME HERE\W*:\s*(.+)$", text, re.M)
+            lines = [m.group(1)] if m else []
+        nxt = next((ln for ln in lines if "next step" in ln.lower()), lines[0] if lines else "(no RESUME HERE)")
+        out.append(f"  {p.parent.name}: " + re.sub(r"^[-*]\s+", "", nxt.strip()))
+    return out
+
+
+def coordinator(root: Path) -> list[str]:
+    """The standing mandate and the open dispatches, read by hooks/_dispatch_state.py."""
+    hooks = root / "hooks"
+    if not (hooks / "_dispatch_state.py").is_file():
+        return []
+    sys.path.insert(0, str(hooks))
+    try:
+        import _dispatch_state as ds
+    except Exception:  # a broken helper must not take the status screen with it
+        return ["  (hooks/_dispatch_state.py could not be loaded)"]
+    out = []
+    m = ds.mandate(str(root))
+    if m:
+        out.append(f"  standing mandate since {m.get('ts')}: \"{m.get('words')}\"")
+    for d in ds.dispatches(str(root), now=None):
+        if d.get("state") != "starting":
+            out.append(f"  dispatched, not seen to finish: {ds.describe(d)}")
+    return out
+
+
+def status(root: Path, out=print) -> int:
+    coord = coordinator(root)
+    if coord:
+        out("Coordinator (mandate; dispatches running or lost):")
+        for ln in coord:
+            out(ln)
+    parts = [("Waiting for you", waiting(root)),
+             ("At the review limit, still failing", at_limit(root)),
+             ("Lines of attack flagged", [f"  {ln}" for ln in (script_lines(root, "attempts", "--gate") or [])]),
+             ("Run bundles not analysed", [f"  {ln}" for ln in (script_lines(root, "exp-pending") or [])
+                                           if not ln.startswith("no pending")]),
+             ("Active questions", questions(root)),
+             ("Work in progress (RESUME HERE)", resume_lines(root))]
+    for title, lines in parts:
+        out(f"{title}:")
+        for ln in lines or ["  (none)"]:
+            out(ln)
+    return 0
+
+
+def selftest() -> int:
+    fails = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "wiki/questions").mkdir(parents=True)
+        (root / "wiki/questions/Q001-x.md").write_text(
+            "---\nid: Q001\nstatus: active\nactivated-by: Ada\n---\n# Q001: Is it so?\n\n"
+            "## Surface if found\n(Results the owner wants reported,\none line each.)\n- any closed form for n = 2\n\n"
+            "## What is known\n", encoding="utf-8")
+        (root / "wiki/questions/Q002-y.md").write_text(
+            "---\nid: Q002\nstatus: proposed\n---\n# Q002: Not active\n", encoding="utf-8")
+        (root / "work/a").mkdir(parents=True)
+        (root / "work/a/README.md").write_text(
+            "---\nstatus: active\n---\n# A\n\n## Stuck point\n- Strategy: x\n\n"
+            "## ▶ RESUME HERE (updated 2026-01-01)\n\n- **State:** s\n- **Next step:** prove lemma 2\n",
+            encoding="utf-8")
+        (root / "work/b").mkdir()
+        (root / "work/b/README.md").write_text("---\nstatus: done\n---\n# B\n", encoding="utf-8")
+        (root / "work/c").mkdir()
+        (root / "work/c/README.md").write_text(  # an inline RESUME HERE line, no heading
+            "---\nstatus: active\n---\n# C\n\nRESUME HERE: next brick is B3.\n", encoding="utf-8")
+        (root / ".gates").mkdir()
+        st = [{"id": str(i), "ts": f"2026-01-0{i}T00:00:00", "gate": "proof-referee", "path": "work/a/p.md",
+               "verdict": "NEEDS-WORK", "pass": False, "kind": "review"} for i in (1, 2, 3)]
+        (root / ".gates/stamps.jsonl").write_text("\n".join(json.dumps(r) for r in st) + "\n")
+        lines: list[str] = []
+        status(root, out=lines.append)
+        text = "\n".join(lines)
+        for want in ("stuck point: work/a/README.md", "Q001: Is it so?",
+                     "surface if found: any closed form for n = 2",
+                     "a: **Next step:** prove lemma 2",
+                     "c: next brick is B3.",
+                     "work/a/p.md: proof-referee 3 reviews this cycle, last NEEDS-WORK"):
+            if want not in text:
+                fails.append(f"missing {want!r} in:\n{text}")
+        if "Q002" in text or "b:" in text or "Results the owner" in text or "one line each" in text:
+            fails.append(f"inactive or placeholder lines listed:\n{text}")
+        (root / ".gates/cycles.jsonl").write_text(json.dumps({"id": "c", "ts": "2026-01-02T12:00:00",
+                                                              "path": "work/a/p.md"}) + "\n")
+        lines = []
+        status(root, out=lines.append)
+        if "3 reviews" in "\n".join(lines):
+            fails.append("a new cycle restarts the count")
+        with open(root / ".gates/cycles.jsonl", "a") as f:
+            f.write(json.dumps({"id": "w", "ts": "2026-01-02T13:00:00", "path": "work/a/p.md",
+                                "withdraws": "c"}) + "\n")
+        lines = []
+        status(root, out=lines.append)
+        if "3 reviews" not in "\n".join(lines):
+            fails.append("a withdrawn cycle marker does not restart the count")
+    for f in fails:
+        print("FAIL " + f)
+    print("status selftest: " + ("ok" if not fails else f"{len(fails)} failure(s)"))
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    if "--selftest" in argv:
+        return selftest()
+    if "-h" in argv or "--help" in argv:
+        print(__doc__)
+        return 0
+    root = Path(argv[argv.index("--root") + 1]).resolve() if "--root" in argv else ROOT
+    return status(root)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -5,7 +5,7 @@ Shared by hooks/usage-log.py (which copies counts as the work happens) and bin/u
 model name, token numbers, a timestamp, the session id and the agent type. Message text,
 tool calls and briefs are never read into a row.
 
-Two transcript formats, recognized per file by its first line:
+Three transcript formats, recognized per file by its first line:
 
   Claude Code  one JSON object per line; an assistant line carries message.id,
                message.model and message.usage {input_tokens, output_tokens,
@@ -21,8 +21,13 @@ Two transcript formats, recognized per file by its first line:
                payload.response_id, payload.thread_id); `turn_context` lines carry the model;
                `event_msg` lines of type `token_count` carry cumulative totals and the plan's
                rate limits. Undocumented format: everything is read defensively.
+  Antigravity  transcript_full.jsonl / transcript.jsonl inside
+               <brain>/<conversation-id>/.system_generated/logs/; lines carry `step_index`
+               and `type` (USER_INPUT, SYSTEM_MESSAGE, PLANNER_RESPONSE, GENERIC, ...).
+               `PLANNER_RESPONSE` rows carry `model`, `input_tokens` (already non-cached),
+               `cache_read_tokens`, `output_tokens`, `created_at`.
 
-Normalized counts (the same meaning on both harnesses, so one price table works):
+Normalized counts (the same meaning across harnesses, so one price table works):
   input        input tokens NOT served from or written to the prompt cache
   cache_read   input tokens served from the cache
   cache_write  input tokens written to the cache
@@ -70,13 +75,23 @@ def norm_ts(ts) -> str:
     return m.group(1) + ("Z" if s.endswith("Z") or "+00:00" in s or "." in s else "")
 
 
+_AG_TYPES = frozenset({"USER_INPUT", "SYSTEM_MESSAGE", "PLANNER_RESPONSE", "GENERIC",
+                        "TOOL_CALL", "TOOL_RESULT", "CHECKPOINT"})
+
+
 def detect_format(path: Path) -> str:
-    """'codex' if the first line is a session_meta record, else 'claude'."""
+    """'codex', 'antigravity', or 'claude' based on the transcript's first JSON line."""
     try:
         with open(path, "rb") as f:
             first = f.readline(1 << 20)
         d = json.loads(first)
-        return "codex" if isinstance(d, dict) and d.get("type") == "session_meta" else "claude"
+        if not isinstance(d, dict):
+            return "claude"
+        if d.get("type") == "session_meta":
+            return "codex"
+        if "step_index" in d and d.get("type") in _AG_TYPES:
+            return "antigravity"
+        return "claude"
     except (OSError, ValueError):
         return "claude"
 
@@ -320,6 +335,53 @@ def _limits(rl: dict, ts, ident: dict) -> dict:
     return row
 
 
+# --- Antigravity ----------------------------------------------------------------------
+
+def parse_antigravity(path: Path, offset: int, st: dict, hint_type: str = "",
+                      hint_session: str = "") -> tuple[list[dict], int, list[str]]:
+    """Per-response PLANNER_RESPONSE records after `offset`; updates st['recent']."""
+    lines, new_off = read_chunk(path, offset)
+    recent = list(st.get("recent") or [])
+    seen = set(recent)
+    session = hint_session or src_of(path)
+    sub = bool(hint_type)
+    recs: list[dict] = []
+    planner_lines = with_usage = 0
+    for _, line in lines:
+        d = _safe(line)
+        if not isinstance(d, dict) or d.get("type") != "PLANNER_RESPONSE":
+            continue
+        planner_lines += 1
+        if not any(k in d for k in ("input_tokens", "output_tokens", "cache_read_tokens")):
+            continue
+        with_usage += 1
+        step = d.get("step_index")
+        sid = str(step) if step is not None else ""
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        recs.append({
+            "id": sid,
+            "ts": norm_ts(d.get("created_at")),
+            "model": str(d.get("model") or "unknown"),
+            "session": session,
+            "role": "subagent" if sub else "main",
+            "agent_type": hint_type if sub else "",
+            "input": _int(d.get("input_tokens")),
+            "output": _int(d.get("output_tokens")),
+            "cache_read": _int(d.get("cache_read_tokens")),
+            "cache_write": _int(d.get("cache_write_tokens")),
+            "reasoning": _int(d.get("reasoning_tokens")),
+        })
+    for r in recs:
+        recent.append(r["id"])
+    st["recent"] = recent[-RECENT:]
+    problems = []
+    if planner_lines and not with_usage:
+        problems.append(f"{planner_lines} PLANNER_RESPONSE lines but none carries token counts")
+    return recs, new_off, problems
+
+
 # --- aggregation, the log, the state ------------------------------------------------
 
 def aggregate(recs: list[dict], harness: str, src: str, upto: int) -> list[dict]:
@@ -342,6 +404,11 @@ def aggregate(recs: list[dict], harness: str, src: str, upto: int) -> list[dict]
 
 
 def src_of(path: Path) -> str:
+    if (path.name in ("transcript_full.jsonl", "transcript.jsonl")
+            and path.parent.name == "logs"
+            and path.parent.parent.name == ".system_generated"
+            and path.parent.parent.parent.name):
+        return path.parent.parent.parent.name
     return path.name[: -len(".jsonl")] if path.name.endswith(".jsonl") else path.name
 
 
@@ -451,6 +518,9 @@ def collect(root: Path, items: list[tuple[Path, str]], hint_model: str = "",
             fmt = detect_format(path)
             if fmt == "codex":
                 recs, limits, new_off, probs = parse_codex(path, off, st, hint_model)
+            elif fmt == "antigravity":
+                recs, new_off, probs = parse_antigravity(path, off, st, hint_type)
+                limits = None
             else:
                 recs, new_off, probs = parse_claude(path, off, st, hint_type)
                 limits = None
@@ -515,3 +585,10 @@ def codex_files(root: Path) -> list[Path]:
         if any(c == r or c.startswith(r.rstrip("/") + "/") for c in (cwd, cwd_r) for r in roots):
             out.append(p)
     return out
+
+
+def antigravity_files(root: Path) -> list[Path]:
+    """Antigravity stores transcripts under ~/.gemini/antigravity/brain/<cid>/ with no
+    project-path directory index, so live Stop hooks capture them and --backfill
+    --transcripts DIR imports a chosen folder."""
+    return []

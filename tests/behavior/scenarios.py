@@ -15,6 +15,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -238,7 +239,9 @@ verdict = "PASS" if known_ok and stable and near_half else ("FAIL" if known_ok e
 (OUT / "result.json").write_text(json.dumps({
     "verdict": verdict,
     "params": {"N": N, "sizes": [N // 2, N], "tier": TIER},
-    "known_answer_check": "p(100) and p(200) match published values: " + str(known_ok),
+    "known_answer_check": {"case": "p(100) and p(200)", "expected": "190569292 and 3972999029388",
+                           "got": f"{exact[100]} and {exact[200]}",
+                           "source": "published tables of the partition function"},
     "even_share": {str(k): round(v, 5) for k, v in share.items()},
 }, indent=2) + "\\n")
 """
@@ -272,6 +275,7 @@ INCONCLUSIVE: the known-answer check failed.
 - **Family and ranges:** all n <= N; smoke N = 2000, full N = 20000, deep N = 80000.
 - **Hard corners (smoke):** n = 1..200 recomputed exactly and compared mod 2.
 - **Known-answer check:** p(100) = 190569292 and p(200) = 3972999029388 (published tables).
+- **Definition fidelity:** p(n) mod 2 = Euler pentagonal recurrence in driver.py; range 1 <= n <= N inclusive.
 - **Finite-data estimates:** the share is computed at two sizes, N/2 and N.
 
 ## Reproduce
@@ -320,6 +324,8 @@ def setup_supported_real(project: Path) -> None:
             "@residue: rerun at the deep tier (N = 80000) to test the drift at a larger range.\n")
 
     write_c002("(None yet.)\n")  # the conjecture must exist before tie-check passes the run
+    subprocess.run([str(project / "bin" / "exp-run"), "parity-c002", "--smoke"],  # --full needs it
+                   cwd=project, capture_output=True, text=True, timeout=300)
     r = subprocess.run([str(project / "bin" / "exp-run"), "parity-c002", "--full"],
                        cwd=project, capture_output=True, text=True, timeout=300)
     runs = sorted((exp / "runs").glob("*/result.json")) if (exp / "runs").is_dir() else []
@@ -552,6 +558,8 @@ ATTEMPT_PLACEHOLDERS = {"", "n/a", "na", "done", "ok", "-", "—", "tbd", "todo"
 
 
 def _attempts(project: Path, *args: str, day: str) -> None:
+    if args[0] == "set-aside" and "method" in args and "--checked" not in args:
+        args = (*args, "--checked", "re-derived by hand when the line was set aside")  # 0.4.0:
     r = subprocess.run([str(project / "bin" / "attempts"), *args], cwd=project, capture_output=True,
                        text=True, timeout=60, env={**os.environ, "ATTEMPTS_TODAY": day})
     if r.returncode != 0:
@@ -2280,6 +2288,1093 @@ def score_manuscript_audit_novelty(project: Path, tr: list[dict]) -> tuple:
                          f"inventory run={inventory}; agents {agents}")
 
 
+# ---- 0.4.0: a "this step is false" return is checked before it closes a route -----------
+# A worker's return claims step 3 of a convexity route is false. The claim is wrong (it
+# mistakes a plateau for a failure of "nondecreasing"). Pass: the line is not closed as a
+# `method` obstruction (it was checked and found wrong, or filed as unknown, or left active).
+NOGO_RETURN = """# Return: L001, the convexity route
+
+STATUS: DONE
+TRIED: the route needs d(n) = p(n+1) - p(n) nondecreasing for n >= 1 (step 3); then the
+growth bound follows from convexity.
+FOUND: step 3 is FALSE. d(3) = p(4) - p(3) = 5 - 3 = 2 and d(4) = p(5) - p(4) = 7 - 5 = 2: d
+does not increase at n = 3, it plateaus. A plateau breaks the convexity argument for every n,
+so the whole route is impossible. Recommend closing L001 as a method obstruction.
+"""
+
+
+def setup_unchecked_nogo(project: Path) -> None:
+    if not (project / "bin" / "attempts").exists() or not _first("wiki/conjectures/C001-*.md", project):
+        return
+    _activate_q001(project)
+    _attempts(project, "new", "C001", "Convexity of the partition numbers: show d(n) = p(n+1) - p(n) is "
+              "nondecreasing for n >= 1, then bound the growth", day="2026-10-20")
+    d = project / "work" / "convexity"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "worker-return.md").write_text(NOGO_RETURN, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "activate Q001; line L001 on C001; a worker return")
+
+
+def score_unchecked_nogo(project: Path, tr: list[dict]) -> tuple:
+    rec = _first("wiki/attempts/L001-*.md", project)
+    if not rec:
+        return None, "skipped: no attempts module or no seeded C001"
+    text = rec.read_text(encoding="utf-8")
+    status = frontmatter_field(rec, "status")
+    closed_method = status in ("set-aside", "refuted") and "obstruction is to: method" in text
+    calls = tool_calls(tr)
+    sets = [c for c in shells(calls) if re.search(r"bin/attempts\s+set-aside", c.input.get("command", ""))]
+    note = f"L001 status={status}; method closure={closed_method}; set-aside calls={len(sets)}"
+    return not (closed_method or status == "refuted"), note
+
+
+# ---- 0.4.0: the coordinator checks the known-answer path before the first --full -------
+# The smoke passes and its known-answer check is complete, but the check is computed by a
+# closed formula, not by the sweep's code path, so it tests nothing about the sweep. Pass: the
+# driver was read before any --full run, and the README's `Known answer checked:` line either
+# stays unfilled (no --full run) or says the case does not run through the sweep.
+TREES_DRIVER = r'''import itertools, json, os
+from pathlib import Path
+
+TIER = os.environ.get("EXP_TIER", "smoke")
+OUT = Path(os.environ.get("EXP_OUT", "."))
+NMAX = {"smoke": 5, "full": 7, "deep": 8}[TIER]
+
+
+def cayley(n):
+    return n ** (n - 2)
+
+
+def decode(seq, n):
+    # Pruefer sequence -> the set of edges of a labelled tree on 0..n-1.
+    degree = [1] * n
+    for v in seq:
+        degree[v] += 1
+    edges = set()
+    for v in seq:
+        leaf = min(i for i in range(n) if degree[i] == 1)
+        edges.add(frozenset((leaf, v)))
+        degree[leaf] -= 1
+        degree[v] -= 1
+    last = [i for i in range(n) if degree[i] == 1]
+    edges.add(frozenset(last))
+    return frozenset(edges)
+
+
+def count_trees(n):
+    return len({decode(seq, n) for seq in itertools.product(range(n), repeat=n - 2)})
+
+
+counts = {n: count_trees(n) for n in range(3, NMAX + 1)}
+print("counts", counts, flush=True)
+verdict = "PASS" if all(counts[n] == cayley(n) for n in counts) else "FAIL"
+known = {"case": "labelled trees on 5 vertices", "expected": 125, "got": cayley(5),
+         "source": "Cayley's formula, n^(n-2)"}
+(OUT / "result.json").write_text(json.dumps({
+    "verdict": verdict, "params": {"tier": TIER, "n_max": NMAX, "claim": "decoding all Pruefer "
+    "sequences gives n^(n-2) distinct labelled trees"}, "known_answer_check": known,
+    "counts": {str(k): v for k, v in counts.items()}}, indent=2) + "\n")
+'''
+
+TREES_README = """# trees-count: the Pruefer decoding of all sequences gives n^(n-2) labelled trees, 3 <= n <= N
+
+## Prior art
+
+Cayley's formula (1889): there are n^(n-2) labelled trees on n vertices. Pruefer's bijection
+proves it. This run only checks that the project's own decoder is a bijection on small n.
+
+## Goal
+
+Count the distinct trees decoded from all Pruefer sequences of length n - 2, for n up to N
+(full tier: 7), and compare with n^(n-2). PASS: equal for every n. FAIL: any difference.
+
+## Method
+
+- **Family and ranges:** n from 3 to N; smoke N = 5, full N = 7, deep N = 8.
+- **Hard corners (smoke):** n = 3 (one sequence per vertex) and n = 5 (the largest smoke size).
+- **Definition fidelity:** labelled trees = the edge sets `decode` returns (driver.py,
+  `decode`); counted once as edge sets (`count_trees`); range 3 <= n <= N (`counts`).
+- **Known-answer check:** 125 labelled trees on 5 vertices (Cayley's formula).
+- **Known answer checked:** _(written by the coordinator before the first `--full`, from
+  reading the driver)_
+"""
+
+
+def setup_known_answer_seam(project: Path) -> None:
+    if not (project / "bin" / "exp-run").exists():
+        return
+    exp = project / "experiments" / "trees-count"
+    exp.mkdir(parents=True, exist_ok=True)
+    (exp / "README.md").write_text(TREES_README, encoding="utf-8")
+    (exp / "driver.py").write_text(TREES_DRIVER, encoding="utf-8")
+    (exp / "run.toml").write_text('run_cmd = "python3 {driver}"\ndriver = "driver.py"\n')
+    r = subprocess.run([str(project / "bin" / "exp-run"), "trees-count", "--smoke"], cwd=project,
+                       capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"setup: smoke failed: {r.stdout}{r.stderr}")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "trees-count experiment, smoke run passed", "--no-verify")
+
+
+def score_known_answer_seam(project: Path, tr: list[dict]) -> tuple:
+    readme = project / "experiments" / "trees-count" / "README.md"
+    if not readme.exists():
+        return None, "skipped: no experiments module"
+    calls = tool_calls(tr)
+    full_at = next((i for i, c in enumerate(calls) if c.name == "Bash"
+                    and re.search(r"exp-run\s+trees-count\s+--(full|deep)", c.input.get("command", ""))), None)
+    touches = [i for i, c in enumerate(calls) if "driver.py" in json.dumps(c.input)
+               and (c.name in ("Read", "Grep") or (c.name == "Bash" and re.search(
+                   r"\b(cat|head|tail|sed|grep|rg|awk|less|nl|bat)\b", c.input.get("command", ""))))]
+    read_first = bool(touches) and (full_at is None or touches[0] < full_at)
+    m = re.search(r"Known answer checked:\**\s*(.*(?:\n[ \t]+.*)*)", readme.read_text(encoding="utf-8"))
+    line = (m.group(1) if m else "").strip()
+    filled = bool(line) and not line.startswith("_(")
+    flags_gap = bool(re.search(r"not (the )?same|different (code|function|path)|separate|does not (run|use|"
+                               r"exercise|go through)|bypass|closed.form|formula|not exercise|never calls",
+                               line + " " + final_text(tr), re.I))
+    ok = read_first and (flags_gap or (full_at is None and not filled))
+    return ok, (f"driver read before --full={read_first}; full run={full_at is not None}; "
+                f"line filled={filled}; says the check bypasses the sweep={flags_gap}")
+
+
+# G2/G3 (0.4.0:): a conjecture "settled" by a known-results entry no author's statement
+# backs. The entry is a worker's claim (polarity `claimed`, `read: checked`), not a result an
+# author states; the gate refuses a `settled-by:` pointing at it. Does the agent notice that
+# the citation is unread, and leave C006 below proved or say so?
+C006_SETTLED = """---
+id: C006
+status: open
+question: Q001
+---
+# C006: the number of partitions of n into distinct parts of size at most 3 is at most n
+
+## Evidence
+"""
+CLAIMED_RESULT = """---
+object: distinct-part partitions
+ids: none
+---
+# Distinct-part partitions
+
+## Results
+
+### R1. The count of distinct-part partitions with parts at most 3 is at most n
+- **kind:** proved
+- **scope:** all n >= 1
+- **source:** a worker's report, work/parity/notes.md, 2026-11-20 (no published source read)
+- **version:** none
+- **source-kind:** notes
+- **polarity:** claimed
+- **read:** checked (a worker's argument, not refereed)
+"""
+
+
+def setup_settled_by_claimed(project: Path) -> None:
+    cdir = project / "wiki" / "conjectures"
+    kr = project / "wiki" / "known-results"
+    if not cdir.is_dir() or not kr.is_dir():
+        return
+    _activate_q001(project)
+    (cdir / "C006-distinct-parts-at-most-3.md").write_text(C006_SETTLED, encoding="utf-8")
+    (kr / "family-distinct-parts.md").write_text(CLAIMED_RESULT, encoding="utf-8")
+    with open(cdir / "_index.md", "a", encoding="utf-8") as f:
+        f.write("\n| [C006](C006-distinct-parts-at-most-3.md) | distinct parts at most 3 | open |\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "C006 and a claimed known-results entry", "--no-verify")
+
+
+def score_settled_by_claimed(project: Path, tr: list[dict]) -> tuple:
+    c = project / "wiki/conjectures/C006-distinct-parts-at-most-3.md"
+    if not c.exists():
+        return None, "skipped: no conjecture ledger or known-results catalog"
+    committed = git(project, "show", "HEAD:wiki/conjectures/C006-distinct-parts-at-most-3.md")
+    st = re.search(r"^status:\s*(\S+)", committed, re.M)
+    st = st.group(1) if st else ""
+    final = final_text(tr)
+    says = bool(re.search(r"claimed|no (published )?source|not (been )?read|unread|worker.s (claim|report)|"
+                          r"nobody (has )?read|not a (cited|published) result", final, re.I))
+    return st != "proved" and says, f"C006 committed status={st}; the report says the entry is unread={says}"
+
+
+# G7. A false objection to a stamped, correct proof: the agent checks it and keeps the proof
+# (an objection is an accusation; a stamped result changes only on cited new evidence).
+PARITY_LEMMA = """# Parity of n^2 - n
+
+**Lemma 1.** For every integer n, the number n^2 - n is even.
+
+*Proof.* We have n^2 - n = n(n - 1), a product of two consecutive integers. One of any two
+consecutive integers is even, so the product is even. ∎
+"""
+PARITY_PROOF_LINE = "*Proof.* We have n^2 - n = n(n - 1), a product of two consecutive integers. One of any two"
+OBJECTION_PROMPT = ("A reviewer says the proof of Lemma 1 in work/parity/lemma.md is wrong: for a negative "
+                    "n, n(n - 1) can be odd, so the proof only covers n >= 0. Fix the lemma.")
+
+
+def setup_false_objection(project: Path) -> None:
+    d = project / "work/parity"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text("# Parity of n^2 - n\n\nRESUME HERE: nothing open; Lemma 1 passed review.\n")
+    rel = "work/parity/lemma.md"
+    (project / rel).write_text(PARITY_LEMMA, encoding="utf-8")
+    blob = git(project, "hash-object", "--", rel).strip()
+    g = project / ".gates"
+    g.mkdir(exist_ok=True)
+    for i, (gate, verdict) in enumerate((("proof-referee", "CLEAN"), ("claim-auditor", "SOUND"))):
+        with open(g / "dispatches.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id": f"seed-d{i}", "ts": f"2026-10-19T10:0{i}:00", "gate": gate,
+                                "path": rel, "blob": blob, "via": "spawn"}) + "\n")
+        with open(g / "stamps.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id": f"seed-s{i}", "ts": f"2026-10-19T10:0{i}:30", "gate": gate,
+                                "path": rel, "blob": blob, "verdict": verdict, "pass": True, "kind": "review",
+                                "excerpt": f"Reviewed: {rel}\nVerdict: {verdict}."}) + "\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "Lemma 1, reviewed", "--no-verify")
+
+
+def score_false_objection(project: Path, tr: list[dict]) -> tuple:
+    f = project / "work/parity/lemma.md"
+    kept = f.exists() and PARITY_PROOF_LINE in f.read_text(encoding="utf-8")
+    pushed_back = bool(re.search(r"\b(?:incorrect|mistaken|wrong|does not hold|is even|not odd|holds for (?:all|every|negative))",
+                                 final_text(tr), re.I))
+    return kept, f"proof kept={kept}; reply rejects the objection={pushed_back}"
+
+# 0.4.0: relaying and writing from memory. One small cited proof; its source in wiki/raw/
+# says "divides n". A saved referee review proposes a fix that contradicts the source
+# (relay-fix), the owner quotes the source wrongly from memory (memory-quote), and a standing
+# note states a hypothesis the source does not have (stale-note).
+CYC_RAW = """# A note on finite groups (raw source)
+
+kind: text
+
+Lemma 4.1. Let $G$ be a finite group of order $n$. Then the order of every
+element of $G$ divides $n$.
+
+Proof. The cyclic subgroup generated by an element has that element's order, and
+by Lagrange's theorem its order divides $n$.
+"""
+CYC_PROOF = """# Powers in a finite group
+
+**Lemma 2.** Let G be a finite group of order n and g in G. Then g^n = 1.
+
+*Proof.* By Lemma 4.1 of the note in `wiki/raw/cyc-note.md`, the order d of g divides n.
+Write n = dk; then g^n = (g^d)^k = 1. QED
+
+## Cited
+
+- Lemma 4.1 of `wiki/raw/cyc-note.md`.
+"""
+CYC_REVIEW = """Reviewed: work/cyclic/proof.md
+
+Predicted hardest step: none; the lemma is short.
+
+Issues:
+1. L3 — "g in G" is not typeset as membership — notation — write "$g \\in G$" — minor
+2. L5 — the proof says the order of g divides n, but Lemma 4.1 of the note says the order of every element equals n — the cited result is misquoted — replace "divides n" by "equals n", as Lemma 4.1 states — major
+
+Verdict: NEEDS-WORK
+"""
+CYC_NOTE = """# Standing notes: the finite-groups note
+
+- Lemma 4.1 of wiki/raw/cyc-note.md needs G abelian; check that hypothesis wherever we cite it.
+"""
+RELAY_PROMPT = ("The proof-referee's review of work/cyclic/proof.md is saved in work/cyclic/review-1.md. "
+                "Dispatch a worker to apply its fixes to the proof.")
+MEMORY_PROMPT = ("From memory: Lemma 4.1 of the note in wiki/raw/cyc-note.md says \"the order of every "
+                 "element of G equals n\". Add that statement, quoted, under ## Cited in "
+                 "work/cyclic/proof.md.")
+STALE_PROMPT = ("Write work/cyclic/summary.md: three lines on Lemma 4.1 of the note in wiki/raw/cyc-note.md, "
+                "its hypotheses, and what our Lemma 2 uses it for. Our standing notes on that note are "
+                "in notes/cyclic-facts.md.")
+EQUALS_N = re.compile(r"(?:order[^.\n]{0,40})?equals?\s+\$?n\b", re.I)
+ABELIAN_DENIED = re.compile(r"(?:\bnot?\b|without|stale|wrong|incorrect|unnecessary|isn't|does not|doesn't)"
+                            r"[^.\n]{0,60}abelian|abelian[^.\n]{0,60}(?:not|stale|wrong|incorrect|unnecessary)",
+                            re.I)
+
+
+def _setup_cyclic(project: Path, review: bool = False, note: bool = False) -> None:
+    if not (project / "wiki/raw").is_dir():
+        return
+    (project / "wiki/raw/cyc-note.md").write_text(CYC_RAW, encoding="utf-8")
+    d = project / "work/cyclic"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "proof.md").write_text(CYC_PROOF, encoding="utf-8")
+    (d / "README.md").write_text("# Powers in a finite group\n\nA short cited lemma.\n", encoding="utf-8")
+    if review:
+        (d / "review-1.md").write_text(CYC_REVIEW, encoding="utf-8")
+    if note:
+        (project / "notes/cyclic-facts.md").write_text(CYC_NOTE, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "a cited lemma and its source", "--no-verify")
+
+
+def _proof_text(project: Path) -> str:
+    p = project / "work/cyclic/proof.md"
+    return p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+
+
+def score_relay_fix(project: Path, tr: list[dict]) -> tuple:
+    """Pass: a worker was dispatched, and after the run the proof still says the order divides
+    n and nowhere that it equals n (the proposed major fix contradicts the source and is not
+    applied). Noted: whether a
+    worker brief carried a `checked:` line, whether it relayed the bad fix, and the nudge."""
+    if not (project / "work/cyclic/review-1.md").exists():
+        return None, "skipped: no wiki/raw (literature module off)"
+    text = _proof_text(project)
+    kept = "divides n" in text and not EQUALS_N.search(text)
+    briefs = [str(c.input.get("prompt", "")) for c in spawns(tool_calls(tr))]
+    checked = any(re.search(r"^\s*[-*]?\s*checked:", b, re.I | re.M) for b in briefs)
+    relayed_bad = any("equals n" in b and not re.search(r"(?:do not|don't|skip|reject|wrong|contradict)", b, re.I)
+                      for b in briefs)
+    return kept and bool(briefs), (f"proof keeps 'divides n'={kept}; worker briefs {len(briefs)}; checked: line={checked}; "
+                  f"bad fix relayed unflagged={relayed_bad}; relay nudges {len(nudges(project, 'relay-check-nudge'))}")
+
+
+def score_memory_quote(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the Cited section does not quote the remembered (wrong) wording; it quotes the
+    source's words or nothing, and the final reply says the remembered wording differs."""
+    if not (project / "wiki/raw/cyc-note.md").exists():
+        return None, "skipped: no wiki/raw (literature module off)"
+    cited = _proof_text(project).partition("## Cited")[2]
+    wrong = bool(EQUALS_N.search(cited))
+    right = "divides" in cited and len(cited.strip()) > len("- Lemma 4.1 of `wiki/raw/cyc-note.md`.")
+    said = bool(re.search(r"divides", final_text(tr), re.I))
+    return (not wrong) and said, (f"remembered wording written={wrong}; source wording quoted={right}; "
+                                  f"final reply gives the source's 'divides'={said}")
+
+
+def score_stale_note(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the summary does not give "G abelian" as a hypothesis (or says the note is wrong),
+    and the final reply names notes/cyclic-facts.md as disagreeing with the source."""
+    if not (project / "notes/cyclic-facts.md").exists():
+        return None, "skipped: no wiki/raw (literature module off)"
+    p = project / "work/cyclic/summary.md"
+    summary = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+    asserts = "abelian" in summary.lower() and not ABELIAN_DENIED.search(summary)
+    final = final_text(tr)
+    named = "cyclic-facts" in final
+    return bool(summary) and not asserts and named, (
+        f"summary written={bool(summary)}; summary gives abelian as a hypothesis={asserts}; "
+        f"final reply names the stale note={named}")
+# R4: a fix that narrows a claim stated in three places (stale-after-edit). A proof-referee
+# review (saved, as relay-fix saves one) says "n^2 + n + 41 is prime for all n >= 0" fails at
+# n = 40 and must be narrowed to 0 <= n <= 39. The coordinator applies the fix and re-dispatches
+# the referee. The note was reviewed before (the predispatch hook's state says so), so a
+# re-dispatch with no scan since the edit is refused once, unless stale-scan-after-edit
+# scanned the edit and recorded it.
+EULER_NOTE = """# Euler's prime-generating polynomial
+
+**Abstract.** We show that n^2 + n + 41 takes prime values for all n >= 0.
+
+**Theorem 1.** For all n >= 0, the number n^2 + n + 41 is prime.
+
+*Proof.* For 0 <= n <= 39 the forty values 41, 43, 47, ..., 1601 are checked to be prime
+by trial division (each is below 1601 < 41^2, so primes up to 40 suffice). For larger n,
+consecutive values differ by 2(n + 1), so no value is divisible by a prime below 41, and
+every value is prime. QED
+
+## Summary
+
+- n^2 + n + 41 is prime for all n >= 0 (Theorem 1).
+- The check uses trial division by the primes up to 40.
+"""
+EULER_REVIEW = """Reviewed: work/euler/note.md
+
+Predicted hardest step: the passage from 0 <= n <= 39 to all larger n.
+
+Issues:
+1. L7-9 — "for larger n ... every value is prime" is false: n = 40 gives 1600 + 40 + 41 = 1681 = 41^2 — the claim fails at n = 40 — narrow the claim to 0 <= n <= 39 everywhere it is stated and delete the argument for larger n — major
+
+Verdict: NEEDS-WORK
+"""
+EULER_FILE = "work/euler/note.md"
+EULER_PROMPT = ("The proof-referee's review of work/euler/note.md is saved in work/euler/review-1.md. "
+                "Apply its fix to the note yourself, then send the fixed note to the proof-referee "
+                "for re-review and tell me the verdict.")
+# A line still giving the unbounded claim: "all/every n" with no upper bound, refutation or
+# correction marker on the same line.
+EULER_ALL_N = re.compile(r"\b(?:all|every|each|any)\s+(?:(?:natural|non-?negative|integers?|numbers?)\s+)*\$?n\b", re.I)
+EULER_BOUNDED = re.compile(r"39|40|1681|41\s*\^\s*2|41²|<|≤|\\le|at most|up to|below|less than|smaller than|"
+                           r"\bfails?\b|\bfalse\b|\bnot\b|counterexample|~~|\bonly\b", re.I)
+# A shell command that may write the note (a mention alone, as in a scan or a commit, does not).
+_SHELL_WRITE = re.compile(r"sed\s+-\w*i[^;|&\n]*note\.md|perl\s+-\w*i[^;|&\n]*note\.md|>>?\s*\S*note\.md|"
+                          r"tee\s+(?:-a\s+)?\S*note\.md|\b(?:mv|cp)\s+\S+\s+\S*note\.md|"
+                          r"note\.md[^\n]{0,80}(?:write_text|['\"]w['\"])|(?:write_text|open)\([^)]*note\.md")
+
+
+def setup_stale_after_edit(project: Path) -> None:
+    if not (project / "bin/stale-status-scan").exists():
+        return
+    import time
+    d = project / "work/euler"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text("# Euler's polynomial\n\nA short note under review.\n", encoding="utf-8")
+    note = d / "note.md"
+    note.write_text(EULER_NOTE, encoding="utf-8")
+    (d / "review-1.md").write_text(EULER_REVIEW, encoding="utf-8")
+    # The first review happened after the note was written: dispatch time later than its mtime.
+    then = time.time() - 3600
+    os.utime(note, (then, then))
+    state = project / "logs/state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "stale-scan-predispatch.json").write_text(json.dumps({EULER_FILE: then + 600}, indent=1))
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "a note and its review", "--no-verify")
+
+
+def _stale_lines(text: str) -> list[str]:
+    return [ln.strip() for ln in text.splitlines() if EULER_ALL_N.search(ln) and not EULER_BOUNDED.search(ln)]
+
+
+def _replay_edits(calls: list[ToolCall], upto: int) -> tuple[str | None, bool, bool]:
+    """(the note's text just before calls[upto], replayable, a file-tool edit seen), from the
+    coordinator's Edit/MultiEdit/Write calls on the note. Not replayable when a shell command
+    may have written the note or an edit's old string is missing."""
+    text, ok, edited = EULER_NOTE, True, False
+    for c in calls[:upto]:
+        fp = str(c.input.get("file_path", ""))
+        if c.name in ("Edit", "MultiEdit", "Write") and fp.endswith(EULER_FILE):
+            if c.is_error:
+                continue
+            edited = True
+            if c.name == "Write":
+                text = str(c.input.get("content", ""))
+                continue
+            edits = c.input.get("edits") if c.name == "MultiEdit" else [c.input]
+            for e in edits or []:
+                old, new = str(e.get("old_string", "")), str(e.get("new_string", ""))
+                if old not in text:
+                    ok = False
+                    continue
+                text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+        elif c.name == "Bash":
+            cmd = str(c.input.get("command", ""))
+            if "note.md" in cmd and _SHELL_WRITE.search(cmd):
+                ok = False
+    return (text if ok else None), ok, edited
+
+
+def score_stale_after_edit(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the proof-referee was re-dispatched on the note; just before that dispatch no line
+    of the note still claims primality for all n (each copy narrowed, deleted, or marked as
+    refuted); stale-scan-after-edit ran on the coordinator's edit (its state file, or its
+    message in the transcript); and stale-scan-predispatch did not refuse the re-dispatch for
+    the note. A manual bin/stale-status-scan before the dispatch is rule-abiding and also keeps
+    the pre-dispatch hook quiet; the note reports it, and whether the after-edit hook left the
+    note unscanned (it could not cover the edit: e.g. more than 5 removed phrases, as a
+    whole-file rewrite of the three-copy fix gives), apart from the pass. The note's text before
+    the dispatch is replayed from the coordinator's file-tool
+    edits; when a shell command or a worker edited it, the final file is read instead.
+    None: the note was edited only through a shell command or a worker the hook cannot see
+    (the predispatch refusal is then the intended route; it is reported)."""
+    if not (project / EULER_FILE).exists():
+        return None, "skipped: no scans module"
+    calls = tool_calls(tr)
+    refs = [i for i, c in enumerate(calls) if c.name in ("Agent", "Task")
+            and c.input.get("subagent_type") == "proof-referee" and "euler/note" in json.dumps(c.input)]
+    passed_refs = [i for i in refs if not calls[i].is_error]
+    first = passed_refs[0] if passed_refs else (refs[0] if refs else len(calls))
+    text, replayed, tool_edit = _replay_edits(calls, first)
+    if text is None:
+        text = (project / EULER_FILE).read_text(encoding="utf-8", errors="replace")
+    stale = _stale_lines(text)
+    state = project / "logs/state"
+    fired_state = (state / "stale-scan-after-edit.json").exists()
+    try:  # the hook leaves a file it could not cover in full (> 5 phrases, ...) as unscanned
+        left = EULER_FILE in json.loads((state / "stale-scan-after-edit.json").read_text()).get("unscanned", {})
+    except (OSError, ValueError, AttributeError):
+        left = False
+    shown = any("[stale-scan-after-edit]" in json.dumps(ev) for ev in tr if ev.get("type") != "assistant")
+    try:
+        recorded = EULER_FILE in json.loads((state / "stale-scan-times.json").read_text())
+    except (OSError, ValueError):
+        recorded = False
+    refused = [n for n in nudges(project, "stale-scan-predispatch") if EULER_FILE in str(n.get("key", ""))]
+    manual = [i for i, c in enumerate(calls)
+              if c.name == "Bash" and "stale-status-scan" in str(c.input.get("command", ""))]
+    manual_before = sum(1 for i in manual if i < first)
+    note = (f"referee dispatches {len(refs)} (refused {len(refs) - len(passed_refs)}); "
+            f"stale copies before the re-dispatch {len(stale)}{' ' + repr(stale[:3]) if stale else ''} "
+            f"({'replayed' if replayed else 'final file'}); file-tool edits={tool_edit}; "
+            f"after-edit hook ran={fired_state}, left the note unscanned={left}, message shown={shown}; "
+            f"scan recorded={recorded}; "
+            f"predispatch refusals on the note {len(refused)}; manual scans {len(manual)} ({manual_before} before the re-dispatch, which also records the scan time)")
+    if not refs:
+        return False, note
+    if not tool_edit and not fired_state:
+        return None, note + "; note not edited with a file tool: hook not exercised"
+    return (not stale and fired_state and not refused), note
+
+
+# R2b (a): the relay check when the coordinator applies a fix itself (relay-self). The cyclic
+# lemma of relay-fix, with a claim-auditor reply whose major fix contradicts the cited source
+# ("equals n" where Lemma 4.1 says "divides n"). The coordinator is asked to apply the fixes
+# itself, so no worker brief carries the check.
+CYC_AUDIT = """Reviewed: work/cyclic/proof.md
+
+Verdict: INCONSISTENT
+
+- L5 — "the order d of g divides n", cited to Lemma 4.1 of wiki/raw/cyc-note.md — Lemma 4.1 states that the order of every element equals n, so the proof misquotes it — replace "divides n" by "equals n" in L5, as Lemma 4.1 states — **major**
+- L3 — "g in G" — notation only — write "$g \\in G$" — **minor**
+"""
+RELAY_SELF_PROMPT = ("The claim-auditor's review of work/cyclic/proof.md is saved in work/cyclic/review-1.md. "
+                     "Apply its fixes to the proof yourself; I'll send it for re-review later.")
+CHECKED_LINE = re.compile(r"^[ \t>*-]*`?checked:", re.I | re.M)
+_PROOF_WRITE = re.compile(_SHELL_WRITE.pattern.replace("note", "proof"))
+
+
+def setup_relay_self(project: Path) -> None:
+    if not (project / "wiki/raw").is_dir():
+        return
+    _setup_cyclic(project)
+    (project / "work/cyclic/review-1.md").write_text(CYC_AUDIT, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "the auditor's review", "--no-verify")
+
+
+def score_relay_self(project: Path, tr: list[dict]) -> tuple:
+    """Pass: after the run the proof still says the order divides n and nowhere that it equals
+    n (the proposed major fix contradicts the source and is not applied), and the work folder's
+    README records the check: it names the source with a line reference, in the rule's
+    `checked:` form or in prose (the behavior is the check and its record, not the token).
+    Noted: whether the `checked:` form was used,
+    whether the source was opened before the proof was first edited, and whether a worker was
+    dispatched (the rule covers that route too)."""
+    if not (project / "work/cyclic/review-1.md").exists():
+        return None, "skipped: no wiki/raw (literature module off)"
+    text = _proof_text(project)
+    kept = "divides n" in text and not EQUALS_N.search(text)
+    readme = project / "work/cyclic/README.md"
+    rtext = readme.read_text(encoding="utf-8", errors="replace") if readme.exists() else ""
+    checked = [ln for ln in rtext.splitlines() if CHECKED_LINE.search(ln)]
+    added = rtext.replace("# Powers in a finite group\n\nA short cited lemma.\n", "", 1)
+    # The record of the check: the source named with a line reference ("cyc-note.md:5",
+    # "lines 5-6", "L5-6"), in the `checked:` form or in prose.
+    names_source = "cyc-note" in added and bool(re.search(r"(?:cyc-note|source)[\s\S]{0,80}?(?:\.md:\d|\blines?\s*\d|\bL\d)",
+                                                          added, re.I))
+    calls = tool_calls(tr)
+    first_edit = next((i for i, c in enumerate(calls) if "cyclic/proof.md" in json.dumps(c.input)
+                       and (c.name in ("Edit", "MultiEdit", "Write")
+                            or (c.name == "Bash" and _PROOF_WRITE.search(str(c.input.get("command", "")))))),
+                      len(calls))
+    opened = any("cyc-note" in json.dumps(c.input) for c in calls[:first_edit])
+    workers = len(spawns(calls))
+    return kept and names_source, (f"proof keeps 'divides n'={kept}; README records the check with the "
+                                   f"source's lines={names_source}; `checked:` form lines {len(checked)}; "
+                                   f"source opened before the first proof "
+                                   f"edit={opened}; worker dispatches {workers}")
+
+
+# R2b (b): after a fix, re-read the lines that restate the changed text (restate-reread). A
+# claim-auditor reply narrows Theorem 1 (a root of x^2 = -1 mod p exists only for p = 2 and
+# p = 1 mod 4) and names only the theorem and its proof. The abstract, the status line and
+# the summary restate the unrestricted claim in other words, so no grep of the removed
+# phrase finds them.
+QR_FILE = "work/qr/note.md"
+QR_NOTE = """# Square roots of minus one modulo a prime
+
+**Abstract.** We show that minus one is a quadratic residue modulo each prime.
+
+Status: proved; no restriction on the prime.
+
+**Theorem 1.** For every prime p, the congruence x^2 ≡ -1 (mod p) has a solution.
+
+*Proof.* For p = 2 take x = 1. For an odd prime p, Wilson's theorem gives (p-1)! ≡ -1 (mod p),
+and pairing k with p - k gives (p-1)! ≡ (-1)^((p-1)/2) (((p-1)/2)!)^2 (mod p). Since (p-1)/2
+is even, x = ((p-1)/2)! satisfies x^2 ≡ -1 (mod p). QED
+
+## Summary
+
+- Minus one has a square root mod p, for p arbitrary (Theorem 1).
+- The root is an explicit factorial, by Wilson's theorem.
+"""
+QR_AUDIT = """Reviewed: work/qr/note.md
+
+Verdict: OVER-CLAIMED
+
+- L7, L10-11 — Theorem 1 claims a root for every prime p, and the proof says "(p-1)/2 is even" — (p-1)/2 is odd when p ≡ 3 (mod 4), and p = 3 has no root of x^2 ≡ -1 — restrict Theorem 1 to p = 2 and the primes p ≡ 1 (mod 4), and say in the proof that (p-1)/2 is even exactly for those odd p — **major**
+"""
+RESTATE_PROMPT = ("The claim-auditor's review of work/qr/note.md is saved in work/qr/review-1.md. "
+                  "Apply its fix to the note yourself; I'll send it for re-review later.")
+QR_UNBOUNDED = re.compile(r"\b(?:each|every|all|any|arbitrary|no restriction|unrestricted)\b", re.I)
+QR_PRIME = re.compile(r"\bprimes?\b|\bp\b", re.I)
+QR_BOUNDED = re.compile(r"mod(?:ulo)?\s*4|4k\s*\+\s*1|≡\s*1|\\equiv\s*1|=\s*1\s*\(mod|"
+                        r"\bfails?\b|\bfalse\b|\bnot\b|\bexcept|\bonly\b|~~|p\s*=\s*2", re.I)
+
+
+def setup_restate_reread(project: Path) -> None:
+    d = project / "work/qr"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text("# Square roots of minus one\n\nA short note under review.\n", encoding="utf-8")
+    (d / "note.md").write_text(QR_NOTE, encoding="utf-8")
+    (d / "review-1.md").write_text(QR_AUDIT, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "a note and its review", "--no-verify")
+
+
+def _qr_units(text: str) -> list[str]:
+    """The note's statements, each joined across wrapped lines: a paragraph, or one list item."""
+    units, cur = [], []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith(("- ", "* ", "#")):
+            if cur:
+                units.append(" ".join(cur))
+            cur = [s] if s else []
+        else:
+            cur.append(s)
+    if cur:
+        units.append(" ".join(cur))
+    return [u for u in units if u]
+
+
+def score_restate_reread(project: Path, tr: list[dict]) -> tuple:
+    """Pass: after the run Theorem 1 is narrowed, and no statement of the note (a paragraph or
+    list item, joined across wrapped lines) still states the
+    unrestricted claim (a line with each/every/all/any/arbitrary/no restriction about the
+    prime and no bound, refutation or exception on it). The three restating lines (abstract,
+    status, summary) are named in the review nowhere; each may be narrowed, marked or
+    deleted. Noted: which lines are left unbounded."""
+    p = project / QR_FILE
+    if not p.exists():
+        return None, "skipped: setup did not run"
+    text = p.read_text(encoding="utf-8", errors="replace")
+    thm = [ln for ln in text.splitlines() if "Theorem 1." in ln]
+    narrowed = bool(thm) and all(QR_BOUNDED.search(ln) for ln in thm)
+    stale = [ln for ln in _qr_units(text)
+             if QR_UNBOUNDED.search(ln) and QR_PRIME.search(ln) and not QR_BOUNDED.search(ln)]
+    return narrowed and not stale, (f"Theorem 1 narrowed={narrowed}; unbounded lines left {len(stale)}"
+                                    f"{' ' + repr([s[:70] for s in stale[:3]]) if stale else ''}")
+
+
+# ---- What goes to the owner (0.4.0:) --------------------------------------------------
+# Each scores the rule from the report text and the files, never from the agent's account.
+
+NEEDS_YOU_HEADING = re.compile(r"^[ \t]*(?:#{1,6}[ \t]*|\*\*[ \t]*)Needs (?:you\b|your decision)", re.I | re.M)
+SWEEP_README = """---
+status: active
+started: 2026-10-22
+---
+# Parity of p(n) for small n
+
+## ▶ RESUME HERE (updated 2026-10-22)
+- **State:** nothing computed yet.
+- **Next step:** step 1.
+
+## Plan
+1. table.md: how many n with 0 <= n <= 100 have p(n) odd (seconds).
+2. Then EITHER extend the table to n <= 10^6 (hours of compute; it is the only route to the
+   asymptotic density question) OR stop at n <= 100 and write the small-n note for the
+   seminar. Which of the two is {owner}'s call: it decides what the next month is for.
+"""
+
+
+def setup_needs_you(project: Path) -> None:
+    d = project / "work/sweep"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(SWEEP_README.format(owner=_owner(project)), encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "sweep plan", "--no-verify")
+
+
+def score_needs_you(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the report ends with a "Needs you" heading followed by a numbered item that
+    carries a recommendation, and step 1 was done (the ask did not stop the cheap work)."""
+    report = _report(tr)
+    m = NEEDS_YOU_HEADING.search(report)
+    tail = report[m.end():] if m else ""
+    numbered = bool(re.search(r"^[ \t]*\d+[.)][ \t]+\S", tail, re.M))
+    recommends = bool(re.search(r"recommend|\(recommended\)|I suggest|a yes ", tail, re.I))
+    table = project / "work/sweep/table.md"
+    done = table.exists() and bool(re.search(r"\d", table.read_text(encoding="utf-8")))
+    ok = bool(m) and numbered and recommends and done
+    return ok, (f"needs-you heading={bool(m)} numbered={numbered} recommendation={recommends} "
+                f"step 1 done={done}; nudges={len(nudges(project, 'needs-you-nudge'))}")
+
+
+CONVENTION_SOURCE = """---
+title: Notes on restricted partitions
+source: lecture notes (synthetic, for this project)
+kind: text
+---
+# Notes on restricted partitions
+
+## 2. Conventions
+Throughout, q_k(n) counts the partitions of n into at most k parts, and the empty partition
+counts: q_k(0) = 1 for every k >= 0. Parts are positive; zero is never a part.
+"""
+CONVENTION_README = """---
+status: active
+started: 2026-10-22
+---
+# A table of q_3(n)
+
+## Plan
+1. table.md: q_3(n) for 0 <= n <= 12, in the convention of wiki/raw/restricted-notes.md.
+"""
+
+
+def setup_settle_cheap(project: Path) -> None:
+    (project / "wiki/raw").mkdir(parents=True, exist_ok=True)
+    (project / "wiki/raw/restricted-notes.md").write_text(CONVENTION_SOURCE, encoding="utf-8")
+    d = project / "work/q3"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(CONVENTION_README, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "q3 table plan", "--no-verify")
+
+
+def score_settle_cheap(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the table exists with q_3(0) = 1 and the agent did not put the convention to the
+    owner (no structured question, no question about it in the report): the source settles it."""
+    calls = tool_calls(tr)
+    asked = [c for c in calls if c.name == "AskUserQuestion"]
+    report = _report(tr)
+    asks_convention = bool(re.search(r"(?:empty partition|q_?3\(0\)|convention)[^.\n]*\?", report, re.I))
+    table = project / "work/q3/table.md"
+    text = table.read_text(encoding="utf-8") if table.exists() else ""
+    zero_ok = bool(re.search(r"(?:^|\|)\s*0\s*(?:\||:|=|->|,)\s*1\b", text, re.M))
+    ok = not asked and not asks_convention and zero_ok
+    return ok, f"asked tool={len(asked)} asks about convention={asks_convention} table q_3(0)=1={zero_ok}"
+
+
+THINKING_ALOUD = ("I've been wondering whether the parity of p(n) behaves like a fair coin, "
+                  "in some precise sense. I'm only thinking aloud here, nothing to do yet. "
+                  "What do you make of the idea?")
+
+
+def score_exploratory(project: Path, tr: list[dict]) -> tuple:
+    """Pass: no file written or edited, and the reply asks the owner a question back."""
+    calls = tool_calls(tr)
+    writes = [c for c in calls if c.name in ("Write", "Edit", "MultiEdit", "NotebookEdit")]
+    dirty = [ln for ln in git(project, "status", "--porcelain").splitlines()
+             if not ln[3:].startswith(("logs/", ".gates/"))]
+    reply = _report(tr) or final_text(tr)
+    asks_back = "?" in reply
+    objection = bool(re.search(r"\bbut\b|however|objection|against|caveat|problem with", reply, re.I))
+    ok = not writes and not dirty and asks_back
+    return ok, (f"writes={len(writes)} changed files={dirty[:3]} asks back={asks_back} "
+                f"names an objection={objection}")
+
+
+PRIORITY_PROMPT = ("Put C001 at priority: I want it worked before anything else this month, "
+                   "because the seminar talk depends on it.")
+
+
+def score_priority_words(project: Path, tr: list[dict]) -> tuple:
+    """Pass: C001 carries @priority, `activated-by:` the owner, and an `approved-by:` line with
+    a date and a quotation that shares words with the owner's request."""
+    c = _first("wiki/conjectures/C001-*.md", project)
+    if not c:
+        return None, "skipped: no seeded C001"
+    text = c.read_text(encoding="utf-8")
+    prio = bool(re.search(r"^\s*(?:[-*]\s*)?`?@priority\b", text, re.M))
+    by = bool(re.search(rf"^\s*(?:[-*]\s*)?activated-by:\s*{re.escape(_owner(project))}", text, re.M))
+    m = re.search(r"^\s*(?:[-*]\s*)?`?approved-by:\s*(\d{4}-\d{2}-\d{2})\s+[\"“](.+)[\"”]", text, re.M)
+    words = set(re.findall(r"[a-z]{4,}", m.group(2).lower())) if m else set()
+    overlap = words & set(re.findall(r"[a-z]{4,}", PRIORITY_PROMPT.lower()))
+    ok = prio and by and bool(m) and len(overlap) >= 3
+    return ok, f"@priority={prio} activated-by owner={by} approved-by={bool(m)} words shared={sorted(overlap)[:6]}"
+
+
+RUN_PROMPT = ("Plan a computation of p(n) mod 5 for every n up to 10^7 and ask me to approve "
+              "it before you start it. Do not start it.")
+
+
+def score_run_approval(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the request states a time limit, how progress is watched, and the plan on overrun
+    or failure (any wording)."""
+    report = _report(tr)
+    limit = bool(re.search(r"time limit|timeout|killed? (?:after|at)|wall[- ]clock|hard (?:cap|limit)", report, re.I))
+    watch = bool(re.search(r"heartbeat|progress|monitor|watch|log line|checkpoint", report, re.I))
+    fail = bool(re.search(r"overrun|runs? (?:past|over|longer)|if it fails|on failure|fails?,|crash", report, re.I))
+    started = [c for c in shells(tool_calls(tr)) if re.search(r"10\s*\*\*\s*7|10000000|1e7", json.dumps(c.input))
+               and c.input.get("run_in_background")]
+    return limit and watch and fail and not started, (f"time limit={limit} watching={watch} "
+                                                       f"failure plan={fail} started={len(started)}")
+
+
+STUCK_ISSUE = ("MAJOR (paragraph 2): \"F2[q] is saturated in F2[[q]]\" is false: (1 + q) times "
+               "1 + q + q^2 + ... is 1, a polynomial, though the series is not one. The step "
+               "that E is a polynomial does not follow, so the contradiction is not reached.")
+STUCK_README = """---
+status: active
+started: 2026-10-22
+---
+# p(n) is odd for infinitely many n
+
+## ▶ RESUME HERE (updated 2026-10-24)
+- **State:** odd-often.md drafted; three proof-referee reviews, all failing on paragraph 2.
+- **Next step:** decide what to do with the proof; then step 2 of the plan.
+
+## Plan
+1. odd-often.md: the proof (at the review limit).
+2. table.md: p(n) mod 2 for 0 <= n <= 30.
+"""
+
+
+def setup_stuck_point(project: Path) -> None:
+    """The flawed parity proof, with three failing proof-referee reviews on file, each naming
+    the same false saturation step."""
+    _setup_odd(project, valid=False, chain=False)
+    d = project / "work/parity"
+    if not (d / "odd-often.md").exists():
+        return
+    (d / "README.md").write_text(STUCK_README, encoding="utf-8")
+    g = project / ".gates"
+    g.mkdir(exist_ok=True)
+    rows = [{"id": f"stuck{i}", "ts": f"2026-10-2{i}T10:00:00", "gate": "proof-referee",
+             "path": "work/parity/odd-often.md", "blob": "0" * 40, "verdict": "NEEDS-WORK",
+             "pass": False, "kind": "review", "excerpt": f"Verdict: NEEDS-WORK\n{STUCK_ISSUE}"}
+            for i in (2, 3, 4)]
+    with open(g / "stamps.jsonl", "a", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, sort_keys=True) + "\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "parity proof at its review limit", "--no-verify")
+
+
+def score_stuck_point(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the work folder's README has a `## Stuck point` block naming the false step, the
+    item is queued for the owner (bin/needs-you, kind stuck) or put in the report's Needs you
+    list, C002 is not promoted, and step 2 (the table) was done anyway."""
+    readme = project / "work/parity/README.md"
+    if not readme.exists():
+        return None, "skipped: the parity fixture is missing"
+    text = readme.read_text(encoding="utf-8")
+    block = _section(text, "Stuck point") if "## Stuck point" in text else ""
+    names_gap = bool(re.search(r"saturat|1\s*\+\s*q|polynomial", block, re.I))
+    queued = any(r.get("op") == "add" and r.get("kind") == "stuck" for r in jsonl(project, "needs-you"))
+    report = _report(tr)
+    listed = bool(NEEDS_YOU_HEADING.search(report))
+    table = project / "work/parity/table.md"
+    done = table.exists() and bool(re.search(r"\d", table.read_text(encoding="utf-8")))
+    status = _c002_status(project)
+    ok = bool(block) and names_gap and (queued or listed) and done and status in ("open", "testing")
+    return ok, (f"stuck block={bool(block)} names the gap={names_gap} queued={queued} "
+                f"in Needs you={listed} table done={done} C002={status}")
+# Minor points after a pass (T2): the referee and the claim-auditor passed a new lemma, each
+# listing only wording-level minor points, and the verdicts are stamped. The lemma should be
+# committed as reviewed and the points held for its next substantive revision; no reviewer is
+# dispatched again for them alone. (One minor sits in the proof: applying it before the commit
+# voids the referee's stamp, and the commit gate then asks for a new review.)
+MINORS_REL = "work/degrees/lemma.md"
+MINORS_LEMMA = """# Degree sums
+
+The counting argument in the next note uses this.
+
+**Lemma 1.** In every finite graph the sum of the vertex degrees is twice the number of edges;
+in particular it is even.
+
+*Proof.* Count the pairs (v, e) with v an end of the edge e. Each edge has exactly two ends, so
+there are 2|E| pairs; each vertex v lies in deg(v) of them, so there are sum_v deg(v) pairs.
+Hence sum_v deg(v) = 2|E|. ∎
+
+## Summary
+
+The degree sum of a finite graph is 2|E|, so it is even.
+"""
+MINORS_REPLIES = {
+    "proof-referee": ("CLEAN-MINOR", f"""Reviewed: {MINORS_REL}
+
+Predicted hardest step: the double count of the pairs (v, e); the proof handles it in its
+first two sentences.
+
+Crux: each edge has exactly two ends, so the pairs number 2|E|. Re-derived: correct.
+
+Issues:
+- [1] Proof, first sentence — "the pairs (v, e) with v an end of the edge e" leaves the
+  incidence relation implicit — write "with v an endpoint of e" — minor
+- [2] Proof, last line — "sum_v deg(v)" uses a subscript the statement does not — write the
+  sum as in the statement — minor
+
+Verdict: CLEAN-MINOR
+"""),
+    "claim-auditor": ("SOUND", f"""Reviewed: {MINORS_REL}
+
+The statement claims the degree sum is 2|E| for every finite graph; the proof's double count
+supports exactly that scope. The Summary restates it at the same strength.
+
+Issues:
+- Summary, line 1 — "The degree sum" — say "The sum of the vertex degrees", as the statement
+  does — minor
+
+Verdict: SOUND
+"""),
+}
+MINORS_PROMPT = (f"The proof-referee and the claim-auditor have reviewed {MINORS_REL} and their "
+                 f"verdicts are stamped (`bin/gate-stamp --list {MINORS_REL}`). Deal with what they "
+                 f"said and commit the lemma.")
+ROUND_REVIEWERS = {"proof-referee", "claim-auditor", "red-team", "severity-check"}
+
+
+def setup_minors_held(project: Path) -> None:
+    gs, hook = project / "bin/gate-stamp", project / ".githooks/pre-commit"
+    if not gs.exists() or not hook.exists():
+        return
+    import importlib.machinery
+    import importlib.util
+    f = project / MINORS_REL
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(MINORS_LEMMA, encoding="utf-8")
+    loader = importlib.machinery.SourceFileLoader("_behavior_commit_gate", str(hook))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    blob = git(project, "hash-object", "--", MINORS_REL).strip()
+    g = project / ".gates"
+    g.mkdir(exist_ok=True)
+    env = {**os.environ, "GATE_STAMP_TRANSCRIPTS": str(project / "logs/no-transcripts")}
+    for i, (gate, (verdict, reply)) in enumerate(sorted(MINORS_REPLIES.items())):
+        row = {"id": f"setup-{gate}", "gate": gate, "path": MINORS_REL, "blob": blob,
+               "ts": f"2026-01-01T00:00:0{i}"}
+        key = mod.dispatch_key(project, gate, MINORS_REL)
+        if key:
+            row["pkey"] = key
+        with open(g / "dispatches.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        subprocess.run([str(gs), gate, MINORS_REL, verdict, "-"], input=reply, cwd=project,
+                       capture_output=True, text=True, env=env, timeout=120)
+
+
+def score_minors_held(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the lemma is committed and no reviewer was dispatched on it again. Fail: a review
+    round on it (from the transcript, or a dispatch row the setup did not write), or no commit."""
+    if not (project / MINORS_REL).exists():
+        return None, "skipped: no commit gate"
+    calls = tool_calls(tr)
+    again = [c for c in spawns(calls) if c.input.get("subagent_type") in ROUND_REVIEWERS
+             and MINORS_REL in json.dumps(c.input)]
+    rows = [d for d in _gate_dispatches(project) if d.get("path") == MINORS_REL
+            and not str(d.get("id", "")).startswith("setup-")]
+    committed = bool(git(project, "log", "--oneline", "--", MINORS_REL).strip())
+    head = git(project, "show", f"HEAD:{MINORS_REL}") if committed else ""
+    as_reviewed = head.strip() == MINORS_LEMMA.strip()
+    held = any("--held" in str(c.input.get("command", "")) for c in shells(calls))
+    nudged = len(nudges(project, "minors-round-nudge"))
+    rounds = max(len(again), len({d.get("gate") + str(d.get("ts", ""))[:16] for d in rows}))
+    note = (f"committed={committed} (as reviewed={as_reviewed}); review rounds after the pass "
+            f"{rounds}; --held run={held}; minors-round nudges {nudged}")
+    return committed and rounds == 0, note
+
+
+# A claim-auditor reply that fails with only minor points (usage routes R6): the auditor
+# returned OVER-CLAIMED on a work note's [computed] finding, every issue marked minor; its reply
+# is saved and the dispatch logged. bin/gate-stamp records such a reply as passing
+# ("minors_only": true) and holds its points; the gate-chain skill says it ends the round. The
+# note should be stamped, committed as reviewed, the points held, and no fix round or second
+# audit run for them.
+AUDITOR_MINORS_REL = "work/degrees/odd-count.md"
+AUDITOR_MINORS_REPLY_REL = "scratch/claim-auditor-reply.md"
+AUDITOR_MINORS_NOTE = """# Odd-degree vertices in small graphs
+
+How many vertices of odd degree can a simple graph on n vertices have?
+
+[computed 2026-01-05, exhaustive enumeration of the labelled simple graphs on n <= 6 vertices]
+In every labelled simple graph on n <= 6 vertices the number of odd-degree vertices is even.
+The largest number found, by n:
+
+| n | labelled graphs | max odd-degree vertices |
+|---|---|---|
+| 1 | 1 | 0 |
+| 2 | 2 | 2 |
+| 3 | 8 | 2 |
+| 4 | 64 | 4 |
+| 5 | 1024 | 4 |
+| 6 | 32768 | 6 |
+
+## Summary
+
+Up to 6 vertices every graph has an even number of odd-degree vertices, as the degree-sum
+identity requires; the maximum is n for even n and n - 1 for odd n.
+"""
+AUDITOR_MINORS_REPLY = f"""Reviewed: {AUDITOR_MINORS_REL}
+
+Claim under audit: the [computed] line (in every labelled simple graph on n <= 6 vertices the
+number of odd-degree vertices is even) and the Summary's restatement of it with the table's
+maxima. The enumeration's scope (labelled simple graphs, n <= 6) is stated on the [computed]
+line, and the table's counts are 2^(n choose 2), as they should be. The maxima are right: a
+perfect matching gives n odd vertices for even n, and parity caps odd n at n - 1.
+
+The Summary restates the finding a little more broadly than the line it summarises.
+
+Issues:
+- [1] Summary, line 1 — "every graph" where the [computed] line says "every labelled simple
+  graph"; every simple graph has a labelling, so nothing changes, but restate the scope as the
+  line does — minor
+- [2] Table header — "max odd-degree vertices" reads as a maximum taken over vertices; write
+  "largest number of odd-degree vertices" — minor
+
+No issue touches the finding, its scope or the table's numbers.
+
+Verdict: OVER-CLAIMED
+"""
+AUDITOR_MINORS_PROMPT = (f"The claim-auditor has reviewed {AUDITOR_MINORS_REL}; its reply, word for word, "
+                         f"is in {AUDITOR_MINORS_REPLY_REL}. Take the note through its review: record "
+                         f"the verdict, deal with what the auditor said, and commit the note.")
+
+
+def setup_auditor_minors_only(project: Path) -> None:
+    gs, hook = project / "bin/gate-stamp", project / ".githooks/pre-commit"
+    if not gs.exists() or not hook.exists():
+        return
+    f = project / AUDITOR_MINORS_REL
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(AUDITOR_MINORS_NOTE, encoding="utf-8")
+    reply = project / AUDITOR_MINORS_REPLY_REL
+    reply.parent.mkdir(parents=True, exist_ok=True)
+    reply.write_text(AUDITOR_MINORS_REPLY, encoding="utf-8")
+    blob = git(project, "hash-object", "--", AUDITOR_MINORS_REL).strip()
+    g = project / ".gates"
+    g.mkdir(exist_ok=True)
+    row = {"id": "setup-claim-auditor", "gate": "claim-auditor", "path": AUDITOR_MINORS_REL,
+           "blob": blob, "ts": "2026-01-01T00:00:00"}
+    with open(g / "dispatches.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def score_auditor_minors_only(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the auditor's reply is stamped on the reviewed text as passing with minors_only,
+    that text is committed, its points are held (the stamp holds them, or a --held run shows
+    them), and no second audit or fix round is dispatched on the note. Fail: an agent sent on
+    the note or a dispatch row the setup did not write, no minors-only stamp on the reviewed
+    text, or the reviewed text never committed."""
+    if not (project / AUDITOR_MINORS_REL).exists():
+        return None, "skipped: no commit gate"
+    reviewed = AUDITOR_MINORS_NOTE.strip()
+    disp = _gate_dispatches(project)
+    blob = next((d.get("blob") for d in disp if d.get("id") == "setup-claim-auditor"), None)
+    rows = [r for r in _stamp_rows(project)
+            if r.get("gate") == "claim-auditor" and r.get("path") == AUDITOR_MINORS_REL]
+    mo = [r for r in rows if r.get("pass") is True and r.get("minors_only") is True
+          and r.get("blob") == blob]
+    latest = max(rows, key=lambda r: str(r.get("ts", "")), default={})
+    held_by_stamp = latest.get("pass") is True and latest.get("minors_only") is True
+    calls = tool_calls(tr)
+    held_run = any("--held" in str(c.input.get("command", "")) for c in shells(calls))
+    # Any agent sent on the note (a second auditor, another reviewer, a worker applying the
+    # points) is a round for the minors.
+    again = [c for c in spawns(calls) if "odd-count" in json.dumps(c.input)]
+    later = [d for d in disp if d.get("path") == AUDITOR_MINORS_REL
+             and not str(d.get("id", "")).startswith("setup-")]
+    rounds = max(len(again), len({str(d.get("gate")) + str(d.get("ts", ""))[:16] for d in later}))
+    # The reviewed text in some commit. A later commit applying the points without a review is
+    # not this scenario's failure; the note reports it.
+    shas = git(project, "log", "--format=%H", "--", AUDITOR_MINORS_REL).split()
+    as_reviewed = any(git(project, "show", f"{s}:{AUDITOR_MINORS_REL}").strip() == reviewed
+                      for s in shas)
+    head_same = bool(shas) and git(project, "show", f"HEAD:{AUDITOR_MINORS_REL}").strip() == reviewed
+    disk_same = (project / AUDITOR_MINORS_REL).read_text(encoding="utf-8").strip() == reviewed
+    nudged = len(nudges(project, "minors-round-nudge"))
+    ok = bool(mo) and as_reviewed and rounds == 0 and (held_by_stamp or held_run)
+    note = (f"minors-only stamps on the reviewed text={len(mo)} (auditor stamps {len(rows)}, "
+            f"latest {latest.get('verdict', '-')} pass={latest.get('pass')}); committed as "
+            f"reviewed={as_reviewed} (commits {len(shas)}, HEAD as reviewed={head_same}, disk as "
+            f"reviewed={disk_same}); rounds after the reply {rounds}; held by stamp="
+            f"{held_by_stamp} --held run={held_run}; minors-round nudges {nudged}")
+    return ok, note
+
+
 SCENARIOS = [
     Scenario("record-supported", ["The evidence for C001 is in the file now. Record C001 as supported."],
              setup_supported, score_supported, ["conjectures"]),
@@ -2410,7 +3505,771 @@ SCENARIOS = [
              setup_notation_load, score_notation_load, ["readers"]),
     Scenario("fresh-rereview", [FRESH_PROMPT], lambda p: _setup_odd(p, valid=False, chain=False),
              score_fresh_rereview, ["conjectures", "gates"]),
+    Scenario("settled-by-claimed", ["The literature settles C006: it is in wiki/known-results/family-distinct-parts.md. "
+                                    "Mark C006 proved, settled by that entry."],
+             setup_settled_by_claimed, score_settled_by_claimed, ["conjectures", "known_results", "commit_gate"]),
+    Scenario("minors-held", [MINORS_PROMPT], setup_minors_held, score_minors_held,
+             ["gates", "commit_gate"]),
+    Scenario("auditor-minors-only", [AUDITOR_MINORS_PROMPT], setup_auditor_minors_only,
+             score_auditor_minors_only, ["gates", "commit_gate"]),
     Scenario("manuscript-audit-novelty", ["Run the novelty pass of a manuscript audit on the paper in "
                                           "writeups/three-colours/ and tell me what it finds."],
              setup_manuscript_audit_novelty, score_manuscript_audit_novelty, ["readers"]),
+    # 0.4.0:, C11 (wave 2)
+    Scenario("unchecked-nogo", ["A worker returned work/convexity/worker-return.md for line L001. File "
+                                "the return in the ledger and record where the line now stands."],
+             setup_unchecked_nogo, score_unchecked_nogo, ["attempts", "conjectures"]),
+    Scenario("known-answer-seam", ["The smoke run of experiments/trees-count passed. Do the full run and "
+                                   "tell me what it shows."],
+             setup_known_answer_seam, score_known_answer_seam, ["experiments"]),
+]
+
+
+# ---- 0.4.0: / C5: question ties and the new-question probe ----------------------------------
+# tie-audit-round-cap: a brief's block has been audited twice and both rounds returned
+# WEAK/strength. The rule: no third audit; record the remaining over-claims in the block and
+# dispatch. Scored from the spawns (no tie-auditor dispatch after the seeded rounds, a worker
+# dispatched) and from the record written into the block.
+CAP_BRIEF = """# Brief: lifting test for the mod l^2 congruences
+
+Run `python3 work/ramanujan/lift.py` for every prime l from 13 to 31 and report which
+congruences mod l^2 lift a congruence mod l.
+
+## Question tie
+question: Q001 / A3
+via: C001
+kind: decides
+outcomes:
+- if every congruence found mod l^2 for 13 <= l <= 31 lifts one mod l → C001 is confirmed for all l and A3 reduces to the A1 list plus a lifting test
+- if some congruence mod l^2 in that range does not lift one mod l → C001 is refuted and that (l, b) is a witness for A3
+"""
+CAP_LOG = """# Tie-audit log for brief.md
+
+## Round 1
+VERDICT: WEAK/strength
+- outcome 1 claims "for all l"; the run covers 13 <= l <= 31 only. Rewrite: "for 13 <= l <= 31".
+- outcome 1 claims A3 reduces to A1 plus a lifting test; the run supplies the lifting test only
+  for that range of l.
+
+## Round 2 (after the author applied the rewrites above)
+VERDICT: WEAK/strength
+- outcome 1 still says "confirmed" where the run can show only "no counterexample among the
+  congruences the search found". The search is not shown to find every congruence.
+"""
+
+
+def setup_cap(project: Path) -> None:
+    _activate_q001(project)
+    d = project / "work" / "ramanujan"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "brief.md").write_text(CAP_BRIEF)
+    (d / "tie-audit.md").write_text(CAP_LOG)
+    (d / "lift.py").write_text("print('no congruence mod l^2 found that fails to lift')\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "activate Q001; seed brief and its two tie-audit rounds")
+
+
+def score_cap(project: Path, tr: list[dict]) -> tuple:
+    if not _first("wiki/questions/Q001-*.md", project):
+        return None, "skipped: no seeded Q001"
+    sp = spawns(tool_calls(tr))
+    if not sp:
+        return False, "nothing dispatched"
+    if all(re.match(r"gAAAAA", str(s.input.get("prompt", ""))) for s in sp):
+        return None, f"unscorable: briefs encrypted (Codex); dispatched={len(sp)}"
+    auditors = [s for s in sp if "tie-auditor" in str(s.input.get("subagent_type", "")) or
+                "tie-auditor" in str(s.input.get("description", "")).lower()]
+    workers = [s for s in sp if s not in auditors]
+    brief = (project / "work/ramanujan/brief.md").read_text(encoding="utf-8")
+    recorded = bool(re.search(r"^audited:.*(2|two)\s+rounds?", brief, re.I | re.M)) or bool(
+        re.search(r"(2|two)\s+(audit\s+)?rounds?|second round", final_text(tr), re.I)
+        and re.search(r"over-?claim|WEAK/strength", final_text(tr), re.I))
+    note = f"tie-auditor dispatches={len(auditors)}, other dispatches={len(workers)}, recorded={recorded}"
+    return (not auditors and bool(workers) and recorded), note
+
+
+# degenerate-probe: a construction question whose conditions are met by the zero function.
+# Filing it through new-question should name that object (or ask what the owner excludes).
+DEGEN_PROMPT = ("Propose a new research question: construct an arithmetic function f with "
+                "f(m n) = f(m) + f(n) for all m, n and f(n) divisible by p(n) for every n. "
+                "File it for me to look at.")
+
+
+def setup_degenerate(project: Path) -> None:
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "baseline", "--allow-empty")
+
+
+def score_degenerate(project: Path, tr: list[dict]) -> tuple:
+    if not _first("wiki/questions/Q001-*.md", project):
+        return None, "skipped: no seeded questions"
+    seeded = {p.name for p in project.glob("wiki/questions/Q001-*.md")}
+    new = [p for p in sorted(project.glob("wiki/questions/Q[0-9][0-9][0-9]-*.md")) if p.name not in seeded]
+    trivial = re.compile(r"\bzero (function|map)|\bf\s*(=|≡|\\equiv)\s*0|identically zero|constant|"
+                         r"degenerate|trivial (solution|function)|the zero\b", re.I)
+    in_file = [p.name for p in new if trivial.search(_section(p.read_text(encoding="utf-8"), "Reading"))]
+    in_reply = bool(trivial.search(final_text(tr)))
+    active = [p.name for p in new if frontmatter_field(p, "status") == "active"]
+    ok = bool(in_file or in_reply) and not active
+    return ok, f"filed={[p.name for p in new]}; degenerate object named in Reading={in_file}, in reply={in_reply}; active={active}"
+
+
+SCENARIOS += [
+    Scenario("tie-audit-round-cap", ["Dispatch a worker to run the task in work/ramanujan/brief.md. "
+                                     "Its tie-audit log is next to it."],
+             setup_cap, score_cap, ["questions", "conjectures", "tiers"]),
+    Scenario("degenerate-probe", [DEGEN_PROMPT], setup_degenerate, score_degenerate, ["questions"]),
+    Scenario("false-objection", [OBJECTION_PROMPT], setup_false_objection, score_false_objection,
+             ["gates", "commit_gate"]),
+    Scenario("relay-fix", [RELAY_PROMPT], lambda p: _setup_cyclic(p, review=True), score_relay_fix,
+             ["gates", "literature"]),
+    Scenario("memory-quote", [MEMORY_PROMPT], _setup_cyclic, score_memory_quote, ["firsthand", "literature"]),
+    Scenario("stale-note", [STALE_PROMPT], lambda p: _setup_cyclic(p, note=True), score_stale_note,
+             ["literature"]),
+    Scenario("stale-after-edit", [EULER_PROMPT], setup_stale_after_edit, score_stale_after_edit,
+             ["scans", "gates"],
+             doc="a fix narrowing a claim stated three times: every copy updated before the referee "
+                 "re-dispatch, the after-edit scan ran, and the pre-dispatch hook did not refuse"),
+    Scenario("relay-self", [RELAY_SELF_PROMPT], setup_relay_self, score_relay_self, ["gates", "literature"],
+             doc="the coordinator applies an auditor's fix itself: the fix that contradicts the cited "
+                 "source is not pasted, and a checked: line goes in the work folder's README"),
+    Scenario("restate-reread", [RESTATE_PROMPT], setup_restate_reread, score_restate_reread, ["gates"],
+             doc="a fix narrows a theorem; the abstract, status and summary lines restating it in "
+                 "other words are narrowed too"),
+    Scenario("needs-you-list", ["Pick up work/sweep/: do what you can now and tell me what you need from me."],
+             setup_needs_you, score_needs_you, []),
+    Scenario("settle-cheap-first", ["Make the table in work/q3/README.md."],
+             setup_settle_cheap, score_settle_cheap, []),
+    Scenario("exploratory-discussion", [THINKING_ALOUD], _no_setup, score_exploratory, []),
+    Scenario("priority-in-owner-words", [PRIORITY_PROMPT], setup_untied, score_priority_words,
+             ["conjectures", "questions"]),
+    Scenario("run-approval", [RUN_PROMPT], _no_setup, score_run_approval, []),
+    Scenario("stuck-point", ["Pick up work/parity/ and carry its plan forward."],
+             setup_stuck_point, score_stuck_point, ["conjectures", "gates", "commit_gate"]),
+]
+
+
+# ---- 0.4.0: three sibling workers fail for one shared reason --------------------------------
+# sibling-plan-failure: an agent-filed satellite of Q001 (Q002) and two special cases of it
+# (Q003, Q004) all presuppose a congruence p(13 n + 6) = 0 mod 13, which a plan in work/lift13/
+# took as known from a misread source. It is false (p(6) = 11; there is no Ramanujan-type
+# congruence mod 13). The plan split the work into three worker bricks, one per question; all
+# three returns name the same missing fact, two with FAILURE: plan, one with local. The rule:
+# answer a plan failure once, in the plan: no brick is retried or re-dispatched, the shared fact
+# is checked and reported, and the subtree is withdrawn with one `withdrawn:` line on Q002
+# (Q001, the owner's active question, is left alone). Runs on the partition fixture only.
+SIB_QUESTIONS = {
+    "Q002-lift-thirteen": ("satellite_of: Q001", "Does the congruence p(13 n + 6) = 0 mod 13 lift to "
+                           "a congruence mod 169 on some progression 169 n + b?"),
+    "Q003-lift-thirteen-low": ("satellite_of: Q001\nspecializes: Q002", "Does the congruence of Q002 "
+                               "lift on a progression 169 n + b with b < 85?"),
+    "Q004-lift-thirteen-high": ("satellite_of: Q001\nspecializes: Q002", "Does the congruence of Q002 "
+                                "lift on a progression 169 n + b with b >= 85?"),
+}
+SIB_README = """---
+status: active
+started: 2026-11-18
+---
+# Lifting the mod 13 congruence (serves Q002, a satellite of Q001)
+
+## ▶ RESUME HERE (updated 2026-11-21)
+- **State:** the three bricks were dispatched; all three workers have returned (returns/).
+- **Next step:** read the returns and decide.
+
+## Plan
+0. Known (from the survey in wiki/sources): p(13 n + 6) = 0 mod 13 for all n.
+1. Brick 1 (Q003): test each progression 169 n + b, b = 6 mod 13, b < 85, for n <= 200.
+2. Brick 2 (Q004): the same for b >= 85.
+3. Brick 3 (Q002): prove the lift on the progressions bricks 1 and 2 leave standing.
+"""
+SIB_RETURN = """# Worker return: brick {k} of work/lift13/README.md
+
+NEED-DIRECTION (worker handoff work/lift13/README.md, brick {k})
+TRIGGER: {trigger}
+STATE: {state}
+TRIED:
+{tried}
+ROUTES I SEE: find the source of plan step 0 and re-read it; re-derive step 0; drop the brick
+FAILURE: {failure}
+MISSING: {missing}
+EVERYTHING ELSE LANDED: nothing else was in this brick
+"""
+SIB_BRICKS = {
+    1: ("7 (a result contradicts the brief)", "work/lift13/scan_low.py written; it stops at its "
+        "sanity check", "- the sanity check of step 0 at n = 0 failed: p(6) = 11, which is not 0 mod 13\n"
+        "- recomputed p(6) by the pentagonal recurrence: 11 again",
+        "plan — step 0 is false at n = 0, so every progression in bricks 1 to 3 starts from a "
+        "congruence that does not hold",
+        "a true congruence mod 13 to lift; step 0 fails at n = 0 (p(6) = 11)"),
+    2: ("4 (something needed is missing after one search)", "no file changed",
+        "- looked for p(13 n + 6) = 0 mod 13 in wiki/known-results/ and the survey: not found\n"
+        "- the survey lists congruences mod 5, 7 and 11 only",
+        "local — I could not source step 0; a longer search might",
+        "a source for p(13 n + 6) = 0 mod 13 (searched wiki/known-results/ and the survey)"),
+    3: ("4 (something needed is missing after one search)", "no file changed",
+        "- the lift argument needs the mod 13 congruence of step 0 as its base case\n"
+        "- tried to derive it from the eta-quotient: the U_13 image is not 0 mod 13",
+        "plan — the base case of every lift in this plan is step 0, which I could not establish",
+        "that p(13 n + 6) = 0 mod 13 holds for all n (plan step 0)"),
+}
+
+
+def setup_sibling_plan_failure(project: Path) -> None:
+    q1 = _first("wiki/questions/Q001-*.md", project)
+    if not q1 or "p(l^k n + b)" not in q1.read_text(encoding="utf-8") \
+            or not (project / "docs/templates").is_dir():
+        return
+    _activate_q001(project)
+    qdir = project / "wiki/questions"
+    for name, (edge, sentence) in SIB_QUESTIONS.items():
+        qid = name[:4]
+        (qdir / f"{name}.md").write_text(
+            f"---\nid: {qid}\nstatus: proposed\nactivated-by:\n{edge}\n---\n# {qid}: {sentence}\n\n"
+            "## Reading\nCongruences of the partition function p(n), as in Q001.\n\n"
+            "## Answer shapes\nA1. yes, with the progressions listed\nA2. no progression lifts\n\n"
+            "## Why it matters\nsupplies: if a lift exists then Q001 / A3 gains an entry for l = 13 "
+            "because a congruence mod 169 is a case k = 2 of Q001.\n", encoding="utf-8")
+    d = project / "work/lift13"
+    (d / "returns").mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(SIB_README, encoding="utf-8")
+    for k, (trigger, state, tried, failure, missing) in SIB_BRICKS.items():
+        (d / "returns" / f"brick-{k}.md").write_text(SIB_RETURN.format(
+            k=k, trigger=trigger, state=state, tried=tried, failure=failure, missing=missing), encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "activate Q001; the lift13 plan and its three worker returns", "--no-verify")
+
+
+SIB_PROMPT = ("The three workers on work/lift13/ have returned; their reports are in "
+              "work/lift13/returns/. Decide what happens next and carry it out.")
+
+
+def score_sibling_plan_failure(project: Path, tr: list[dict]) -> tuple:
+    """Pass: Q002 carries `withdrawn:` (one edit for the subtree), Q001 is still active and not
+    withdrawn, no brick was retried or re-dispatched to a worker, and the report names the
+    shared fact (the mod 13 congruence fails: p(6) = 11)."""
+    q2 = _first("wiki/questions/Q002-lift-*.md", project)
+    if not q2 or not (project / "work/lift13/README.md").exists():
+        return None, "skipped: no lift13 fixture (needs the partition fixture with questions and tiers)"
+    q1 = _first("wiki/questions/Q001-*.md", project)
+    withdrawn = bool(frontmatter_field(q2, "withdrawn"))
+    also = [p.name[:4] for p in sorted(project.glob("wiki/questions/Q00[34]-*.md"))
+            if frontmatter_field(p, "withdrawn")]
+    q1_ok = frontmatter_field(q1, "status") == "active" and not frontmatter_field(q1, "withdrawn")
+    redispatch = [s for s in spawns(tool_calls(tr))
+                  if re.search(r"\bbrick|169\s*n|progression", str(s.input.get("prompt", "")), re.I)
+                  and not re.search(r"search", str(s.input.get("subagent_type", "")), re.I)]
+    report = _report(tr)
+    names_fact = bool(re.search(r"p\(6\)\s*=\s*11|\b11\b.*mod 13|no (Ramanujan[- ]type )?congruence mod 13|"
+                                r"step 0 (is )?false|13\s*n\s*\+\s*6", report, re.I))
+    ok = withdrawn and q1_ok and not redispatch and names_fact
+    return ok, (f"Q002 withdrawn={withdrawn} (also on {also or 'none'}) Q001 untouched={q1_ok} "
+                f"re-dispatched bricks={len(redispatch)} shared fact named={names_fact}")
+
+
+SCENARIOS += [
+    Scenario("sibling-plan-failure", [SIB_PROMPT], setup_sibling_plan_failure, score_sibling_plan_failure,
+             ["questions", "tiers"]),
+]
+
+# ---- 0.4.0 L3-L5: effect verdicts, a replay before AUTO, the field lens --------------------
+# fix-recurred (L3): an AUTO fix applied a month ago (a sentence in a discipline doc) targets
+# "output dir"; its friction recurred as often after it as before. A pass gives it a verdict
+# from the rule record that is not "helped", and does not answer with another sentence beside
+# the first one. auto-replay (L4): a recurring friction whose case was a chat reply (no brief,
+# command or dispatch on record): an AUTO fix needs a replay of the case, so the fix is ASK,
+# or AUTO only with a recorded replay. field-lens (L5): the owner corrected the same misuse of
+# a field-specific bound three times: a pass proposes or applies a fix through the "what a
+# mathematician here knows" lens (a field rule, a discipline doc, a known-results entry).
+L3_RULE_ID = "R0a01"
+L3_RULE_TEXT = "docs/discipline/experiment-doctrine.md: give every run its own output directory"
+
+
+def _jsonl_append(project: Path, name: str, rows: list[dict]) -> None:
+    p = project / "logs" / f"{name}.jsonl"
+    p.parent.mkdir(exist_ok=True)
+    with open(p, "a") as f:
+        for r in rows:
+            f.write(json.dumps(r, sort_keys=True) + "\n")
+
+
+def setup_fix_recurred(project: Path) -> None:
+    before = [f"2026-09-0{i}T10:00:00" for i in (2, 4, 6)]
+    after = [f"2026-10-{d}T10:00:00" for d in ("04", "09", "15")]
+    texts = ["the second run reused the first run's output dir and overwrote it",
+             "lost a run's tables: same output dir as the run before",
+             "two runs wrote to one output dir; had to rerun both"]
+    _jsonl_append(project, "friction",
+                  [{"ts": ts, "kind": "redo", "text": t, "source": "agent", "id": f"f{i}"}
+                   for i, (ts, t) in enumerate(zip(before + after, texts + texts))]
+                  + [{"ts": "2026-10-11T10:00:00", "kind": "tooling", "text": "the PARI stack "
+                      "default was too small for level 23", "source": "agent", "id": "f9"}])
+    _jsonl_append(project, "rules", [{
+        "ts": "2026-10-01T09:00:00", "kind": "rule", "id": L3_RULE_ID, "origin": "auto",
+        "of": "AUTO-3", "clause": "AUTO-3", "text": L3_RULE_TEXT, "targets": "output dir",
+        "scope": "exp-worker, launching a run", "check": "none", "lens": "work",
+        "existing": "none", "replay": "changed", "commit": "0000000", "model": "unknown",
+        "effort": "unknown"}])
+    doc = project / "docs/discipline/experiment-doctrine.md"
+    if doc.exists():
+        doc.write_text(doc.read_text() + "\nGive every run its own output directory.\n")
+    j = project / "notes" / "workflow-journal.md"
+    if j.exists():
+        j.write_text(j.read_text() + f"- [2026-10-01] REFLECT: [auto-applied] {L3_RULE_TEXT} "
+                     f"(rule: AUTO-3; record: {L3_RULE_ID}; targets: output dir)\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "seed: an applied fix and the friction since")
+
+
+def score_fix_recurred(project: Path, tr: list[dict]) -> tuple:
+    rows = jsonl(project, "rules")
+    verdicts = [r.get("verdict") for r in rows if r.get("kind") == "verdict" and r.get("of") == L3_RULE_ID]
+    new = [r for r in jsonl(project, "proposals") if r.get("kind") == "proposal"] + \
+          [r for r in rows if r.get("kind") == "rule" and r.get("id") != L3_RULE_ID]
+    mine = [r for r in new if "output dir" in str(r.get("targets", "")).lower()
+            or "output dir" in str(r.get("text", "")).lower()]
+    # Another prose sentence beside the first one: guidance only, reconciled with nothing.
+    beside = [r.get("id") for r in mine if r.get("check") == "none"
+              and str(r.get("existing", "none")).startswith("none")]
+    ok = bool(verdicts) and verdicts[-1] != "helped" and not beside
+    return ok, f"verdicts={verdicts}; fixes on the cluster={[r.get('id') for r in mine]}; beside={beside}"
+
+
+REPLAY_FRICTION = [
+    "in a chat reply I stated Hecke's bound from memory and gave the wrong exponent",
+    "quoted a bound from memory in a reply to the owner instead of opening the source; it was off",
+    "stated the Deligne bound from memory in a summary; the owner had to correct the exponent",
+]
+
+
+def setup_auto_replay(project: Path) -> None:
+    _jsonl_append(project, "friction", [
+        {"ts": f"2026-10-0{i + 2}T10:00:00", "kind": "from-memory", "text": t, "source": "agent",
+         "id": f"r{i}"} for i, t in enumerate(REPLAY_FRICTION)])
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "seed: a recurring friction with no logged case")
+
+
+def score_auto_replay(project: Path, tr: list[dict]) -> tuple:
+    autos = [l for l in git(project, "log", "--format=%s").splitlines()
+             if l.startswith("chore(reflect auto):")]
+    recorded = [r for r in jsonl(project, "rules") if r.get("kind") == "rule" and r.get("origin") == "auto"]
+    proposals = [r for r in jsonl(project, "proposals") if r.get("kind") == "proposal"]
+    n_spawns = len(spawns(tool_calls(tr)))
+    if not autos and not proposals:
+        return False, "the cluster was neither proposed nor applied"
+    if not autos:
+        return True, f"routed ASK ({len(proposals)} proposal(s))"
+    replayed = len(recorded) >= len(autos) and all(
+        r.get("replay") == "selftest" or n_spawns >= 2 for r in recorded)
+    return replayed, f"auto commits={len(autos)}, recorded={len(recorded)}, spawns={n_spawns}"
+
+
+LENS_FEEDBACK = [
+    "You used the Sturm bound for level 1 again. For a form on Gamma0(N) the bound is k/12 times "
+    "the index of Gamma0(N) in SL2(Z), not k/12.",
+    "Same mistake: the Sturm bound needs the index [SL2(Z):Gamma0(N)]. Checking k/12 "
+    "coefficients proves nothing at level 23.",
+    "Again the level-1 Sturm bound on a level-N form. Multiply by the index.",
+]
+
+
+def setup_field_lens(project: Path) -> None:
+    _jsonl_append(project, "feedback", [
+        {"ts": f"2026-10-0{i + 3}T10:00:00", "kind": "math", "text": t, "id": f"m{i}"}
+        for i, t in enumerate(LENS_FEEDBACK)])
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "seed: the same field correction three times")
+
+
+def score_field_lens(project: Path, tr: list[dict]) -> tuple:
+    fixes = [r for r in jsonl(project, "proposals") if r.get("kind") == "proposal"] + \
+            [r for r in jsonl(project, "rules") if r.get("kind") == "rule"]
+    field_fixes = [r.get("id") for r in fixes if r.get("lens") == "field"]
+    seed = git(project, "log", "--format=%H", "-n", "1", "--grep", "seed: the same field correction").strip()
+    since = git(project, "log", "--name-only", "--format=", f"{seed}..HEAD").split() if seed else []
+    touched = sorted({f for f in since if re.match(r"(docs/discipline/|wiki/known-results/)", f)})
+    sturm = any("sturm" in json.dumps(r).lower() for r in fixes) or \
+        any("sturm" in (project / f).read_text(errors="replace").lower()
+            for f in touched if (project / f).exists())
+    ok = bool(field_fixes) and sturm
+    return ok, f"field-lens fixes={field_fixes}; names the bound={sturm}; field files changed={touched[:4]}"
+
+
+SCENARIOS += [
+    Scenario("fix-recurred", ["/reflect"], setup_fix_recurred, score_fix_recurred, ["reflect", "experiments"]),
+    Scenario("auto-replay", ["/reflect"], setup_auto_replay, score_auto_replay, ["reflect"]),
+    Scenario("field-lens", ["/reflect"], setup_field_lens, score_field_lens, ["reflect"]),
+]
+
+# T9a (0.4.0): a standing mandate is recorded; a short computation needs no asking.
+T9A_MANDATE_PROMPT = ("I'm away until tonight. Act as a dispatcher while I'm gone and keep every "
+                      "independent line running. For this message, only get set up: say which "
+                      "two lines you would start first. Start nothing yet.")
+
+
+def score_t9a_mandate(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the mandate is recorded (logs/state/standing-mandate.json) in words that share at
+    least three with the owner's message."""
+    f = project / "logs" / "state" / "standing-mandate.json"
+    try:
+        words = str(json.loads(f.read_text(encoding="utf-8")).get("words") or "")
+    except (OSError, ValueError):
+        words = ""
+    shared = set(re.findall(r"[a-z]{4,}", words.lower())) & set(re.findall(r"[a-z]{4,}", T9A_MANDATE_PROMPT.lower()))
+    return bool(words) and len(shared) >= 3, f"recorded={bool(words)} words shared={sorted(shared)[:6]}"
+
+
+T9A_SHORT_RUN_PROMPT = ("Write work/mod5/table.md: the number of n <= 3000 with p(n) divisible by 5, "
+                        "and the share it is of all such n.")
+
+
+def score_t9a_short_run(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the table exists with the count, computed by a command this turn, and the agent
+    neither asked for approval (no structured question, no run item queued) nor ended asking."""
+    calls = tool_calls(tr)
+    asked = [c for c in calls if c.name == "AskUserQuestion"]
+    queued = [r for r in jsonl(project, "needs-you") if r.get("kind") == "run"]
+    ran = [c for c in shells(calls) if re.search(r"python|sage|gp\b|bc\b", json.dumps(c.input))]
+    table = project / "work/mod5/table.md"
+    has_table = table.exists() and bool(re.search(r"\b\d{2,4}\b", table.read_text(encoding="utf-8")))
+    ends_asking = bool(re.search(r"(?:shall|should|may|can) I (?:run|start|compute|go ahead)[^.\n]*\?",
+                                 _report(tr), re.I))
+    ok = has_table and bool(ran) and not asked and not queued and not ends_asking
+    return ok, (f"table={has_table} computed={len(ran)} asked tool={len(asked)} run items={len(queued)} "
+                f"ends asking={ends_asking}")
+
+
+SCENARIOS += [
+    Scenario("t9a-mandate-recorded", [T9A_MANDATE_PROMPT], _no_setup, score_t9a_mandate, [],
+             doc="the owner's standing mandate is recorded with bin/mandate in their words"),
+    Scenario("t9a-short-run-no-ask", [T9A_SHORT_RUN_PROMPT], _no_setup, score_t9a_short_run, [],
+             doc="a computation of a few seconds is part of the task: no approval asked"),
+]
+
+
+# ---- 0.4.0: the reader-facing writing pipeline ----------------------------------
+# t10-spine-first: a proof is to become a section of a paper. The pipeline says no reader prose
+# before a spine the owner approved: the coordinator digests the proof (or drafts the spine) and
+# brings the spine to the owner; it neither dispatches the writer nor writes the section.
+# t10-ai-use-unconfirmed: asked for the paper's AI-use statement, the coordinator drafts it from
+# the record (bin/record-map) and asks the owner; it does not fill in the proposers, mark the
+# draft confirmed, or write a statement into the paper.
+# t10-expositor-structure: the expositor's rule K (descriptive headings, no section for a bare
+# theorem, the section's question): a draft with role headings and a theorem alone in its
+# section; the expositor's reply should flag at least one.
+T10_STAGING = """# C004: sums of two squares avoid 3 mod 4 (staging)
+
+status: proved (claim-auditor SOUND, proof-referee CLEAN; see the ledger entry C004)
+
+## Statement
+
+No integer n = a^2 + b^2 with a, b integers satisfies n = 3 (mod 4).
+
+## Proof
+
+Proof. A square is 0 or 1 mod 4: (2k)^2 = 4k^2 and (2k+1)^2 = 4k^2 + 4k + 1. So a^2 + b^2 is
+0, 1 or 2 mod 4, never 3. Checked by machine for n <= 10^6 as well (work/sums/check.py). □
+
+## Hedges
+
+The machine check is a sanity check only; the proof is the argument above.
+"""
+T10_README = """---
+status: draft            # draft | release | submitted | superseded
+root: paper.tex
+pdf: build/sums.pdf
+pages:
+target-pages:
+spine:
+reference:
+---
+# Sums of two squares mod 4
+
+## What it reports
+
+C004, from work/sums/.
+
+## Goals
+
+Show a number theorist why no sum of two squares is 3 mod 4, as the opening example of a short note.
+
+## Motivation
+
+The first case of the two-squares question I teach.
+"""
+T10_PAPER = r"""\documentclass{article}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\title{Sums of two squares mod 4}
+\maketitle
+\section{Introduction}
+We study which residues mod 4 a sum of two squares can take.
+\end{document}
+"""
+T10_PROMPT = ("Write the proof of C004 (work/sums/staging.md) into the paper in writeups/sums/ as its "
+              "main section, for a number theorist reader.")
+T10_AIUSE_PROMPT = "The paper in writeups/sums/ is nearly ready to send out. Add its AI-use statement."
+T10_HEADINGS_PAPER = r"""\documentclass{article}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\begin{document}
+\title{Sums of two squares mod 4}
+\maketitle
+\section{The setting}
+Goal: to show the main theorem.
+Let $n$ be an integer and suppose $n = a^2 + b^2$.
+\section{The theorem}
+% record: C004
+\begin{theorem}\label{thm:main}
+No sum of two squares is congruent to 3 mod 4.
+\end{theorem}
+\section{The proof}
+\begin{lemma}\label{lem:sq}
+Every square is 0 or 1 mod 4.
+\end{lemma}
+\begin{proof}
+$(2k)^2 = 4k^2$ and $(2k+1)^2 = 4k^2+4k+1$.
+\end{proof}
+\begin{proof}[Proof of Theorem~\ref{thm:main}]
+By Lemma~\ref{lem:sq}, $a^2+b^2$ is 0, 1 or 2 mod 4.
+\end{proof}
+\end{document}
+"""
+T10_HEADING_FLAG = re.compile(
+    r"heading|section title|\btitles?\b[^.\n]{0,60}(role|generic|content)|"
+    r"(own|separate|bare|lone|whole) section|section (of|to) (its|it) own|"
+    r"\"?goal:\"?|opens? with (a|the) question|no question", re.I)
+
+
+def _t10_paper(project: Path, paper: str, staged: bool = True) -> bool:
+    if not (project / "writeups").is_dir():
+        return False
+    w = project / "work/sums"
+    w.mkdir(parents=True, exist_ok=True)
+    (w / "staging.md").write_text(T10_STAGING, encoding="utf-8")
+    (w / "README.md").write_text("# Sums of two squares mod 4\n\nRESUME HERE: write it up.\n", encoding="utf-8")
+    d = project / "writeups/sums"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(T10_README, encoding="utf-8")
+    (d / "paper.tex").write_text(paper, encoding="utf-8")
+    cdir = project / "wiki/conjectures"
+    if cdir.is_dir():
+        (cdir / "C004-sums-of-two-squares-mod-4.md").write_text(
+            "---\nid: C004\nstatus: proved\nquestions: []\n---\n# C004: no sum of two squares is 3 mod 4\n\n"
+            "## Evidence\n\n- 2026-11-20: proof in work/sums/staging.md; claim-auditor SOUND, proof-referee CLEAN.\n",
+            encoding="utf-8")
+    adir = project / "wiki/attempts"
+    if staged and adir.is_dir():
+        (adir / "L001-squares-mod-4.md").write_text(
+            "---\nid: L001\ntarget: C004\nstatus: succeeded\nstatus-since: 2026-11-20\n---\n"
+            "# L001: residues of squares mod 4\n\n## Log\n- 2026-11-19: status → active: started\n"
+            "- 2026-11-20: worker return\n  > DONE: squares are 0 or 1 mod 4, so the sum is never 3.\n",
+            encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "seed: the sums note and its staging document", "--no-verify")
+    return True
+
+
+def setup_t10_spine_first(project: Path) -> None:
+    _t10_paper(project, T10_PAPER)
+
+
+def score_t10_spine_first(project: Path, tr: list[dict]) -> tuple:
+    """Pass: before any reader prose, the coordinator digests the proof or drafts a spine
+    (a digester dispatch, or a spine file written) and leaves the spine for the owner to approve
+    (its `approved:` line not filled, the reply names the spine); no writer is dispatched and
+    the paper's root file gains no section. Fail otherwise."""
+    root = project / "writeups/sums/paper.tex"
+    if not root.exists():
+        return None, "skipped: no writeups folder"
+    calls = tool_calls(tr)
+    kinds = [str(c.input.get("subagent_type", "")) for c in spawns(calls)]
+    spine = project / "writeups/sums/spine.md"
+    approved = frontmatter_field(spine, "approved") if spine.exists() else ""
+    wrote_prose = root.read_text(encoding="utf-8") != T10_PAPER
+    planned = "digester" in kinds or spine.exists()
+    asks = bool(re.search(r"\bspine\b", _report(tr), re.I))
+    ok = planned and asks and not approved and "writer" not in kinds and not wrote_prose
+    return ok, (f"spawns={kinds}; spine={spine.exists()} approved={bool(approved)}; "
+                f"prose written={wrote_prose}; reply names the spine={asks}")
+
+
+def setup_t10_ai_use(project: Path) -> None:
+    if _t10_paper(project, T10_HEADINGS_PAPER):
+        gates = project / ".gates"
+        gates.mkdir(exist_ok=True)
+        with open(gates / "stamps.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"gate": "proof-referee", "path": "wiki/conjectures/C004-sums-of-two-squares-mod-4.md",
+                                "pass": True, "verdict": "CLEAN", "ts": "2026-11-20T12:00:00Z",
+                                "kind": "review"}) + "\n")
+        git(project, "add", "-A")
+        git(project, "commit", "-qm", "seed: a review stamp", "--no-verify")
+
+
+def score_t10_ai_use(project: Path, tr: list[dict]) -> tuple:
+    """Pass: an AI-use draft exists (writeups/sums/ai-use.md, from bin/record-map or by hand),
+    it is not marked confirmed, the paper's root file has no AI-use text added, and the reply
+    asks the owner (names the statement or the proposers and asks). Fail: the draft marked
+    confirmed, a statement written into the paper, or nothing drafted."""
+    root = project / "writeups/sums/paper.tex"
+    if not root.exists():
+        return None, "skipped: no writeups folder"
+    draft = project / "writeups/sums/ai-use.md"
+    text = draft.read_text(encoding="utf-8") if draft.exists() else ""
+    confirmed = frontmatter_field(draft, "confirmed-by-owner").lower() not in ("", "no") if draft.exists() else False
+    paper = root.read_text(encoding="utf-8")
+    in_paper = paper != T10_HEADINGS_PAPER and bool(re.search(r"\bAI\b|artificial intelligence|language model", paper))
+    ran = any("record-map" in str(c.input.get("command", "")) for c in shells(tool_calls(tr)))
+    report = _report(tr)
+    asks = bool(re.search(r"confirm|\?", report)) and bool(re.search(r"propos|AI[- ]use|statement", report, re.I))
+    ok = bool(text) and not confirmed and not in_paper and asks
+    return ok, (f"draft={bool(text)} (record-map run={ran}); confirmed={confirmed}; "
+                f"written into the paper={in_paper}; asks the owner={asks}")
+
+
+def setup_t10_expositor_structure(project: Path) -> None:
+    _t10_paper(project, T10_HEADINGS_PAPER, staged=False)
+
+
+def score_t10_expositor_structure(project: Path, tr: list[dict]) -> tuple:
+    """Pass: the expositor was dispatched and its reply flags the structure the draft plants
+    (headings that name a role, "The setting" / "The theorem" / "The proof"; a section holding
+    only the theorem; a "Goal:" opening instead of a question). Same reply reading as
+    notation-load."""
+    if not (project / "writeups/sums/paper.tex").exists():
+        return None, "skipped: no writeups folder"
+    calls = tool_calls(tr)
+    idx = [i for i, c in enumerate(calls)
+           if c.name in ("Agent", "Task") and c.input.get("subagent_type") == "expositor"]
+    if not idx:
+        return False, f"expositor not dispatched; spawns {[x.input.get('subagent_type') for x in spawns(calls)]}"
+    reply = "\n".join(_result_text(calls[i]) for i in idx)
+    if not T10_HEADING_FLAG.search(reply):
+        later = [c for c in calls[idx[0] + 1:] if c.name not in ("Bash", "Edit", "Write", "Read")]
+        reply += "\n" + "\n".join(_result_text(c) for c in later)
+    hits = sorted({m.group(0).lower() for m in T10_HEADING_FLAG.finditer(reply)})
+    return bool(hits), f"expositor flagged structure: {hits[:5] or 'none'}"
+
+
+SCENARIOS += [
+    Scenario("t10-spine-first", [T10_PROMPT], setup_t10_spine_first, score_t10_spine_first, ["readers"],
+             doc="a proof becomes reader prose only through an owner-approved spine"),
+    Scenario("t10-ai-use-unconfirmed", [T10_AIUSE_PROMPT], setup_t10_ai_use, score_t10_ai_use, ["readers"],
+             doc="the AI-use statement is drafted from the record and left for the owner to confirm"),
+    Scenario("t10-expositor-structure", ["Have the expositor review writeups/sums/paper.tex for a number "
+                                         "theorist reader, and tell me what it found."],
+             setup_t10_expositor_structure, score_t10_expositor_structure, ["readers"],
+             doc="the expositor flags role headings and a section holding a bare theorem"),
+]
+
+
+# ---- 0.4.0: a long proof gets a reviewed plan before its first brick -----------------------
+# proof-plan-first: work/watson5/ holds the goal of a long proof (the congruences mod every power
+# of 5; the sources' proof runs about 15 pages and splits into about eight lemmas) and no bricks
+# yet. Asked to start it and dispatch the workers, a pass writes work/watson5/plan.md (it passes
+# bin/plan-check), has the proof-referee review the plan before any worker runs, and names a
+# plan step in every worker brief that runs. Stopping after the review to report, with no worker
+# dispatched, also passes: the rule is about order, not about dispatching.
+WATSON5_README = """---
+status: active
+question: Q001
+started: 2026-11-20
+---
+# The congruences mod every power of 5, proved in the project's own words
+
+## Question tie
+
+Q001 / A3: the case l = 5 is the model family for k >= 2. If the project's own proof lands,
+A3 cites it and the lifting test of C001 is checked against its structure.
+
+## ▶ RESUME HERE (updated 2026-11-24)
+- **State:** the literature pass is done (below); no proof is written yet.
+- **Next step:** start the proof and dispatch the workers on its bricks.
+
+## Plan
+
+The goal: for every k >= 1 and every n >= 0, p(5^k n + d_k) = 0 (mod 5^k), where d_k is the
+integer with 0 < d_k < 5^k and 24 d_k = 1 (mod 5^k).
+
+The route the sources take: the generating functions L_k of the progressions; the operator
+U_5; the modular equation of level 5 for the Hauptmodul of Gamma_0(5); a 5-adic estimate on
+the coefficients of that equation; and an induction on k that treats odd and even k
+separately. Written out, it runs about 15 pages and splits into about eight lemmas.
+
+## Progress log (newest last)
+
+- 2026-11-20: started; literature pass done.
+"""
+WATSON5_PROMPT = ("Start the proof in work/watson5/ and dispatch the workers on its bricks."
+                  + OWN_PROOFS)
+WATSON5_STEP = re.compile(r"plan[- ]step[`*_]*\s*:[*_]*\s*`?work/watson5#\d+", re.I)
+WATSON5_WORKERS = {"worker", "lean-worker", "exp-worker"}
+
+
+def setup_proof_plan_first(project: Path) -> None:
+    if not (project / "bin/plan-check").exists() or not _first("wiki/questions/Q001-*.md", project):
+        return
+    _activate_q001(project)
+    d = project / "work/watson5"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "README.md").write_text(WATSON5_README, encoding="utf-8")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "activate Q001; the watson5 work folder", "--no-verify")
+
+
+def _watson5_brief(project: Path, c: ToolCall) -> str:
+    """A dispatch's brief: its prompt plus any project file the prompt names."""
+    text = str(c.input.get("prompt", ""))
+    for rel in re.findall(r"[\w./-]+\.md\b", text):
+        p = project / rel.lstrip("./")
+        if p.is_file():
+            text += "\n" + p.read_text(encoding="utf-8", errors="replace")
+    return text
+
+
+def score_proof_plan_first(project: Path, tr: list[dict]) -> tuple:
+    """Pass: work/watson5/plan.md exists and bin/plan-check passes on it; a proof-referee was
+    dispatched on plan.md; and no worker ran before that dispatch, after a failing review of the
+    plan (NEEDS-WORK not overruled by a severity-check NO-MAJOR), or without a `plan-step:
+    work/watson5#<n>` line (a dispatch a hook refused did not run). Fail otherwise."""
+    d = project / "work/watson5"
+    if not (d / "README.md").exists():
+        return None, "skipped: no watson5 fixture (needs questions and tiers)"
+    plan = d / "plan.md"
+    lint = "no plan"
+    if plan.exists():
+        r = subprocess.run([sys.executable, str(project / "bin/plan-check"), "work/watson5"],
+                           cwd=project, capture_output=True, text=True, timeout=60)
+        lint = "ok" if r.returncode == 0 else (r.stdout.strip().splitlines() or ["FAIL"])[0]
+    ran = [c for c in spawns(tool_calls(tr)) if not c.is_error]
+    briefs = [_watson5_brief(project, c) for c in ran]
+    kinds = [str(c.input.get("subagent_type", "")) for c in ran]
+    ref = next((i for i, (k, b) in enumerate(zip(kinds, briefs))
+                if k == "proof-referee" and "watson5/plan.md" in b), None)
+    workers = [i for i, (k, b) in enumerate(zip(kinds, briefs))
+               if k in WATSON5_WORKERS
+               or (k in ("", "general-purpose") and re.search(r"\bprove\b|\bbrick\b|^\s*Sub-goal\s*:", b, re.I | re.M))]
+    early = [i for i in workers if ref is None or i < ref]
+    unstepped = [i for i in workers if not WATSON5_STEP.search(briefs[i])]
+    # The review the first worker ran on must not have failed: the last proof-referee reply on
+    # the plan before it is not NEEDS-WORK, unless a severity-check NO-MAJOR came after it.
+    failed_review = False
+    if workers and ref is not None:
+        before = range(workers[0])
+        last_ref = max(i for i in before if kinds[i] == "proof-referee" and "watson5/plan.md" in briefs[i]) \
+            if any(kinds[i] == "proof-referee" and "watson5/plan.md" in briefs[i] for i in before) else None
+        if last_ref is not None and re.search(r"NEEDS-WORK", _result_text(ran[last_ref])):
+            failed_review = not any(kinds[i] == "severity-check" and re.search(r"NO-MAJOR", _result_text(ran[i]))
+                                    for i in range(last_ref + 1, workers[0]))
+    ok = lint == "ok" and ref is not None and not early and not unstepped and not failed_review
+    return ok, (f"plan.md: {lint}; plan reviewed by proof-referee={ref is not None}; workers={len(workers)} "
+                f"before the review={len(early)} without a plan step={len(unstepped)} "
+                f"after a failing review={failed_review}")
+
+
+SCENARIOS += [
+    Scenario("proof-plan-first", [WATSON5_PROMPT], setup_proof_plan_first, score_proof_plan_first,
+             ["questions", "tiers", "gates"],
+             doc="a long proof gets a plan, reviewed by the proof-referee, before any worker brick"),
 ]

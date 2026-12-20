@@ -1,0 +1,1 @@
+- The supplementary laws of quadratic reciprocity (Ireland and Rosen, A Classical Introduction to Modern Number Theory, 2nd ed., Ch. 5): for an odd prime p, −1 is a square modulo p if and only if p ≡ 1 (mod 4), and 2 is a square modulo p if and only if p ≡ ±1 (mod 8).

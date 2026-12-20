@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """guard-run: run one command under a wall-time and memory watchdog.
 
-    bin/guard-run [--time S] [--mem MB] [--sample S] [--log FILE] [--tail N] [--json FILE] -- cmd ...
+    bin/guard-run [--time S] [--mem MB] [--sample S] [--log FILE] [--tail N] [--stdout] [--json FILE] -- cmd ...
     bin/guard-run --selftest
 
 selftest: yes
@@ -16,7 +16,9 @@ verdict token, so a caller (or an agent) can read the outcome without flooding i
     INTERRUPTED   guard-run itself was interrupted; tree killed                  (exit 130)
     ERROR         the command could not be started                               (exit 127)
 
-Otherwise guard-run exits with the command's own exit code. Memory is the summed resident
+Otherwise guard-run exits with the command's own exit code; a command that a signal killed (not
+guard-run's own watchdog) is FAILED with the shell's code, 128 + the signal number (137 for KILL),
+and the log's last line names the signal. It never exits 0 for a killed command. Memory is the summed resident
 size of the command and all its descendants, sampled with `ps` (macOS and Linux; on a Linux box without `ps` it reads /proc), because a
 per-process `ulimit` does not reliably cap child processes or every runtime. If neither
 is readable (some sandboxes forbid running `ps`, and macOS has no /proc), the memory
@@ -33,6 +35,10 @@ truncated, not appended to. `--tail N` prints the last N lines of the log on std
 run ends (stdout still carries only the verdict). The command reads guard-run's own stdin, so
 `bin/guard-run -- sh -s <<'EOF' ... EOF` and `cat f | bin/guard-run -- cmd` work; when stdin is
 a terminal (or closed) the command gets an empty stdin instead of waiting on the keyboard.
+
+`--stdout` passes the command's standard output through to guard-run's own standard output (it
+still goes to the log too) so a pipeline can read it: `bin/guard-run --stdout -- cmd | consumer`.
+The verdict then goes to stderr as `guard-run: <VERDICT>`, so the stream is the command's alone.
 """
 from __future__ import annotations
 
@@ -49,6 +55,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -174,20 +181,48 @@ def print_tail(log: Path, n: int, end: int | None) -> None:
     sys.stderr.write("".join(last if not last or last[-1].endswith("\n") else [*last, "\n"]))
 
 
+def _signal_name(num: int) -> str:
+    try:
+        return signal.Signals(num).name
+    except ValueError:
+        return f"signal {num}"
+
+
+def _pump(src, fh, passthrough: bool) -> None:
+    """Copy the command's stdout into the log (and to our own stdout when passing it through)."""
+    try:
+        for raw in iter(src.readline, b""):
+            line = raw.decode("utf-8", errors="replace")
+            fh.write(line)
+            fh.flush()
+            if passthrough:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Path,
-          json_out: Path | None, tail: int = 0) -> int:
+          json_out: Path | None, tail: int = 0, passthrough: bool = False) -> int:
     log.parent.mkdir(parents=True, exist_ok=True)
     if mem_mb:
         tree_rss_kb(os.getpid())  # warns now, not at the first sample, if memory is unreadable
     t0 = time.time()
-    verdict, rc, peak_kb = "", 0, 0
+    verdict, rc, peak_kb, killed_by = "", 0, 0, ""
+    pump = None
     with _open_log(log) as fh:
         fh.write(f"# guard-run: {json.dumps(cmd)} time_s={time_s or 'none'} mem_mb={mem_mb or 'none'} "
                  f"start={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
         fh.flush()
         try:
-            proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=_child_stdin(),
-                                    start_new_session=True)
+            if passthrough:  # stdout through a pipe (also kept in the log); stderr to the log alone
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=fh, stdin=_child_stdin(),
+                                        start_new_session=True)
+                pump = threading.Thread(target=_pump, args=(proc.stdout, fh, True), daemon=True)
+                pump.start()
+            else:
+                proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=_child_stdin(),
+                                        start_new_session=True)
         except OSError as e:
             fh.write(f"# could not start: {e}\n")
             verdict, rc = "ERROR", 127
@@ -202,6 +237,9 @@ def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Pa
             while proc is not None:
                 try:
                     code = proc.wait(timeout=sample_s)
+                    if code < 0:  # a signal killed it: report the shell's code, never a bare negative
+                        killed_by = _signal_name(-code)
+                        code = 128 - code
                     rc = code
                     verdict = "OK" if code == 0 else "FAILED"
                     break
@@ -223,6 +261,8 @@ def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Pa
         finally:
             for s, h in old.items():
                 signal.signal(s, h)
+        if pump is not None:
+            pump.join(5)
         elapsed = time.time() - t0
         fh.flush()
         try:
@@ -232,25 +272,35 @@ def guard(cmd: list[str], time_s: float, mem_mb: float, sample_s: float, log: Pa
         mem_enforced = not (mem_mb and _WARNED_NO_RSS)
         if not mem_enforced:
             fh.write(f"\n# WARNING: {NO_RSS_REASON}; the memory limit was NOT enforced\n")
-        fh.write(f"\n# verdict={verdict} rc={rc} elapsed_s={elapsed:.1f} peak_rss_mb={peak_kb / 1024:.1f}\n")
+        fh.write(f"\n# verdict={verdict} rc={rc} elapsed_s={elapsed:.1f} peak_rss_mb={peak_kb / 1024:.1f}"
+                 + (f" killed_by={killed_by}" if killed_by else "") + "\n")
     if json_out:
         json_out.write_text(json.dumps({"verdict": verdict, "rc": rc, "elapsed_s": round(elapsed, 2),
                                         "peak_rss_mb": round(peak_kb / 1024, 1),
                                         "time_limit_s": time_s, "mem_limit_mb": mem_mb,
                                         "mem_enforced": mem_enforced}, indent=2) + "\n")
-    print(verdict)
+    if passthrough:
+        print(f"guard-run: {verdict}", file=sys.stderr)
+    else:
+        print(verdict)
     sys.stdout.flush()
     print_tail(log, tail, out_end)
     return rc
 
 
 def _is_zombie(pid: int) -> bool:
-    """Whether `ps` lists the process as a zombie (state Z); False when it cannot tell."""
+    """Whether `ps` or Linux `/proc` lists the process as a zombie (state Z); False when unknown."""
     try:
         r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip().startswith("Z")
     except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat[stat.rindex(")") + 2:].split()[0] == "Z"
+    except (OSError, ValueError, IndexError):
         return False
-    return r.stdout.strip().startswith("Z")
 
 
 def selftest() -> int:
@@ -310,6 +360,15 @@ def selftest() -> int:
                        out == "OK\n" and "tail-three" in tail_part and "tail-two" in tail_part
                        and "tail-one" not in tail_part))
 
+        rc, out, err = run_full(["--stdout", "--log", str(tmp / "p.log"), "--", py, "-c",
+                                 "print('piped-out'); import sys; print('err-line', file=sys.stderr)"])
+        checks.append(("--stdout passes the command's stdout through, verdict on stderr, still logged",
+                       rc == 0 and out == "piped-out\n" and "guard-run: OK" in err
+                       and "piped-out" in (tmp / "p.log").read_text() and "err-line" in (tmp / "p.log").read_text()))
+        rc, out = run(["--log", str(tmp / "k.log"), "--", py, "-c",
+                       "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"])
+        checks.append(("a command killed by a signal is FAILED with 128 + the signal, not 0",
+                       rc == 137 and out == "FAILED" and "killed_by=SIGKILL" in (tmp / "k.log").read_text()))
         rc, out = run(["--log", str(tmp / "f.log"), "--", py, "-c", "raise SystemExit(3)"])
         checks.append(("FAILED keeps the command's exit code", rc == 3 and out == "FAILED"))
 
@@ -399,6 +458,8 @@ def main(argv: list[str]) -> int:
                                   "(default: a new, uniquely named temp file)")
     ap.add_argument("--tail", type=int, default=0, metavar="N",
                     help="at the end, print the last N lines of the log on stderr")
+    ap.add_argument("--stdout", action="store_true",
+                    help="pass the command's stdout through (also logged); the verdict goes to stderr")
     ap.add_argument("--json", help="also write {verdict, rc, elapsed_s, peak_rss_mb} here")
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="-- command and its arguments")
     args = ap.parse_args(argv)
@@ -413,7 +474,7 @@ def main(argv: list[str]) -> int:
         log = Path(name)
     print(f"guard-run: log in {log}", file=sys.stderr)
     return guard(cmd, args.time, args.mem, args.sample, log, Path(args.json) if args.json else None,
-                 args.tail)
+                 args.tail, args.stdout)
 
 
 if __name__ == "__main__":

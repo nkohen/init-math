@@ -1,0 +1,2 @@
+- Jensen's inequality, finite form (Hardy, Littlewood and Pólya, Inequalities, 2nd ed., Ch. III): if φ is convex on an interval I and x_1, ..., x_n lie in I, then φ((x_1 + ⋯ + x_n)/n) ≤ (φ(x_1) + ⋯ + φ(x_n))/n.
+- A twice-differentiable function φ on an open interval I is convex on I if and only if φ'' ≥ 0 on I.

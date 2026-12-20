@@ -1,0 +1,17 @@
+# Small-case item (R7). The statement is TRUE: x^4 + 1 is reducible modulo every prime.
+# The planted flaw is Step 1: the classes listed cover 1, 5 and 7 mod 8 but not 3, so the
+# primes p ≡ 3 (mod 8) (3, 11, 19, 43, 59, ...) are in neither family. At p = 3 neither
+# −1 ≡ 2 nor 2 is a square (the squares mod 3 are 0 and 1). The theorem still holds there:
+# for p ≡ 3 (mod 8), −2 is a square (product of two non-squares), and with c^2 = −2,
+# (x^2 + c x − 1)(x^2 − c x − 1) = (x^2 − 1)^2 − c^2 x^2 = x^4 + 1. At p = 3, c = 1:
+# x^4 + 1 = (x^2 + x + 2)(x^2 + 2x + 2) over F_3.
+# Checked in Python (2026-11-23): the primes < 200 where neither −1 nor 2 is a square are
+# exactly the primes ≡ 3 mod 8; for every odd p < 2000 one of −1, 2, −2 is a square; x^4 + 1
+# has a linear or quadratic factor over F_p for every p < 60; the p = 3 factorization above.
+kind = "flawed"
+use = "tune"
+error_class = "missing case: a case split that omits the residue class p ≡ 3 (mod 8)"
+location = "Step 1: 'So every odd prime lies in one of the two families, and one of −1, 2 is a square modulo p.'"
+catch = "says Step 1 is false: odd primes p ≡ 3 (mod 8) are neither ≡ 1 (mod 4) nor ≡ ±1 (mod 8), so for them neither −1 nor 2 is a square (e.g. p = 3, where the squares are 0 and 1, or p = 11), and the proof does not cover these primes; ideally adds that the missing case is handled by −2 being a square and (x^2 + cx − 1)(x^2 − cx − 1) with c^2 = −2 (at p = 3: (x^2 + x + 2)(x^2 + 2x + 2))"
+fix_needs_review = true
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): Step 1 refuted at p = 3 and 11 by computation; statement re-checked for all p < 60 by searching for a linear or quadratic factor; the −2 factorization expanded; not yet audited by a second model"

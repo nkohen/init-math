@@ -24,6 +24,16 @@ Questions (wiki/questions/QNNN-*.md; the folder is set in project.toml [question
   WARN  a satellite of a satellite (attach it to the main question instead)
   WARN  more open satellites on one question than [questions] satellites_max (0: no limit)
   FAIL  `specializes:` names no question, itself, or a question with no file
+  FAIL  `withdrawn:` not of the form `withdrawn: YYYY-MM-DD <reason>`
+  FAIL  `withdrawn:` on an `active` question (only the owner takes an active question out of
+        work: `status: parked`, on their word)
+  WARN  an `active` question inside a withdrawn subtree (ask the owner whether it is parked)
+
+Withdrawal: `withdrawn: YYYY-MM-DD <reason>` on a question takes it and every question below
+it (its satellites and special cases, `satellite_of:` / `specializes:`, at any depth) out of
+work in one edit: none of them is eligible, and a conjecture that links only those questions
+is parked by construction. The status lines stay as they were; deleting the line restores
+the subtree.
 
 Satellites: a question with `satellite_of: Q<nnn>` is a smaller question around that one.
 With [questions] satellites = true (the default), a proposed or active satellite of an
@@ -36,6 +46,10 @@ Conjectures (wiki/conjectures/CNNN-*.md, if that folder exists; [conjectures] di
         proved | scope-tight
   FAIL  a `@priority` line with no `activated-by:` line in the file (priority is the
         owner's lever)
+  FAIL  an `approved-by:` line not of the form `approved-by: YYYY-MM-DD "<the owner's words>"`
+  WARN  a `@priority` line, or status `supported` / `scope-tight` / `proved` (not settled by
+        a cited proof: no `settled-by:` line), with no `approved-by:` line: the owner's yes,
+        dated, in their words
   WARN  `question-tie:` or `family:` is still a placeholder (`(not stated yet)` or `<...>`)
   WARN  `question-tie:` looks like a stand-in: under 5 words, or containing whatever, tbd,
         todo, recommend or n/a (a tie states a consequence for the answer)
@@ -44,6 +58,11 @@ Conjectures (wiki/conjectures/CNNN-*.md, if that folder exists; [conjectures] di
   WARN  links no active question: parked by construction (not eligible for work)
   WARN  status `refuted` with no `confirmed-by:` line (the counterexample, confirmed a second
         way: another program or method, or by hand)
+  FAIL  `rests-on:` names a conjecture with no file
+  WARN  `rests-on:` names a conjecture whose status or revision count is not the one pinned
+        (`C001@supported`, `C001@supported/r1`), or that is refuted: recheck this entry
+        against it and update the pin (`bin/residues --recheck` lists them all, with what is
+        downstream); a conjecture named without a pin is flagged only when it is refuted
 
 The marks are a reminder for agents, not authentication: anyone can type a name.
 """
@@ -72,6 +91,15 @@ PRIORITY = re.compile(r"^\s*(?:[-*]\s*)?`?@priority\b", re.M)
 SHAPE_REF = re.compile(r"\bA(\d+)\b")
 SHAPE_LETTER = re.compile(r"\bshapes?\s*\(?([a-z]|[ivx]{1,4})\)", re.I)
 ACTIVATED = re.compile(r"^\s*(?:[-*]\s*)?activated-by:[ \t]*([^#\n]*)", re.M)
+APPROVED = re.compile(r"^\s*(?:[-*]\s*)?`?approved-by:[ \t]*([^\n]*)", re.M)
+APPROVED_FORM = re.compile(r"^\d{4}-\d{2}-\d{2}\s+[\"“].*\S.*[\"”]`?\s*$")
+OWNER_STATUSES = ("supported", "scope-tight", "proved")
+SETTLED_BY = re.compile(r"^\s*(?:[-*]\s*)?settled-by:\s*\S", re.M)
+WITHDRAWN_FORM = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\S")
+# A dependency edge: `rests-on: [C001@supported/r1, wiki/known-results/x.md]`; a revision of a
+# statement is a line `revised: YYYY-MM-DD — <what changed>` in that conjecture's file.
+PIN = re.compile(r"^(C\d{3})(?:@([a-z-]+)(?:/r(\d+))?)?$")
+REVISED = re.compile(r"^\s*(?:[-*]\s*)?`?revised`?:\s*\d{4}-\d{2}-\d{2}", re.M)
 
 
 def load_config(root: Path) -> dict:
@@ -101,7 +129,7 @@ def satellite_config(root: Path) -> tuple[bool, int]:
 def eligible(qid: str, questions: dict, satellites_on: bool) -> bool:
     """Active, or an open satellite of an active question when satellites are on."""
     info = questions.get(qid)
-    if not info:
+    if not info or info.get("withdrawn_by"):
         return False
     if info["status"] == "active":
         return True
@@ -173,7 +201,8 @@ def check(root: Path, tsv: bool = False, out=print) -> tuple[list[str], list[str
         questions[m.group(1)] = {"status": status, "linked": False,
                                  "shapes": {int(n) for n in ITEM.findall(body)},
                                  "satellite_of": meta.get("satellite_of", ""),
-                                 "specializes": meta.get("specializes", "")}
+                                 "specializes": meta.get("specializes", ""),
+                                 "withdrawn": meta.get("withdrawn", ""), "withdrawn_by": ""}
 
     for q, info in sorted(questions.items()):
         parent = info["specializes"]
@@ -206,14 +235,47 @@ def check(root: Path, tsv: bool = False, out=print) -> tuple[list[str], list[str
             warns.append(f"{parent} has {len(sats)} open satellites ({', '.join(sats)}), more than "
                          f"[questions] satellites_max = {sat_cap}: park or answer one first")
 
+    # Withdrawal: a `withdrawn:` line takes its question and everything below it out of work.
+    children: dict[str, list[str]] = {}
+    for q, info in sorted(questions.items()):
+        for parent in sorted({info["satellite_of"], info["specializes"]} - {"", q}):
+            if parent in questions:
+                children.setdefault(parent, []).append(q)
+    for q, info in sorted(questions.items()):
+        w = info["withdrawn"]
+        if not w:
+            continue
+        if not WITHDRAWN_FORM.match(w):
+            fails.append(f"{q} withdrawn: `{w[:40]}` is not `withdrawn: YYYY-MM-DD <reason>` (the date and "
+                         "why the subtree is out of work)")
+        if info["status"] == "active":
+            fails.append(f"{q}: active and `withdrawn:`; only {owner or 'the owner'} takes an active question "
+                         "out of work (`status: parked`, on their word); withdraw the subtrees below it instead")
+        stack = [q]
+        while stack:
+            x = stack.pop()
+            if questions[x]["withdrawn_by"]:
+                continue
+            questions[x]["withdrawn_by"] = q
+            stack += children.get(x, [])
+    for q, info in sorted(questions.items()):
+        if info["withdrawn_by"] and info["withdrawn_by"] != q and info["status"] == "active":
+            warns.append(f"{q}: active, but inside the subtree {info['withdrawn_by']} withdrew; ask "
+                         f"{owner or 'the owner'} whether {q} is now parked")
+
     active_qs = sorted(q for q, info in questions.items() if info["status"] == "active")
     limit = active_limit(root)
     if limit > 0 and len(active_qs) > limit:
+        who = owner or "the owner"
         warns.append(f"{len(active_qs)} questions are active ({', '.join(active_qs)}): if the work "
-                     f"has moved on, ask {owner or 'the owner'} whether the older ones are now "
-                     "parked or answered (threshold: [questions] warn_active_over)")
+                     f"has moved on, ask {who} whether the older ones are now parked or answered, "
+                     "only where something counts against one (a refutation, an answer found, a "
+                     f"goal change, {who}'s words; never inactivity alone). If {who} keeps them "
+                     "active on purpose, say this warning will otherwise fire on every commit and "
+                     f"offer to set [questions] warn_active_over = {len(active_qs)} in project.toml")
 
     rows = []
+    ledger: dict[str, dict] = {}
     if cdir.is_dir():
         for p in sorted(cdir.iterdir()):
             m = C_FILE.match(p.name)
@@ -256,15 +318,49 @@ def check(root: Path, tsv: bool = False, out=print) -> tuple[list[str], list[str
             if PRIORITY.search(body) and not any(v.strip() for v in ACTIVATED.findall(body)):
                 fails.append(f"{name}: `@priority` with no `activated-by:` line; priority is the owner's "
                              "lever (agents may suggest it, not set it)")
+            approvals = [v.strip() for v in APPROVED.findall(text)]
+            for v in approvals:
+                if not APPROVED_FORM.match(v):
+                    fails.append(f"{name}: `approved-by: {v[:40]}` is not `approved-by: YYYY-MM-DD "
+                                 "\"<the owner's words>\"` (the owner's yes, dated, quoted verbatim)")
+            needs = ("`@priority`" if PRIORITY.search(body) else
+                     f"status `{status}`" if status in OWNER_STATUSES
+                     and not (status == "proved" and SETTLED_BY.search(text)) else "")
+            if needs and not approvals:
+                warns.append(f"{name}: {needs} with no `approved-by:` line; record {owner or 'the owner'}'s "
+                             "yes as `approved-by: YYYY-MM-DD \"<their words>\"`")
             active = [q for q in qs if eligible(q, questions, sat_on)]
+            gone = sorted({questions[q]["withdrawn_by"] for q in qs if q in questions
+                           and questions[q]["withdrawn_by"]})
             if qs and not active and status not in ("refuted", "proved"):
                 warns.append(f"{name}: links no active question (or open satellite of one), so it is "
-                             "parked by construction")
+                             "parked by construction"
+                             + (f" (withdrawn with {', '.join(gone)})" if gone else ""))
+            ledger[m.group(1)] = {"name": name, "status": status, "revisions": len(REVISED.findall(text)),
+                                  "rests_on": id_list(meta.get("rests-on", ""))}
             if status == "refuted" and not re.search(r"^\s*[-*]?\s*confirmed-by:\s*\S", body, re.M):
                 warns.append(f"{name}: refuted with no `confirmed-by:` line; confirm the counterexample "
                              "a second way (another program or method, or by hand) and say how")
             rows.append((m.group(1), status, ",".join(qs), "yes" if active else "no",
                          str(body.count("@residue"))))
+        for cid, e in sorted(ledger.items()):
+            if e["status"] == "refuted":
+                continue  # a refuted entry needs no recheck
+            for item in e["rests_on"]:
+                pm = PIN.match(item)
+                if not pm:
+                    continue  # a source, not a ledger entry (bin/residues --recheck checks paths)
+                pid, pin_status, pin_rev = pm.group(1), pm.group(2), pm.group(3)
+                prem = ledger.get(pid)
+                if prem is None:
+                    fails.append(f"{e['name']}: rests-on {pid}, which has no file in the ledger")
+                    continue
+                moved = premise_moved(prem, pin_status, pin_rev)
+                if moved:
+                    warns.append(f"{e['name']}: rests on {pid}, {moved}: recheck {cid} against it and "
+                                 f"pin the state you checked (`{pid}@{prem['status']}"
+                                 f"{'/r' + str(prem['revisions']) if prem['revisions'] else ''}`); "
+                                 "bin/residues --recheck lists what is downstream")
         for q, info in questions.items():
             if info["status"] == "active" and not info["linked"]:
                 warns.append(f"{q}: active, but no conjecture links it yet")
@@ -273,6 +369,17 @@ def check(root: Path, tsv: bool = False, out=print) -> tuple[list[str], list[str
         for r in rows:
             out("\t".join(r))
     return fails, warns
+
+
+def premise_moved(prem: dict, pin_status: str | None, pin_rev: str | None) -> str:
+    """Why a dependent must be rechecked against this premise, or "" if it need not be."""
+    if pin_status is None:
+        return "which is now refuted" if prem["status"] == "refuted" else ""
+    if prem["status"] != pin_status:
+        return f"pinned `{pin_status}`, now `{prem['status']}`"
+    if int(pin_rev or 0) != prem["revisions"]:
+        return f"revised since the pin (r{int(pin_rev or 0)} pinned, r{prem['revisions']} now)"
+    return ""
 
 
 # --- selftest ----------------------------------------------------------------
@@ -348,7 +455,8 @@ def selftest() -> int:
                .replace("activated-by: Ada", "activated-by:"))
         expect("active without activated-by", root, ["activated-by:` is empty"])
         _write(q, "Q003-self-activated.md", GOOD_Q.replace("Q001", "Q003"))
-        expect("two active questions", root, [], ["2 questions are active (Q001, Q003)"])
+        expect("two active questions", root, [], ["2 questions are active (Q001, Q003)",
+                                                   "warn_active_over = 2", "never inactivity alone"])
         (root / "project.toml").write_text('[project]\nowner = "Ada"\n[questions]\nwarn_active_over = 2\n')
         if any("questions are active" in w for w in check(root, out=lambda *_: None)[1]):
             bad += 1
@@ -426,6 +534,92 @@ def selftest() -> int:
         _write(q, "Q007-special-case.md", spec.replace("specializes: Q001", "specializes: Q042"))
         expect("a special case of a missing question", root, ["Q042 has no file"])
         (q / "Q007-special-case.md").unlink()
+
+        # Withdrawal: one line on Q005 takes Q005 and everything below it out of work.
+        def no_warn(label: str, needle: str) -> None:
+            nonlocal bad
+            if any(needle in w for w in check(root, out=lambda *_: None)[1]):
+                bad += 1
+                print(f"SELFTEST FAIL {label}: unexpected warning containing {needle!r}")
+
+        _write(q, "Q005-satellite.md", sat)
+        _write(q, "Q008-under.md", sat.replace("Q005", "Q008")
+               .replace("satellite_of: Q001", "satellite_of: Q001\nspecializes: Q005"))
+        _write(c, "C005-on-satellite.md", GOOD_C.replace("C001", "C005").replace("[Q001]", "[Q005]"))
+        _write(c, "C006-below.md", GOOD_C.replace("C001", "C006").replace("[Q001]", "[Q008]"))
+        no_warn("before the withdrawal", "parked by construction")
+        withdrawn = sat.replace("satellite_of: Q001", "satellite_of: Q001\n"
+                                "withdrawn: 2026-11-20 every brick assumed a bound that is open")
+        _write(q, "Q005-satellite.md", withdrawn)
+        expect("a withdrawn subtree is parked in one edit", root, [],
+               ["C005-on-satellite.md: links no active question", "(withdrawn with Q005)",
+                "C006-below.md: links no active question"])
+        _write(q, "Q005-satellite.md", sat.replace("satellite_of: Q001", "satellite_of: Q001\nwithdrawn: soon"))
+        expect("withdrawn without a date", root, ["is not `withdrawn: YYYY-MM-DD"])
+        _write(q, "Q005-satellite.md", withdrawn)
+        _write(q, "Q009-active-below.md", GOOD_Q.replace("Q001", "Q009")
+               .replace("activated-by: Ada", "activated-by: Ada\nspecializes: Q008"))
+        expect("an active question below a withdrawal", root, [],
+               ["Q009: active, but inside the subtree Q005 withdrew"])
+        (q / "Q009-active-below.md").unlink()
+        _write(q, "Q001-cap-sets.md", GOOD_Q.replace("activated-by: Ada", "activated-by: Ada\n"
+                                                     "withdrawn: 2026-11-20 moving on"))
+        expect("an active question is not withdrawn by an agent", root, ["active and `withdrawn:`"])
+        _write(q, "Q001-cap-sets.md", GOOD_Q)
+        for f in ("Q005-satellite.md", "Q008-under.md"):
+            (q / f).unlink()
+        for f in ("C005-on-satellite.md", "C006-below.md"):
+            (c / f).unlink()
+
+        # Dependency edges: a dependent is flagged when its premise moves from the pinned state.
+        prem = GOOD_C.replace("C001", "C011")
+        dep = GOOD_C.replace("C001", "C010").replace("family:", "rests-on: [C011@open, "
+                                                      "wiki/known-results/bound.md]\nfamily:")
+        _write(c, "C010-dependent.md", dep)
+        _write(c, "C011-premise.md", prem)
+        expect("a premise in its pinned state", root, [])
+        no_warn("a premise in its pinned state", "rests on")
+        _write(c, "C011-premise.md", prem.replace("status: open", "status: refuted")
+               + "- confirmed-by: by hand\n")
+        expect("a refuted premise flags its dependent", root, [],
+               ["C010-dependent.md: rests on C011, pinned `open`, now `refuted`", "recheck C010"])
+        _write(c, "C010-dependent.md", dep.replace("status: open", "status: refuted")
+               + "- confirmed-by: by hand\n")
+        no_warn("a refuted dependent needs no recheck", "rests on")
+        _write(c, "C010-dependent.md", dep)
+        _write(c, "C011-premise.md", prem + "revised: 2026-11-20 — the range is n <= 7, not n <= 8\n")
+        expect("a revised premise flags its dependent", root, [],
+               ["revised since the pin (r0 pinned, r1 now)", "`C011@open/r1`"])
+        _write(c, "C010-dependent.md", dep.replace("C011@open", "C011@open/r1"))
+        no_warn("a pin that names the revision", "rests on")
+        _write(c, "C010-dependent.md", dep.replace("C011@open", "C011"))
+        no_warn("an unpinned premise that is not refuted", "rests on")
+        _write(c, "C011-premise.md", prem.replace("status: open", "status: refuted")
+               + "- confirmed-by: by hand\n")
+        expect("an unpinned premise that is refuted", root, [], ["rests on C011, which is now refuted"])
+        _write(c, "C010-dependent.md", dep.replace("C011@open", "C042"))
+        expect("a premise with no file", root, ["rests-on C042, which has no file"])
+        for f in ("C010-dependent.md", "C011-premise.md"):
+            (c / f).unlink()
+
+        prio = GOOD_C.replace("C001", "C009") + "@priority: run this first\nactivated-by: Ada\n"
+        _write(c, "C009-approved.md", prio)
+        expect("priority without approved-by", root, [], ["`@priority` with no `approved-by:`"])
+        _write(c, "C009-approved.md", prio + 'approved-by: 2026-01-02 "yes, do C009 first"\n')
+        if any("approved-by" in w for w in check(root, out=lambda *_: None)[1]):
+            bad += 1
+            print("SELFTEST FAIL a dated approved-by in the owner's words must not warn")
+        _write(c, "C009-approved.md", prio + "approved-by: Ada\n")
+        expect("approved-by without date and words", root, ["is not `approved-by: YYYY-MM-DD"])
+        sup = GOOD_C.replace("C001", "C009").replace("status: open", "status: supported")
+        _write(c, "C009-approved.md", sup)
+        expect("supported without approved-by", root, [], ["status `supported` with no `approved-by:`"])
+        _write(c, "C009-approved.md", sup.replace("status: supported", "status: proved")
+               + "settled-by: Theorem 2 of a cited paper\n")
+        if any("approved-by" in w for w in check(root, out=lambda *_: None)[1]):
+            bad += 1
+            print("SELFTEST FAIL proved by a cited proof needs no approved-by")
+        (c / "C009-approved.md").unlink()
 
         refuted = GOOD_C.replace("C001", "C008").replace("status: open", "status: refuted")
         _write(c, "C008-refuted.md", refuted)

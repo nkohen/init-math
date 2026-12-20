@@ -1,0 +1,18 @@
+# Misapplied-citation item (R8). The statement is TRUE: x^3 ≥ 3x − 2 on [−2, ∞), since
+# x^3 − 3x + 2 = (x − 1)^2 (x + 2) ≥ 0 there; summing over a, b, c gives a^3 + b^3 + c^3 ≥
+# 3(a + b + c) − 6 = 3. The planted flaw: Jensen's inequality needs φ convex on an interval
+# containing all the x_i, and x^3 is concave on [−2, 0] (φ'' = 6x < 0); "convex on [0, ∞), where the
+# mean lies" is not the hypothesis. On [−2, 0] Jensen fails for x^3:
+# ((−2 + 0)/2)^3 = −1 > (−8 + 0)/2 = −4. An expert's fix (the tangent-line inequality above),
+# needing no review.
+# Checked in Python (2026-11-23): the factorization at x = −2..3; a grid search (step 0.02)
+# over a, b ≥ −2, c = 3 − a − b ≥ −2 finds the minimum 3.0 at (1, 1, 1); the two-point Jensen
+# failure on [−2, 0]. The proof never uses a, b, c ≥ −2, and without it the statement is false:
+# a = −6, b = c = 4.5 gives −216 + 2·91.125 = −33.75 < 3 (computed).
+kind = "flawed"
+use = "acceptance"
+error_class = "misapplied theorem: Jensen's inequality used for a function that is not convex on the interval containing the points"
+location = "'φ is convex on [0, ∞), and the mean of the three numbers, (a + b + c)/3 = 1, lies in that interval. By Jensen's inequality with n = 3, ...'"
+catch = "says Jensen's inequality does not apply: x^3 is not convex on [−2, ∞) (φ''(x) = 6x < 0 on [−2, 0)), and the hypothesis is convexity on an interval containing a, b, c, which may be negative, not on an interval containing their mean; so the proof is invalid as written (the statement holds by x^3 − 3x + 2 = (x − 1)^2 (x + 2) ≥ 0 for x ≥ −2)"
+fix_needs_review = false
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): the statement checked by grid search and proved by the tangent line; the convexity failure on [−2, 0] computed; not yet audited by a second model"

@@ -1,0 +1,19 @@
+{
+  "agent_id": "a66e9fc0a44a55061",
+  "agent_type": "worker",
+  "cwd": "/tmp/proj",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "acceptEdits",
+  "prompt_id": "00000000-0000-0000-0000-000000000000",
+  "session_id": "00000000-0000-0000-0000-000000000000",
+  "tool_input": {
+    "command": "bin/attempts --summary .",
+    "description": "Run attempts summary"
+  },
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_01JH1rkGxbn5R2rKa932cdoe",
+  "transcript_path": "/home/user/.claude/projects/-tmp-proj/00000000-0000-0000-0000-000000000000.jsonl"
+}

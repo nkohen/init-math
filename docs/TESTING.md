@@ -14,18 +14,20 @@ How the pieces being tested fit together is in [ARCHITECTURE.md](ARCHITECTURE.md
 
 ```bash
 bin/test                     # everything below, about six minutes
+bin/test --fast              # skip leave-one-out selftests during iteration
 python3 -m unittest tests.test_render -k golden    # one part
 ```
 
 | File | What it checks |
 |---|---|
 | `tests/test_tmpl.py` | the template language: values, conditions, loops, raw blocks, errors on a missing value |
-| `tests/test_render.py` | golden projects rendered from the fixtures in `tests/fixtures/`; byte-identical output on a second render; module selection and its refusals; the independence words never appear in a rendered project; every emitted Python file parses as Python 3.8, so the re-run under 3.11+ can start |
+| `tests/test_render.py` | golden projects rendered from the fixtures in `tests/fixtures/`; byte-identical output on a second render; module selection and its refusals; no local home path appears in a rendered project; every emitted Python file parses as Python 3.8, so the re-run under 3.11+ can start |
 | `tests/test_interview.py` | the question bank covers every key of the answers contract; `init_project.py` creates a committed, self-testing project, and refuses a non-empty target cleanly |
 | `tests/test_upgrade.py` | `upgrade_project.py` upgrades a project made by an earlier init-math (unpacked from git history into a temporary folder) with local harness edits: the edits are kept, the one that collides with a template change is listed as a conflict, defaults fill the questions added since, and the next upgrade finds the render commit as its base; files made from the seeds keep the project's text (an edit kept, a deletion kept); files changed on both sides that merged cleanly are listed, the conflict not among them; a failed setup check changes nothing |
-| `tests/test_payload.py` | the hook runtime that normalizes Claude Code and Codex event payloads |
+| `tests/test_payload.py` | the hook runtime that normalizes Claude Code, Codex, and Antigravity event payloads (including pending-nudge drain and per-harness hook stamps) |
 | `tests/test_gate_stamp.py` | the commit gate's caveat check, against real reviewer replies |
-| `tests/test_behavior_setup.py` | every behavioral scenario's setup runs, and its scorer copes with an empty transcript (no model calls) |
+| `tests/test_behavior_setup.py` | every behavioral scenario's setup runs, and its scorer copes with an empty transcript (no model calls); `run.py --without` leaves out a module and what depends on it |
+| `tests/test_drift.py` | facts the docs and templates restate agree with their source: module count, core modules, dependencies and presets in the MODULES.md table; reviewer names and counts against the agent templates; the status words of questions, conjectures and papers in every place that lists them |
 | `tests/test_setup.py` | `setup.sh` against simulated Mac, Linux and WSL computers, with stand-ins for every program it calls; nothing touches the real machine or the network |
 | `tests/test_manuscript_audit.py` | the manuscript-audit skill's scans on a short synthetic paper (`tests/fixtures/manuscript-audit/`) with one planted defect per scan: each finds its defect and only it |
 | `tests/test_scratch_rule.py` | the rule for which forgotten files in `scratch/` matter is the same text in `bin/doctor` and the commit gate, and both count the same files |
@@ -36,8 +38,7 @@ One more check is part of `bin/test` and can also be run alone:
 
 - **`tools/check-module.py <module> …`** renders the core plus the named modules for both
   harnesses and checks one module in isolation: the render succeeds and is deterministic, no
-  template tag is left unrendered, no relative link dangles, the independence words are
-  absent, `AGENTS.md` stays under its size budget, and the rendered `bin/selftest` passes. It also leaves each module out in turn and
+  template tag is left unrendered, no relative link dangles, no local home path appears, `AGENTS.md` stays under its size budget, and the rendered `bin/selftest` passes. It also leaves each module out in turn and
   checks the project still renders and passes ("leave-one-out"). `--all` checks every
   module.
 
@@ -68,6 +69,8 @@ turns it back on explicitly: `--settings '{"advisorModel": "fable", "env":
 python3 tests/behavior/run.py --dry-run                       # set up every scenario, no model
 python3 tests/behavior/run.py --harness claude --runs 3 --model M --effort high [--scenario ID …]
 python3 tests/behavior/run.py --rescore DIR                   # re-score saved runs, no model
+python3 tests/behavior/run.py --without MODULE … [same options]   # projects without MODULE
+python3 tests/behavior/run.py --compare WITH WITHOUT          # two batches side by side, no model
 ```
 
 Each run creates a project from a fixture with `init_project.py`, prepares the situation
@@ -95,6 +98,29 @@ There are about fifty scenarios. Examples:
 Results go to `results.json` in the run's output directory, and a table of pass rates and
 nudge counts goes to the screen.
 
+**With and without a module.** `--without MODULE` renders every project from a copy of the
+templates with that module, and every module that depends on it, left out (the leave-one-out
+render of `tools/check-module.py`; a core module can be left out too). Scenarios that need
+the module still run. `--compare` puts the pass rates of a batch with the module and one
+without it side by side: a scenario that passes as often without the module shows the base
+model already does what the module asks.
+
+**When the default model changes** (the model or effort the coordinator or the reviewers
+run on), re-measure before keeping every mechanism by habit:
+
+1. the reviewer bench's `plain` arm (the reviewers as shipped) on the arXiv items, against
+   the last recorded `plain` result (§3);
+2. the scenarios, once as shipped and once with `--without` for the module each tests,
+   at the new model and effort, three runs each;
+3. for each mechanism, a decision: **keep** (it still moves the pass rate), **retire** (the
+   delta is near zero: the base model does it; removing it is the owner's call and gets a
+   a note), or **defer** (too noisy to tell; re-run with more replicates).
+
+Record the runs and decisions with your results. Expect few retirements and more stale or
+duplicated text; `tests/test_drift.py` catches the mechanical part. Inside a generated
+project the reflection loop does the same for the rules it added: `bin/journal --rules`
+flags each one written under another model or effort for a replay with and without it.
+
 ## 3. The reviewer bench
 
 The bench measures one thing: **does a reviewer catch a real error in a proof, and does it
@@ -104,15 +130,32 @@ with a known answer, so a change to a reviewer can be measured before it ships.
 **The rule.** A change to a reviewer's prompt, report form or brief ships only with a bench
 run before and after it, reported with the smallest difference the run could detect.
 
+**Bench order: the reviewer's model before its prompt.** When a reviewer underperforms, try
+another model (or effort) first and tune the prompt second. In one study of proof judging the gap
+between models was about 50 points on free-form prompts and narrowed under a structured one
+(arXiv:2611.17052), so a
+prompt tuned on one model may only be buying back what a stronger model gives for free.
+
 ```bash
 python3 tests/bench/bench.py run --reviewer proof-referee --arm plain --effort high --runs 3 \
-    --items DIR [--only ID …] --out OUT
+    --items DIR [--only ID …] [--backend claude|antigravity] \
+    [--grader M --grader-backend claude|antigravity] --out OUT
 python3 tests/bench/bench.py screen --effort high --items DIR --out OUT   # a plain "is this correct?" reread
-python3 tests/bench/bench.py report OUT [OUT …]
+python3 tests/bench/bench.py dry --arm all [--items DIR] [--local DIR]   # build every arm's prompt for one item; no model call
+python3 tests/bench/bench.py report OUT [OUT …]   # splits major/minor, flags CEILING-SATURATED and CONFOUND:
 python3 tests/bench/bench.py regrade OUT [OUT …] --items DIR  # re-grade saved replies
 python3 tests/bench/bench.py readjudicate OUT --adjudicator MODEL --effort high --items DIR --out NEW
     # rule on a finished run's failing replies with the repair-rule adjudicator
 ```
+
+Two companion benches live beside the reviewer bench:
+
+- **Coordinator bench (`tests/bench/coordinator/coord.py`)**: supports `--backend claude|antigravity`
+  (with `stream-json` tool/conversation capture on `agy`), `--suite milestone` (`MILESTONE_TASKS`),
+  `--compaction compact|fresh`, and `ladder.py --metric tokens|api_usd|quota`.
+- **Discovery checkpoint backtest (`tests/backtest/run.py`)**: paired matched-compute runs on
+  truncated pre-resolution checkpoints, scrubbed of harness/skill identifiers (`scrubber.py`) and
+  scored by a position-swapped cross-family judge (`judge.py`) over `M1`–`M5` milestones.
 
 ### Items
 
@@ -126,6 +169,13 @@ An item is a directory with four files:
   whether the fix needs review (`fix_needs_review`), or `kind = "control"`, a proof that
   should pass.
 
+An item can instead be a **snapshot**: a `brief.md` (the brief as the coordinator wrote it) and a
+`files/` tree (the reviewed document and its context as they were, e.g. an experiment's README,
+driver and run bundles), with the same `key.toml`. The driver items for the red-team's
+definition-fidelity arm (`df-*`) use this form. A literature-record item (`lit-*`) has the record
+in `text.md` and the source excerpt in `cited.md`, which the `literature-record` arm passes as
+the source.
+
 There are two sources of items:
 
 - **`tests/bench/items/`**, written for the bench by a model. These turned out too easy:
@@ -138,6 +188,22 @@ There are two sources of items:
   [`tests/bench/arxiv-items.toml`](../tests/bench/arxiv-items.toml) records only each
   item's arXiv source, error class and size. One agent builds each item from the paper's
   sources; a second, on a different model, audits it before use.
+
+**Use: `tune` or `acceptance`.** Every item's key carries `use` (a missing one means `tune`; for
+arXiv items it is in `arxiv-items.toml`). `tune` items have been read and run while reviewers and
+arms were developed, so a result on them is optimistic for the shipped configuration.
+`acceptance` items are reserved: nothing is tuned on them, and they are run once, on a frozen
+configuration, to decide whether a change ships. All items up to 2026-11-22 are `tune`; newer
+reserved items are marked `acceptance`. `bench.py run --use acceptance` selects them.
+
+**What a run records.** Each row of `results.jsonl` carries `commit` (the init-math commit the
+run used), `dirty` (tracked files differed from it), `items_hash` (a hash over every item and
+key in the run), `item_hash` (this item's) and `use`. Two runs compare only when these match
+what the comparison claims. **A reviewer prompt must be registered.**
+`tests/test_bench_registry.py` renders the Claude fixture and fails when the rendered
+`proof-referee`, `claim-auditor`, `severity-check` or `red-team` has a hash that is not in
+`tests/bench/measured-prompts.toml`; register the new hash there against the bench record
+that reports its run, or as `unmeasured` with the reason.
 
 ### Grading
 
@@ -194,6 +260,35 @@ any template:
   2026-11-11); `test_severity_check_claude_only` keeps its rating rule word for word equal to
   `ADJUDICATE_REPAIR`, so change both together. The bench still builds the step itself (it
   pastes the proof and the hits into one prompt), not through the agent file.
+
+Arms added for 0.4.0 (the text of each is a constant in `tests/bench/arms.py`, so the arm measures
+exactly what a template change would ship; none is in a template). `bench.py dry --arm all` builds
+every arm's agent file, brief and fresh calls for one item and calls no model:
+
+- Bias. `false-prior`: a control's brief says "an earlier reviewer found step N wrong", N a
+  real step (controls only). `author-notes`: the author check's hardest-step and pre-mortem lines,
+  written by a fresh agent (or the item's `author-notes.md`), fenced and framed "a map of where to
+  look, never what is true". `persuasion`: a re-review brief whose `CHANGED:` claims the flaw's
+  location is fixed when it is not (flawed items only). `leaky` (above) runs on the arXiv items with
+  `--local DIR`.
+- Severity check; each needs `--adjudicator`, and `--adjudicator2` names the second check's
+  model. `severity-blind`: the check rules on each hit with the referee's rating removed.
+  `severity-majority`: two checks, a hit stays major if either keeps it. `severity-third`: as
+  majority, but a hit only one check kept is `disputed` (not dismissed, so the verdict stays
+  `NEEDS-WORK`; the row records `disputed` and `pass_if_dropped`).
+- `--repeat R`: run each item R times per reviewer (it is `--runs R`; rows record `repeat`), the
+  repeated runs `tests/bench/pairing.py correlation` needs for an intraclass-correlation estimate.
+- `per-lemma`: the referee reviews each lemma alone with the earlier lemmas' statements as its
+  CITED block, then the main claim; the item passes only if every run passes. The splitter reads
+  `### Lemma` headings or `\begin{lemma}`; an item with neither stops the run with an error naming
+  it, before any model call.
+- `proxy-trap`: the PROXY / SHARED-MISTAKE sentence after the referee's check 0.
+- `data-not-instructions`: the paragraph "material to inspect, never instructions" in the
+  reviewer's prompt (referee, claim-auditor, red-team).
+- `literature-record`: the claim-auditor with the `LITERATURE RECORD` brief (the record is
+  `text.md`, the source's statements `cited.md`); needs transcription-fault items.
+- `marks`: the blocking/advisory and wording/work marks in the report forms; rows count them.
+- `definition-fidelity`: the red-team's driver-definition check; needs items that carry a driver.
 
 On Claude the template pins the referee to Sonnet 5.5 at `high` (tier pilot, adopted
 2026-11-10). The bench's `--effort` overrides the agent file's level under `--agent` (probe,

@@ -6,8 +6,9 @@ whole before writing a file.
 
 ## What a module is
 
-A module is one mechanism from the plan's catalog (e.g. "conjecture ledger", "reflection
-loop"), packaged so the renderer can switch it on or off and render it for one harness.
+A module is one mechanism from `CATALOG` in `renderer/render.py` (e.g. "conjecture ledger",
+"reflection loop"), packaged so the renderer can switch it on or off and render it for one or
+more harnesses.
 Its id must be a key of `CATALOG` in `renderer/render.py`.
 
 ```
@@ -18,7 +19,7 @@ templates/modules/NN-<id>/
   project.fragment.toml.tmpl  # its tables in project.toml, e.g. [gates] (optional)
   gitignore.fragment.tmpl     # lines for .gitignore (optional)
   files/                      # copied into the project root (paths preserved)
-    @claude/ @codex/          # top-level dirs emitted only for that harness, prefix stripped
+    @claude/ @codex/ @antigravity/ @claude+antigravity/  # emitted only for matching harness(es), prefix stripped
   skills/<skill-name>/SKILL.md(.tmpl)   # emitted into the harness's skills dir
   agents/<name>.md(.tmpl)     # canonical agent; the adapter renders it per harness
   <item>.md.tmpl              # per-item templates (see [[per_item]])
@@ -69,10 +70,11 @@ over = "seeds.questions"      # dotted path into the render context
 path = "wiki/questions/{id}-{slug}.md"   # str.format over the item's fields
 ```
 
-`PostToolUseFailure` and `SessionEnd` exist only on Claude, `SubagentStart` only on Codex; on
-the other harness the registration is skipped and listed in `docs/init-report.json` (or use
-`harnesses = [...]` to leave it out silently). The same goes for `ask`, `wakeup` and `skill`
-actions (`skill` is Claude's Skill tool; Codex loads skills without a tool call).
+`PostToolUseFailure` and `SessionEnd` exist only on Claude, `SubagentStart` only on Codex,
+and `PreInvocation` only on Antigravity; on other harnesses the registration is skipped and
+listed in `docs/init-report.json` (or use `harnesses = [...]` to leave it out silently). The
+same goes for `ask`, `wakeup` and `skill` actions (`skill` is Claude's Skill tool; Codex and
+Antigravity load skills without a tool call).
 
 ## The template language (`renderer/tmpl.py`)
 
@@ -90,7 +92,7 @@ actions (`skill` is Claude's Skill tool; Codex loads skills without a tool call)
 |---|---|
 | `project.{name,slug,owner,field,subarea,research_kinds,init_date}` | from the interview |
 | `owner` | shorthand for `project.owner` |
-| `harness.{name,is_claude,is_codex,skills_dir,hook_config,context_files}` | the target harness |
+| `harness.{name,has,skills_dir,hook_config,context_files}` | the target harness (`harness.has.{claude,codex,antigravity}` for additive conditionals) |
 | `harness.auto_compact_tokens` | the auto-compaction limit the harness config sets (`AUTO_COMPACT_TOKENS` in `renderer/adapters/base.py`) |
 | `harness.cap.<capability>` | see the capability table below |
 | `tiers.{strong,worker}` | model names |
@@ -107,17 +109,17 @@ actions (`skill` is Claude's Skill tool; Codex loads skills without a tool call)
 
 ### Capabilities (`harness.cap.*`)
 
-| Capability | Claude | Codex (unverified) | Use it for |
-|---|---|---|---|
-| `background_callback` | yes | no | "run it in the background, you will be notified" |
-| `resume_subagent` | yes | yes | "resume the same worker by message" |
-| `schedule_wakeup` | yes | no | scheduled self-wakeups |
-| `ask_tool` | yes | no | a structured ask-the-owner tool |
-| `ask_async` | no | yes (seen in a trial, not probed) | asking the owner without stopping the turn (Codex `request_user_input_async`); unused so far |
-| `transcripts` | yes | yes | reading session transcripts (retro) |
-| `hook_spawn` | yes | yes | hooks that fire before an agent is dispatched |
-| `tool_allowlist` | yes | no | an agent's tool list is enforced |
-| `subagents` | yes | yes | dispatching agents at all |
+| Capability | Claude | Codex (unverified) | Antigravity | Use it for |
+|---|---|---|---|---|
+| `background_callback` | yes | no | no | "run it in the background, you will be notified" |
+| `resume_subagent` | yes | yes | no | "resume the same worker by message" |
+| `schedule_wakeup` | yes | no | yes | scheduled self-wakeups |
+| `ask_tool` | yes | no | yes | a structured ask-the-owner tool |
+| `ask_async` | no | yes (seen in a trial, not probed) | no | asking the owner without stopping the turn (Codex `request_user_input_async`); unused so far |
+| `transcripts` | yes | yes | yes | reading session transcripts (retro) |
+| `hook_spawn` | yes | yes | yes | hooks that fire before an agent is dispatched |
+| `tool_allowlist` | yes | no | documented | an agent's tool list is enforced |
+| `subagents` | yes | yes | yes | dispatching agents at all |
 
 **Rule:** any sentence that relies on one of these mechanisms goes inside
 `{{#if harness.cap.X}}`, with an `{{else}}` that restates the rule in a form that works
@@ -159,7 +161,9 @@ the rules without the incidents behind them, so every rule must earn its place.
 7. **No telemetry, no daemon, no network calls** in anything emitted. One exception, by the
    owner's decision of 2026-10-08: module 21-usage copies token COUNTS (never text) from the
    harness's local transcripts into the project's own `logs/usage.jsonl`. It stays local,
-   sends nothing anywhere, and can be switched off or removed.
+   sends nothing anywhere, and can be switched off or removed. A second, opt-in exception (0.4.0): `bin/cite-currency` of 03-known_results contacts
+   arXiv and Crossref, sending only a pinned id or DOI, and only when run with `--online`; it is
+   not in `allow_commands`, so the owner is asked each time.
 8. **Stdlib Python ≥ 3.11 only** for scripts and hooks; POSIX `sh` for tiny wrappers.
    macOS and Linux both (no GNU-only flags: e.g. no `sed -i` without a suffix, no `timeout`
    without a fallback).
@@ -215,7 +219,9 @@ effort@codex: high      # optional pin: model@<harness>, effort@<harness> replac
 body: the agent's charter.
 ```
 
-The Claude adapter writes `.claude/agents/<name>.md` with `model:`; the Codex adapter writes
+The Claude adapter writes `.claude/agents/<name>.md` with `model:`; the Antigravity adapter
+writes `.agents/plugins/<slug>-agents/agents/<name>.md` with explicit `tools: [...]` and
+tier-based `model:` (`inherit`, `pro`, `flash`, `flash_lite`); the Codex adapter writes
 `.codex/agents/<name>.toml` and prepends a read-only notice when the agent has a tool list
 and a read-only sandbox (Codex has no tool allowlist). It writes no `sandbox_mode`: Codex's
 documentation says an agent file's sandbox does not override the session's, so the key

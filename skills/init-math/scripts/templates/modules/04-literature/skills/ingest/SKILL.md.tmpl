@@ -16,14 +16,26 @@ works from memory. One source at a time; all of the steps below go into one comm
   `https://doi.org/<doi>`; otherwise the author's page or a thesis repository. Download with
   `curl -fL --create-dirs -o wiki/raw/local/<slug>.pdf <url>` and check it is a PDF (`file`), not an error
   page. When a site refuses (a paywall, 403, a login, no network), try the arXiv or the
-  author's version under the same title. Failing that, keep the source as a link stub in
+  author's version under the same title, and the journal's own copy (the DOI's landing page,
+  an open-access version, the publisher's preview), before asking anyone. Failing all of
+  those, keep the source as a link stub in
   `wiki/inbox/<slug>.md` (locator, what you tried, the date), ask {{owner}} once for the PDF
   (to put at `wiki/raw/local/<slug>.pdf`), and write no raw record from an abstract or from
-  memory.{{#if harness.is_codex}} If every site fails with a network error, the project's network may be off
-  (`.codex/config.toml`): tell {{owner}}.{{/if}}
+  memory.{{#if harness.has.codex}} If every site fails with a network error, the project's network may be off
+  (`.codex/config.toml`): tell {{owner}}.{{/if}}{{#if harness.has.antigravity}} If every site fails with a network error,
+  Antigravity's terminal sandbox blocks network access by default: ask {{owner}} to approve or run the download.{{/if}}
 - **Pin the version** in the frontmatter (`title`, `source`, `ingested`, `summary`, as
   `wiki/raw/_index.md` says): an arXiv id with its version (`2401.14659v2`), a DOI, an
-  edition and its page numbers. Results move between versions.
+  edition and its page numbers. Results move between versions. Where a journal version and a
+  preprint both exist, ingest the journal version and say in the record how the preprint
+  differs; add `source-kind:` (`published`, `preprint`, `notes`, `talk`).
+- **Read formulas from the PDF page, not the text.** A text extraction garbles formulas,
+  subscripts, sums and the order of quantifiers. Every formula, bound or hypothesis you quote
+  into a record, article or known-result entry is read on the page itself (render the page to
+  an image, or open the page range with the PDF reader) and compared with the extraction; where
+  they differ, the page wins, and the record says the extraction was wrong there.
+- **Take nothing from a review.** A reviewer's report, a critique or a search agent's summary
+  is not a source. Ingest the paper it points to, or file the claim under Seeds to verify.
 - **The text, when its license allows.** Commit the source's text below the frontmatter
   with `kind: text` when its license permits redistribution (a Creative Commons license, the
   public domain, {{owner}}'s own paper). For an arXiv paper the license is named on its
@@ -65,7 +77,9 @@ under `## Project moves` there, with this source as its example.
 
 File every result the source proves or observes about an object this project studies:
 under that object's entry (create it from the template if there is none), with the theorem
-number, the version, and the date accessed. Its `scope:` states the problem by its class of
+number, the version (`version:`), the kind of source (`source-kind:`) and the date
+accessed, with `polarity: stated`: a lemma a worker claimed or a reviewer rejected is not
+ingested as a result. Its `scope:` states the problem by its class of
 objects and defining conditions, with a name note when the source calls the project's
 problem something else, or uses the project's name for a different problem. This is what an
 agent looks up before trying to prove something that is already known, so a result used

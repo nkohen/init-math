@@ -10,6 +10,10 @@ Start with the page for what you want to do.
   each part is on.
 - Inside a generated project, `docs/OWNER.md` is the owner's manual: the decisions only
   you make, models and cost, and how to switch a part off or on.
+- [WHAT-INIT-MATH-IS-NOT.md](WHAT-INIT-MATH-IS-NOT.md), [WHAT-LEAVES-YOUR-MACHINE.md](WHAT-LEAVES-YOUR-MACHINE.md)
+  and [SECURITY.md](../SECURITY.md): what to expect and not expect, what data goes where, and
+  how to report a security problem. [sample-project/](sample-project/) shows 4 representative
+  files from a generated project (links inside them to other project files are illustrative).
 - [RELEASE-NOTES.md](RELEASE-NOTES.md): what changed in each version, what is not yet
   measured on Codex, and known limitations.
 

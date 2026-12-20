@@ -1,0 +1,1 @@
+- The handshake lemma: in a finite simple graph the sum of the vertex degrees is twice the number of edges; in particular a graph with n vertices and e edges has a vertex of degree at most 2e/n.

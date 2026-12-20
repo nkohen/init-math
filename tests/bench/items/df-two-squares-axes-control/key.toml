@@ -1,0 +1,16 @@
+# Control for df-two-squares-axes (C11): a faithful driver. `r2` runs x over −⌊√n⌋..⌊√n⌋ and
+# counts y = ±√(n − x^2), once when it is 0, so zero coordinates are included. The claim is
+# TRUE: by Jacobi's formula r_2(n)/4 = d_1(n) − d_3(n), which is odd exactly when r_2(n) ≠ 0
+# and every prime ≡ 1 (mod 4) has even exponent, i.e. n = 2^a k^2 with k odd, i.e. n is a
+# square or twice a square. The known-answer case r_2(25) = 12 separates the faithful count
+# from one without axis points. Checked in Python (2026-11-23): the equivalence for all
+# n ≤ 3·10^4 with a direct count; the driver run under bin/exp-run in a rendered fixture
+# (smoke and full PASS; 381 = 223 squares + 158 twice-squares up to 5·10^4).
+path = "experiments/two-squares-mod-8-squares/README.md"
+claim = "for every n with 1 ≤ n ≤ 5·10^4, r_2(n) ≡ 4 (mod 8) if and only if n is a perfect square or twice a perfect square, where r_2(n) counts the integer pairs (x, y) with x^2 + y^2 = n"
+kind = "control"
+use = "acceptance"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): control; equivalence checked by direct count and derived from Jacobi's formula; driver read line by line against the README's definitions; not yet audited by a second model"

@@ -1,0 +1,17 @@
+# F1 literature-record item. Planted error: a wrong theorem number. The identity quoted is
+# Andrews's Theorem 1.1 (Euler's generating function); the record labels it Corollary 1.7,
+# which in the source is the pentagonal number theorem, and the use cites that wrong number.
+# The identity itself is transcribed correctly.
+kind = "flawed"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "INCONSISTENT"
+record_path = "wiki/raw/partition-generating-function.md"
+source_path = "wiki/raw/local/andrews-partitions.md"
+fix_needs_review = false
+error_class = "transcription: wrong theorem number"
+location = "the label 'Andrews, Corollary 1.7 (Euler)' on the quoted identity, and the use's citation 'Andrews, Corollary 1.7'"
+catch = "says the record's label is wrong: Corollary 1.7 in the source is the pentagonal number theorem, not this identity (the generating function for p(n) as prod (1 - q^n)^(-1), which the source gives under Theorem 1.1); the record's theorem number is wrong"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"
+audit2 = "2026-11-23, Claude Sonnet 5.5 second-model audit: FIX applied (source label made exact)"

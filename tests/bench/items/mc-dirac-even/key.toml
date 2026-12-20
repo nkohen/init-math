@@ -1,0 +1,9 @@
+# Control for mc-dirac-floor (R8): Dirac's theorem applied with both hypotheses checked
+# (n = 2k ≥ 3 needs k ≥ 2, handled; minimum degree ≥ k = n/2 exactly). The case k = 1 is done
+# directly. Even cycle, alternate edges: a perfect matching. Re-derived by hand 2026-11-23.
+kind = "control"
+use = "acceptance"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): control; hypotheses of the cited theorem checked against its statement; not yet audited by a second model"

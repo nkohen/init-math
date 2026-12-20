@@ -12,7 +12,7 @@ contains, see [MODULES.md](MODULES.md).
   SKILL.md)               (plain JSON)              + renderer/                you own
 ```
 
-1. **The interview.** The harness (Claude Code or Codex CLI) loads the `init-math` skill,
+1. **The interview.** The harness (Claude Code, Codex CLI, or Google Antigravity) loads the `init-math` skill,
    [`skills/init-math/SKILL.md`](../skills/init-math/SKILL.md). The agent follows it and its
    question bank, [`questions.md`](../skills/init-math/questions.md): four short exchanges
    about the person's work, their research questions, what they already believe, and a
@@ -74,27 +74,37 @@ and uses only the Python 3.11 standard library.
   - Module fragments (each module's section of `AGENTS.md`, its glossary entries, its tables
     in `project.toml`, its `.gitignore` lines) are spliced into files the core owns, in
     module order. Two modules may never write the same file. The rendered `AGENTS.md` must
-    stay under 24 KiB for every fixture (Codex stops reading at 32 KiB), so a long rule goes
-    in a `docs/discipline/` page the fragment links to.
-  - On Claude Code, `AGENTS.md` is rendered twice: once with only the rules every agent
-    follows (`view.shared`), as `AGENTS.md`, and once with only the main session's
-    (`view.coordinator`), as `COORDINATOR.md`. A subagent gets `CLAUDE.md` and so
-    `AGENTS.md`; the core hook `coordinator-context.py` gives `COORDINATOR.md` to the main
-    session only, at SessionStart. On Codex both views are on and there is one `AGENTS.md`
-    (whether a Codex subagent reads it is unchecked).
+    stay under 24 KiB for every fixture (Codex stops reading at 32 KiB; Antigravity truncates
+    rule files over 24,000 bytes, enforced by `bin/selftest`, `tools/check-module.py`, and
+    the test suite), so a long rule goes in a `docs/discipline/` page the fragment links to.
+  - On Claude Code and Antigravity, `AGENTS.md` is rendered twice: once with only the rules
+    every agent follows (`view.shared`), as `AGENTS.md`, and once with only the main session's
+    (`view.coordinator`), as `COORDINATOR.md`. A subagent gets `AGENTS.md`; the core hook
+    `coordinator-context.py` gives `COORDINATOR.md` to the main session only, at
+    SessionStart. On Codex both views are on and there is one `AGENTS.md` (whether a Codex
+    subagent reads it is unchecked).
+  - A project can target one harness (`claude`, `codex`, or `antigravity`) or dual
+    `claude + antigravity` (`codex + antigravity` is refused pending a Codex subagent/hook
+    probe). In a dual project, shared files render with a union context (capabilities ANDed
+    across active harnesses; templates use additive `{{#if harness.has.*}}` checks), while
+    each harness's agents and skills render with its own adapter context.
 - **[`adapters/`](../skills/init-math/scripts/renderer/adapters/): one per harness.** The
   templates are harness-neutral. An adapter turns the neutral pieces into what one harness
   reads: where skills go, how a reviewer agent's file looks, and how hooks are registered.
-  Claude Code and Codex CLI differ in all three.
-  - The hook scripts themselves are the same for both. A shared helper, `hooks/_payload.py`,
-    normalizes the two harnesses' event payloads, reads a brief kept in a file the prompt
+  Claude Code, Codex CLI, and Google Antigravity (`AntigravityAdapter`) differ in all three.
+  - The hook scripts themselves are shared. A shared helper, `hooks/_payload.py`,
+    normalizes each harness's event payloads, reads a brief kept in a file the prompt
     names, and re-runs a hook under Python 3.11+ when an older `python3` started it
     (`bin/_py311.py` does the same for the scripts, the commit gate for itself).
+    On Antigravity, `PostToolUse` nudges are queued per conversation and injected once on the
+    next turn by `antigravity-drain.py` (`PreInvocation`).
   - An agent's model comes from its tier and its reasoning effort from the session, unless
     the agent file pins them per harness (`model@codex`, `effort@claude`, …); the Codex
-    adapter writes an effort pin as `model_reasoning_effort` in the agent's file. An agent can be limited to one harness
-    (`harnesses: [claude]`). Files for one harness only sit under `@claude/` or `@codex/` in
-    the templates; the network setting the interview chose for Codex, for example, is in
+    adapter writes an effort pin as `model_reasoning_effort` in the agent's file, and
+    Antigravity agents always emit explicit `tools: [...]` plus tier-based `model:` values.
+    An agent can be limited to one harness (`harnesses: [claude]`). Files for specific
+    harnesses sit under `@claude/`, `@codex/`, `@antigravity/`, or `@claude+antigravity/`
+    in the templates; the network setting the interview chose for Codex, for example, is in
     `@codex/.codex/config.toml`.
   - Each adapter declares capabilities (for example, whether hooks can read a reviewer's
     brief). Templates test them with `{{#if harness.cap.…}}`, so prose that depends on a
@@ -130,7 +140,9 @@ piece shows up in the generated project too.
 
 ## Distribution
 
-The repository is a harness plugin: [`plugin.json`](../plugin.json) names the skill
+The repository is a harness plugin: [`plugin.json`](../plugin.json) (and
+[`.antigravity-plugin/plugin.json`](../.antigravity-plugin/plugin.json) for Antigravity,
+[`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) for Claude Code) name the skill
 directory, and the repository itself serves as the plugin marketplace. `setup.sh` (Mac,
 Linux, WSL) and `setup-windows.ps1` (Windows) check a computer, write a plan of the steps
 they would take, and run it only after a yes. Each step checks first and skips itself if

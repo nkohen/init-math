@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Commit exactly the named paths: stage them, then make a pathspec commit of them.
+
+selftest: yes
+
+    bin/commit -m '<message>' [-m '<paragraph>' ...] [--auto-logs] -- <path> [<path> ...]
+    bin/commit -F <message file> [--auto-logs] -- <path> ...
+    bin/commit --selftest
+
+It does what `git add -- <paths> && git commit -m '<msg>' -- <paths>` does, and avoids the
+three traps of a hand-typed pathspec commit:
+  - a new, untracked file must be staged before `git commit -- <path>` can see it: bin/commit
+    stages every path first (a deleted tracked file is staged as a removal);
+  - the message must come before `--`, since everything after it is a path: bin/commit takes
+    the message as an option and the paths after `--`, in that order only;
+  - a git-ignored path makes `git add` exit 1, so a chained commit never runs: bin/commit
+    names the ignored paths and stops before staging anything.
+
+With `--auto-logs` (before `--`): if `bin/check-changed` exists in the repo root, runs it
+on the named paths first (aborting with its exit code if it fails), then appends any
+modified tracked `logs/*.jsonl` and `.gates/*.jsonl` files (excluding ignored/untracked)
+to the commit path list (deduplicated).
+
+Only the named paths are committed, whatever else is staged. The repository's hooks (the
+commit gate) run as for any commit. Exit status: git's, or 2 for a usage error or an ignored
+path. A file that holds rows from two pieces of work in flight still commits whole: see
+docs/discipline/guard.md.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+USAGE = "usage: bin/commit -m '<message>' [-m ...] [-F <file>] [--auto-logs] -- <path> [<path> ...]"
+
+
+def git(args, cwd=None, capture=True):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=capture, text=True)
+
+
+def parse_args(argv):
+    """(git commit message options, paths, auto_logs) or raises ValueError."""
+    if "--" not in argv:
+        raise ValueError("the paths go after `--`, the message before it")
+    k = argv.index("--")
+    opts, paths = argv[:k], argv[k + 1:]
+    if not paths:
+        raise ValueError("name at least one path after `--`")
+    out, i, auto_logs = [], 0, False
+    while i < len(opts):
+        a = opts[i]
+        if a == "--auto-logs":
+            auto_logs = True
+            i += 1
+        elif a in ("-m", "--message", "-F", "--file") and i + 1 < len(opts):
+            out += [a, opts[i + 1]]
+            i += 2
+        elif a.startswith(("--message=", "--file=")) or (a[:2] in ("-m", "-F") and len(a) > 2):
+            out.append(a)
+            i += 1
+        else:
+            raise ValueError(f"unknown option {a!r}: only -m, -F and --auto-logs are taken")
+    if not out:
+        raise ValueError("give a message with -m (or -F <file>)")
+    return out, list(paths), auto_logs
+
+
+def parse(argv):
+    """(git commit message options, paths) or raises ValueError."""
+    out, paths, _ = parse_args(argv)
+    return out, paths
+
+
+def _repo_root(cwd) -> Path:
+    r = git(["rev-parse", "--show-toplevel"], cwd)
+    if r.returncode == 0 and r.stdout.strip():
+        return Path(r.stdout.strip())
+    return Path(cwd or os.getcwd()).resolve()
+
+
+def _run_check_changed(repo_root: Path, cwd, paths: list[str]) -> int:
+    check_changed = repo_root / "bin" / "check-changed"
+    if not check_changed.is_file():
+        return 0
+    base = Path(cwd or os.getcwd()).resolve()
+    if os.path.realpath(base) != os.path.realpath(repo_root):
+        cc_paths = [
+            os.path.relpath(Path(p).resolve() if os.path.isabs(p) else (base / p).resolve(), repo_root)
+            for p in paths
+        ]
+    else:
+        cc_paths = list(paths)
+    first_line = check_changed.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
+    use_python = not first_line or "python" in first_line[0] or not os.access(check_changed, os.X_OK)
+    cmd = ([sys.executable, str(check_changed)] if use_python else [str(check_changed)]) + ["--files", *cc_paths]
+    r = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True)
+    if r.stdout:
+        sys.stdout.write(r.stdout)
+    if r.stderr:
+        sys.stderr.write(r.stderr)
+    return r.returncode
+
+
+def _modified_tracked_logs(repo_root: Path, cwd) -> list[str]:
+    r = git(["-c", "core.quotePath=false", "status", "--porcelain", "-z", "--", "logs", ".gates"], str(repo_root))
+    if r.returncode != 0 or not r.stdout:
+        return []
+    base = Path(cwd or os.getcwd()).resolve()
+    same_dir = os.path.realpath(base) == os.path.realpath(repo_root)
+    tokens = r.stdout.split("\0")
+    out: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        idx += 1
+        if not tok or len(tok) < 4:
+            continue
+        xy, rel = tok[:2], tok[3:]
+        if xy[0] in ("R", "C"):
+            idx += 1
+        if "?" in xy or "!" in xy:
+            continue
+        if rel.startswith(("logs/", ".gates/")) and rel.count("/") == 1 and rel.endswith(".jsonl"):
+            out.append(rel if same_dir else os.path.relpath(repo_root / rel, base))
+    return out
+
+
+def main(argv, cwd=None) -> int:
+    try:
+        msg, paths, auto_logs = parse_args(argv)
+    except ValueError as e:
+        print(f"bin/commit: {e}\n{USAGE}", file=sys.stderr)
+        return 2
+    ignored = [p for p in paths if git(["check-ignore", "-q", "--", p], cwd).returncode == 0]
+    if ignored:
+        print("bin/commit: these paths are git-ignored, so nothing was staged or committed: "
+              + ", ".join(ignored) + ". Leave them out (they are ignored on purpose); whether "
+              "one should be tracked is a question for the owner.", file=sys.stderr)
+        return 2
+    if auto_logs:
+        repo_root = _repo_root(cwd)
+        cc_rc = _run_check_changed(repo_root, cwd, paths)
+        if cc_rc != 0:
+            return cc_rc
+        seen = {os.path.normpath(p) for p in paths}
+        for log_path in _modified_tracked_logs(repo_root, cwd):
+            norm = os.path.normpath(log_path)
+            if norm not in seen:
+                seen.add(norm)
+                paths.append(log_path)
+    r = git(["add", "--", *paths], cwd)
+    if r.returncode != 0:
+        print(f"bin/commit: `git add` failed, nothing committed:\n{r.stderr.strip()}",
+              file=sys.stderr)
+        return r.returncode
+    return git(["commit", *msg, "--", *paths], cwd, capture=False).returncode
+
+
+def selftest() -> int:
+    fails = []
+    with tempfile.TemporaryDirectory() as t:
+        root = os.path.realpath(t)
+        env_keep = os.environ.get("GIT_CONFIG_GLOBAL")
+        os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+        try:
+            if git(["--version"]).returncode != 0:
+                print("commit selftest: git not found; skipped")
+                return 0
+            git(["init", "-q"], root)
+            git(["config", "user.name", "Selftest"], root)
+            git(["config", "user.email", "selftest@example.invalid"], root)
+            git(["config", "core.hooksPath", os.devnull], root)
+            Path(root, ".gitignore").write_text("scratch/\nlogs/ignored.jsonl\n")
+            Path(root, "old.md").write_text("a\n")
+            Path(root, "logs").mkdir()
+            Path(root, ".gates").mkdir()
+            Path(root, "logs", "a.jsonl").write_text('{"n":1}\n')
+            Path(root, ".gates", "stamps.jsonl").write_text('{"v":1}\n')
+            git(["add", "--", ".gitignore", "old.md", "logs/a.jsonl", ".gates/stamps.jsonl"], root)
+            git(["commit", "-qm", "init"], root)
+            Path(root, "old.md").write_text("b\n")
+            Path(root, "new.md").write_text("n\n")
+            Path(root, "other.md").write_text("o\n")
+            Path(root, "logs", "a.jsonl").write_text('{"n":1}\n{"n":2}\n')
+            Path(root, "logs", "untracked.jsonl").write_text('{"u":1}\n')
+            Path(root, "logs", "ignored.jsonl").write_text('{"i":1}\n')
+            Path(root, ".gates", "stamps.jsonl").write_text('{"v":1}\n{"v":2}\n')
+            Path(root, "scratch").mkdir()
+            Path(root, "scratch", "s.md").write_text("s\n")
+            devnull = open(os.devnull, "w")
+            stdout, sys.stdout = sys.stdout, devnull
+            stderr, sys.stderr = sys.stderr, devnull
+            try:
+                if main(["-m", "x"], root) != 2:
+                    fails.append("no `--` should be a usage error")
+                if main(["--", "new.md"], root) != 2:
+                    fails.append("no message should be a usage error")
+                if main(["-m", "x", "--", "new.md", "scratch/s.md"], root) != 2:
+                    fails.append("an ignored path should be refused")
+                if git(["diff", "--cached", "--name-only"], root).stdout.strip():
+                    fails.append("a refused call staged something")
+                rc = main(["-m", "add and edit", "--", "new.md", "old.md"], root)
+            finally:
+                sys.stdout, sys.stderr = stdout, stderr
+                devnull.close()
+            if rc != 0:
+                fails.append(f"the commit failed (exit {rc})")
+            files = git(["show", "--name-only", "--format=", "HEAD"], root).stdout.split()
+            if sorted(files) != ["new.md", "old.md"]:
+                fails.append(f"HEAD should hold exactly new.md and old.md, holds {files}")
+            if "other.md" not in git(["status", "--porcelain"], root).stdout:
+                fails.append("an unnamed file was touched")
+            if "logs/a.jsonl" not in git(["status", "--porcelain"], root).stdout:
+                fails.append("without --auto-logs, modified tracked logs/a.jsonl should stay uncommitted")
+
+            # --auto-logs with failing bin/check-changed aborts with its exit code
+            Path(root, "bin").mkdir()
+            cc = Path(root, "bin", "check-changed")
+            cc.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(3)\n")
+            cc.chmod(0o755)
+            Path(root, "doc.md").write_text("d\n")
+            devnull = open(os.devnull, "w")
+            stdout, sys.stdout = sys.stdout, devnull
+            stderr, sys.stderr = sys.stderr, devnull
+            try:
+                rc_fail = main(["-m", "auto fail", "--auto-logs", "--", "doc.md", "logs/a.jsonl"], root)
+            finally:
+                sys.stdout, sys.stderr = stdout, stderr
+                devnull.close()
+            if rc_fail != 3:
+                fails.append(f"--auto-logs should abort with check-changed exit code 3, got {rc_fail}")
+            if git(["diff", "--cached", "--name-only"], root).stdout.strip():
+                fails.append("--auto-logs failure should leave index clean")
+
+            # --auto-logs with passing bin/check-changed commits named + modified tracked logs + .gates (deduped)
+            cc_args = Path(root, "scratch", "cc-args.txt")
+            cc.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "from pathlib import Path\n"
+                f"Path({str(cc_args)!r}).write_text('\\n'.join(sys.argv[1:]))\n"
+                "sys.exit(0)\n"
+            )
+            cc.chmod(0o755)
+            devnull = open(os.devnull, "w")
+            stdout, sys.stdout = sys.stdout, devnull
+            stderr, sys.stderr = sys.stderr, devnull
+            try:
+                rc_auto = main(["-m", "auto ok", "--auto-logs", "--", "doc.md", "logs/a.jsonl"], root)
+            finally:
+                sys.stdout, sys.stderr = stdout, stderr
+                devnull.close()
+            if rc_auto != 0:
+                fails.append(f"--auto-logs commit failed (exit {rc_auto})")
+            if cc_args.read_text().splitlines() != ["--files", "doc.md", "logs/a.jsonl"]:
+                fails.append(f"check-changed args mismatch: {cc_args.read_text().splitlines()}")
+            auto_files = git(["show", "--name-only", "--format=", "HEAD"], root).stdout.split()
+            if sorted(auto_files) != [".gates/stamps.jsonl", "doc.md", "logs/a.jsonl"]:
+                fails.append(f"--auto-logs HEAD mismatch: {auto_files}")
+            porcelain = git(["status", "--porcelain"], root).stdout
+            if "logs/untracked.jsonl" not in porcelain or "other.md" not in porcelain:
+                fails.append(f"--auto-logs touched untracked/unrelated files: {porcelain!r}")
+        finally:
+            if env_keep is None:
+                os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            else:
+                os.environ["GIT_CONFIG_GLOBAL"] = env_keep
+    for f in fails:
+        print("FAIL", f)
+    print("commit selftest:", "FAIL" if fails else "ok")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--selftest"]:
+        sys.exit(selftest())
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        print(__doc__)
+        sys.exit(0)
+    sys.exit(main(sys.argv[1:]))

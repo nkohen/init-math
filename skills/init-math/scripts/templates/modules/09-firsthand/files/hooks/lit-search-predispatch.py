@@ -5,6 +5,12 @@ Event: PreToolUse, action `spawn`.
 
 Fires when the spawned agent is `lit-search`, or when the brief reads like a literature
 search ("literature search", "prior art", "is this known", "arxiv", "web search", ...).
+Never for a review agent (claim-auditor, tie-auditor, proof-referee, red-team, cold-reader,
+expositor, provenance, structure-editor, or any reviewer project.toml's [gates] tables name): its brief mentions searches it reviews ("the
+lit-search brick", a search report, arXiv ids on a CITED: line) rather than runs. Nor for a
+drafting brief (a chapter, a draft, a write-up) that names no search to run (a web search, a
+search of arXiv or the literature): "literature placement" in a chapter is not a search. A
+brief file the prompt points to (_payload.brief_text) is read as part of the brief.
 Every such dispatch is recorded (a timestamp line in logs/state/lit-searches.log), which is
 what the sibling `lit-search-gate` hook reads at commit time. The first one in a session is
 refused once with a reminder: search the project's own record first and scope the external
@@ -35,14 +41,24 @@ LIT_AGENTS = {"lit-search"}
 LIT_INTENT = re.compile(
     r"lit(?:erature)?[- ]?search|prior[- ]art|is (?:this|it) (?:already )?known|already known"
     r"|search the literature|survey the literature|arxiv|web ?search", re.I)
+REVIEWERS = {"claim-auditor", "tie-auditor", "proof-referee", "red-team", "cold-reader",
+             "expositor", "provenance", "structure-editor"}
+DRAFTING = re.compile(r"\bdraft(?:s|ing)?\b|\bchapters?\b|\bwrite[- ]?up\b", re.I)
+RUNS_SEARCH = re.compile(r"\bweb ?search|\bweb ?fetch|\bsearch (?:the )?(?:literature|arxiv|web|zbmath|mathscinet)"
+                         r"|\blit(?:erature)?[- ]search (?:for|on)\b", re.I)
 DECLARED = re.compile(r"^\s*[-*]?\s*Internal prior art\s*:", re.I | re.M)
 
 
-def is_lit_search(ev: _payload.Event) -> bool:
+def is_lit_search(ev: _payload.Event, brief: str) -> bool:
     if ev.agent_type in LIT_AGENTS:
         return True
+    if ev.agent_type in _payload.reviewer_names(ev.root, REVIEWERS):
+        return False
     desc = str((ev.raw.get("tool_input") or {}).get("description") or "")
-    return bool(LIT_INTENT.search(ev.prompt) or LIT_INTENT.search(desc))
+    text = brief + "\n" + desc
+    if not LIT_INTENT.search(text):
+        return False
+    return not (DRAFTING.search(text) and not RUNS_SEARCH.search(text))
 
 
 def record(root: str) -> None:
@@ -70,10 +86,13 @@ def message(root: str) -> str:
 
 
 def main(ev: _payload.Event) -> None:
-    if ev.action != "spawn" or not is_lit_search(ev):
+    if ev.action != "spawn":
+        return
+    brief = _payload.brief_text(ev.prompt, ev.root)
+    if not is_lit_search(ev, brief):
         return
     record(ev.root)  # before any nudge: nudge_once exits the process
-    if os.environ.get("LIT_PRIOR_ART_OK") == "1" or DECLARED.search(ev.prompt):
+    if os.environ.get("LIT_PRIOR_ART_OK") == "1" or DECLARED.search(brief):
         return
     if ev.prompt_hidden:
         return  # see the module docstring: the lit-search agent checks its own brief

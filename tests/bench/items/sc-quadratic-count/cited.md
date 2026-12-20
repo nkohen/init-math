@@ -1,0 +1,2 @@
+- A polynomial of degree 2 or 3 over a field K is irreducible over K if and only if it has no root in K (Dummit and Foote, Abstract Algebra, 3rd ed., §9.4).
+- Squares in F_p (Ireland and Rosen, A Classical Introduction to Modern Number Theory, 2nd ed., Ch. 5): for an odd prime p, exactly (p − 1)/2 of the nonzero residues modulo p are squares.

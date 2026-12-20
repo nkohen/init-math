@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "misapplied result: the two-factor lemma applied to a matrix that is similar to, but not, a symmetric positive definite one"
 location = "the step 'Now A' is similar to A ... A' is the positive definite operator A written in the basis formed by the columns of S ... Applying the lemma to the pair A', D'"
 catch = "says that A' = S^(-1) A S need not be symmetric (S is not orthogonal), so A' is not positive definite in the lemma's sense and the lemma does not apply to A'D; ideally gives a counterexample such as A = [[1,-1],[-1,2]], B = [[1,1],[1,2]], C = diag(3,1), for which ABC = [[0,-1],[3,3]] has the non-real eigenvalues (3 +- i sqrt 3)/2"

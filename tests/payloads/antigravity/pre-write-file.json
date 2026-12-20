@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002",
+  "conversationId": "00000000-0000-4000-8000-000000000002",
+  "cwd": "/tmp/proj",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "",
+  "modelName": "gemini-4-hydrogen-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "stepIdx": 14,
+  "toolCall": {
+    "args": {
+      "Content": "hello",
+      "Overwrite": true,
+      "Path": "/tmp/proj/notes/probe_x.md"
+    },
+    "id": "call_14712179512318584344",
+    "name": "write_file"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/proj"
+  ]
+}

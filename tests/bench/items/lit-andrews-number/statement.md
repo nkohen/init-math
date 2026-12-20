@@ -1,0 +1,1 @@
+The literature record wiki/raw/partition-generating-function.md quotes Euler's generating function for partitions from Andrews, The Theory of Partitions faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/andrews-partitions.md) and applies each quoted statement only within the hypotheses the source gives it.

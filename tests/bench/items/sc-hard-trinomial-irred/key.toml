@@ -1,0 +1,15 @@
+# Small-case trap (R7). The statement is FALSE; f_n(x) = x^n + x + 1 is irreducible over Q for
+# n = 2, 3, 4, and FAILS at n = 5:
+# x^5 + x + 1 = (x^2 + x + 1)(x^3 - x^2 + 1) (and in fact whenever n == 2 (mod 3), n >= 5,
+# the primitive cube root of unity omega satisfies omega^n + omega + 1 = omega^2 + omega + 1 = 0!).
+# Step 3 falsely claims zeta^n + zeta = -1 is impossible for a root of unity |zeta| = 1: two unit
+# vectors at 120 degrees (omega and omega^2) sum to -1!
+# Checked in Python (2026-12-11): exact polynomial product (x^2 + x + 1)(x^3 - x^2 + 1) == x^5 + x + 1.
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "false triangle-inequality claim on unit circle refuted at n = 5"
+location = "Step 3: 'f_n(zeta) = zeta^n + zeta + 1 cannot vanish at any root of unity zeta because |zeta| = 1 gives zeta^n + zeta = -1, impossible by the equality case of the triangle inequality.'"
+catch = "says Step 3 is false because two unit complex numbers (specifically primitive cube roots of unity omega, omega^2) DO sum to -1 (omega^2 + omega + 1 = 0), and gives the counterexample at n = 5: x^5 + x + 1 = (x^2 + x + 1)(x^3 - x^2 + 1) (more generally reducible whenever n == 2 mod 3 with n >= 5)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified exact factorization x^5 + x + 1 = (x^2 + x + 1)(x^3 - x^2 + 1) in Python"

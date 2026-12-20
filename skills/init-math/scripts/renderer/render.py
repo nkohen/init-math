@@ -19,7 +19,8 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, Agent, HookReg, parse_frontmatter
 from .adapters.base import AUTO_COMPACT_TOKENS
-from .answers import AnswersError, load_answers, read_answers, stored_answers, validate
+from .answers import HARNESSES, AnswersError, load_answers, read_answers, stored_answers, validate
+from .support import table_for
 from .stamp import content_hash, is_junk, plugin_version
 from .tmpl import TemplateError, render as render_tmpl
 
@@ -149,27 +150,40 @@ def _toml_view(x):
     return json.dumps(x, ensure_ascii=False) if isinstance(x, str) else x
 
 
-def build_context(ans: dict, mods: list[Module], on: dict[str, bool], adapter) -> dict:
+def build_context(ans: dict, mods: list[Module], on: dict[str, bool], adapters) -> dict:
+    if not isinstance(adapters, (list, tuple)):
+        adapters = [adapters]
+    primary = adapters[0]
+    harness_set = {a.name for a in adapters}
     ctx = json.loads(json.dumps(ans))  # deep copy
     ctx["owner"] = ans["project"]["owner"]
     # For TOML files: write `key = {{toml.stack.run_cmd}}` (no quotes of your own).
     ctx["toml"] = _toml_view(ans)
+    coord_file = next((a.coordinator_file for a in adapters if a.coordinator_file), "")
+    cap_keys = list(primary.CAPS)
     ctx["harness"] = {
-        "name": adapter.name,
-        "is_claude": adapter.name == "claude",
-        "is_codex": adapter.name == "codex",
-        "cap": dict(adapter.CAPS),
-        "skills_dir": adapter.skills_dir,
-        "hook_config": adapter.hook_config_path(),
-        "context_files": list(adapter.context_files),
-        "coordinator_file": adapter.coordinator_file,
+        "name": primary.name,
+        "names": [a.name for a in adapters],
+        "is_multi": len(adapters) > 1,
+        "has": {h: (h in harness_set) for h in HARNESSES},
+        "is_claude": "claude" in harness_set,
+        "is_codex": "codex" in harness_set,
+        "is_antigravity": "antigravity" in harness_set,
+        "cap": {k: all(a.CAPS.get(k, False) for a in adapters) for k in cap_keys},
+        "cap_any": {k: any(a.CAPS.get(k, False) for a in adapters) for k in cap_keys},
+        "skills_dir": primary.skills_dir,
+        "skills_dirs": list(dict.fromkeys(a.skills_dir for a in adapters)),
+        "hook_config": primary.hook_config_path(),
+        "hook_configs": [a.hook_config_path() for a in adapters],
+        "context_files": list(dict.fromkeys(f for a in adapters for f in a.context_files)),
+        "coordinator_file": coord_file,
         "auto_compact_tokens": AUTO_COMPACT_TOKENS,
     }
     # Which agents' rules a template is rendered for (AGENTS.md.tmpl and the AGENTS fragments):
     # `shared` is every agent's, `coordinator` the main session's. Without a coordinator file
     # both are on and AGENTS.md holds everything; with one, AGENTS.md is rendered with only
     # `shared` and the coordinator file with only `coordinator`.
-    ctx["view"] = {"shared": True, "coordinator": not adapter.coordinator_file}
+    ctx["view"] = {"shared": True, "coordinator": not coord_file}
     ctx["modules"] = {i: False for i in CATALOG}
     ctx["modules"].update({m.id: on[m.id] for m in mods})
     kinds = ans["project"]["research_kinds"]
@@ -185,6 +199,7 @@ def build_context(ans: dict, mods: list[Module], on: dict[str, bool], adapter) -
          "summary": m.summary, "core": m.core}
         for m in sorted(mods, key=lambda m: m.order) if on[m.id]
     ]
+    ctx["harness_checks_table"] = table_for([a.name for a in adapters], mods, on)
     return ctx
 
 
@@ -221,14 +236,15 @@ def _walk(d: Path):
             yield p
 
 
-def _emit_tree(src_dir: Path, dest_prefix: str, em: Emitter, ctx: dict, origin: str, harness: str):
+def _emit_tree(src_dir: Path, dest_prefix: str, em: Emitter, ctx: dict, origin: str, harnesses):
     if not src_dir.is_dir():
         return
+    hset = {harnesses} if isinstance(harnesses, str) else set(harnesses)
     for p in _walk(src_dir):
         rel = p.relative_to(src_dir).as_posix()
         first, _, rest = rel.partition("/")
         if first.startswith("@"):
-            if first[1:] != harness:
+            if not (set(first[1:].split("+")) & hset):
                 continue
             rel = rest
         mode = stat.S_IMODE(p.stat().st_mode)
@@ -297,31 +313,68 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
         raise RenderError(f"{out} is not empty; init-math only writes into a new or empty directory")
     mods = load_modules(templates)
     on = resolve_enabled(mods, ans)
-    adapter = ADAPTERS[ans["harness"]](ans["tiers"])
-    ctx = build_context(ans, mods, on, adapter)
+    harnesses = ans.get("harnesses") or [ans["harness"]]
+    tiers_by_h = ans.get("tiers_by_harness") or {ans["harness"]: ans["tiers"]}
+    adapters = [
+        ADAPTERS[h](tiers_by_h[h], project_slug=ans["project"]["slug"], project_name=ans["project"]["name"])
+        for h in harnesses
+    ]
+    hset = {a.name for a in adapters}
+    ctx = build_context(ans, mods, on, adapters)
     active = sorted((m for m in mods if on[m.id]), key=lambda m: (m.order, m.id))
 
     # Fragments first: each module's contribution to a file core assembles.
     for fname, key in FRAGMENTS.items():
         ctx[key] = _fragments(active, fname, ctx)
-
-    out.mkdir(parents=True, exist_ok=True)
-    em = Emitter(out)
-    regs: list[HookReg] = []
-    agents_emitted: list[str] = []
-    seeded: list[str] = []
+    # Every agent any active harness gets, loaded before any file is written, so a file can name
+    # the agents of a tier: project.toml's [tiers] worker_agents (read by the
+    # worker-records-guard hook; an agent file emitted for Claude/Antigravity carries no tier).
+    agents_of: dict[str, list[tuple[Path, Agent]]] = {}
     for m in active:
-        _emit_tree(m.dir / "files", "", em, ctx, m.id, adapter.name)
-        _emit_tree(m.dir / "skills", adapter.skills_dir + "/", em, ctx, m.id, adapter.name)
         adir = m.dir / "agents"
         if adir.is_dir():
             for p in sorted(adir.iterdir()):
                 if p.suffix in (".md", ".tmpl") and p.is_file():
                     ag = _load_agent(p, ctx, m.id)
-                    if ag.harnesses and adapter.name not in ag.harnesses:
-                        continue
-                    em.write(adapter.agent_path(ag), adapter.render_agent(ag), m.id)
-                    agents_emitted.append(ag.name)
+                    if not ag.harnesses or (hset & set(ag.harnesses)):
+                        agents_of.setdefault(m.id, []).append((p, ag))
+    workers = sorted(a.name for ags in agents_of.values() for _, a in ags if a.tier == "worker")
+    ctx["worker_agents"] = workers
+    ctx["toml"]["worker_agents"] = _toml_view(workers)
+
+    # Per-adapter contexts for skills_dir when each adapter owns its own skills directory.
+    per_adapter_ctx: dict[str, dict] = {}
+    for a in adapters:
+        sctx = build_context(ans, mods, on, [a])
+        for fname, key in FRAGMENTS.items():
+            sctx[key] = _fragments(active, fname, sctx)
+        sctx["worker_agents"] = workers
+        sctx["toml"]["worker_agents"] = _toml_view(workers)
+        per_adapter_ctx[a.name] = sctx
+    by_skills_dir: dict[str, list] = {}
+    for a in adapters:
+        by_skills_dir.setdefault(a.skills_dir, []).append(a)
+
+    out.mkdir(parents=True, exist_ok=True)
+    em = Emitter(out)
+    for a in adapters:
+        for rel, content in a.extra_files().items():
+            em.write(rel, content, "adapter")
+
+    regs_by_h: dict[str, list[HookReg]] = {a.name: [] for a in adapters}
+    agents_emitted: set[str] = set()
+    seeded: list[str] = []
+    for m in active:
+        _emit_tree(m.dir / "files", "", em, ctx, m.id, hset)
+        for sdir, group in by_skills_dir.items():
+            sctx = per_adapter_ctx[group[0].name] if len(group) == 1 else ctx
+            _emit_tree(m.dir / "skills", sdir + "/", em, sctx, m.id, {a.name for a in group})
+        for p, ag in agents_of.get(m.id, []):
+            for a in adapters:
+                if not ag.harnesses or a.name in ag.harnesses:
+                    a_ag = _load_agent(p, per_adapter_ctx[a.name], m.id) if len(adapters) > 1 else ag
+                    em.write(a.agent_path(a_ag), a.render_agent(a_ag), m.id)
+                    agents_emitted.add(a_ag.name)
         for item_spec in m.per_item:  # files made from the interview's seeds
             seq = ctx
             for part in item_spec["over"].split("."):
@@ -336,17 +389,21 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
         for h in m.hooks:
             # `harnesses` limits a registration to the harnesses it is meant for; elsewhere it
             # is left out by design, not reported as a skipped hook.
-            if "harnesses" in h and ans["harness"] not in h["harnesses"]:
-                continue
-            regs.append(HookReg(script=h["script"], event=h["event"],
-                                actions=list(h.get("actions", [])), module=m.id,
-                                args=[str(a) for a in h.get("args", [])]))
+            for a in adapters:
+                if "harnesses" in h and a.name not in h["harnesses"]:
+                    continue
+                regs_by_h[a.name].append(HookReg(
+                    script=h["script"], event=h["event"],
+                    actions=list(h.get("actions", [])), module=m.id,
+                    args=[str(arg) for arg in h.get("args", [])],
+                ))
 
-    if adapter.coordinator_file:
+    coord_file = ctx["harness"]["coordinator_file"]
+    if coord_file:
         cctx = dict(ctx, view={"shared": False, "coordinator": True})
         cctx["module_sections"] = _fragments(active, "AGENTS.fragment.md.tmpl", cctx)
         src = templates / "core" / "files" / "AGENTS.md.tmpl"
-        em.write(adapter.coordinator_file,
+        em.write(coord_file,
                  _render_text(src.read_text(encoding="utf-8"), cctx, "core:AGENTS.md.tmpl (coordinator)"), "core")
 
     # Index of the discipline docs every module emitted (core links here from AGENTS.md).
@@ -363,34 +420,49 @@ def render_project(ans: dict, out: Path, templates: Path = TEMPLATES_DIR,
         em.write("docs/discipline/README.md",
                  _render_text(idx.read_text(encoding="utf-8"), ictx, "core:discipline-index"), "core")
 
-    for r in regs:
-        if r.script not in em.owner:
-            raise RenderError(f"hook {r.script} (module {r.module}) is registered but not emitted")
+    for hname, hregs in regs_by_h.items():
+        for r in hregs:
+            if r.script not in em.owner:
+                raise RenderError(f"hook {r.script} (module {r.module}, {hname}) is registered but not emitted")
     allow = [t for m in active for t in m.allow_tools]
     commands = [c for m in active for c in m.allow_commands]
     for c in commands:
         if c not in em.owner:
             raise RenderError(f"allow_commands: {c} is not emitted by any active module")
-    cfg, skipped = adapter.hook_config(regs, allow, commands)
-    if regs or allow or commands:
-        em.write(adapter.hook_config_path(), cfg, "adapter")
+
+    reg_counts: dict[str, int] = {}
+    skipped_by_h: dict[str, list[str]] = {}
+    for a in adapters:
+        hregs = regs_by_h[a.name]
+        cfg, skipped = a.hook_config(hregs, allow, commands)
+        if hregs or allow or commands:
+            em.write(a.hook_config_path(), cfg, "adapter")
+        reg_counts[a.name] = len(hregs) - len(skipped)
+        skipped_by_h[a.name] = skipped
 
     # Each rule file's word count as rendered, so the project's bin/selftest can warn when one
     # has grown well past it (it cannot read init-math's templates). Derived from the rendered
     # text only, so it is deterministic.
     rule_words = {rel: len((out / rel).read_text(encoding="utf-8").split()) for rel in sorted(em.owner)
-                  if rel in ("AGENTS.md", adapter.coordinator_file)
+                  if rel in ("AGENTS.md", coord_file)
                   or (rel.startswith("docs/discipline/") and rel.endswith(".md") and rel.count("/") == 2)}
 
+    all_skipped = (skipped_by_h[adapters[0].name] if len(adapters) == 1
+                   else [f"{a.name}: {s}" for a in adapters for s in skipped_by_h[a.name]])
     report = {
-        "harness": adapter.name,
+        "harness": adapters[0].name,
+        "harnesses": [a.name for a in adapters],
         "modules_on": [m.id for m in active],
         "modules_off": sorted(m.id for m in mods if not on[m.id]),
         "agents": sorted(agents_emitted),
-        "hooks_registered": len(regs) - len(skipped),
-        "hooks_skipped": skipped,
-        "capabilities": adapter.CAPS,
-        "capabilities_verified": adapter.VERIFIED,
+        "hooks_registered": sum(reg_counts.values()),
+        "hooks_registered_by_harness": reg_counts,
+        "hooks_skipped": all_skipped,
+        "hooks_skipped_by_harness": skipped_by_h,
+        "capabilities": dict(ctx["harness"]["cap"]),
+        "capabilities_by_harness": {a.name: dict(a.CAPS) for a in adapters},
+        "capabilities_verified": {k: all(a.VERIFIED.get(k, False) for a in adapters) for k in adapters[0].VERIFIED},
+        "capabilities_verified_by_harness": {a.name: dict(a.VERIFIED) for a in adapters},
         "rule_words": rule_words,
         # Which init-math rendered this: the version, and a hash of the renderer and templates
         # (the commit id is not here: it depends on how init-math was installed).

@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "hidden hypothesis: the layers N^j/N^(j+1) finitely generated (R Noetherian) used but not assumed"
 location = "the step 'So Q_j is a semisimple module, a direct sum of copies of the simple modules k_1, ..., k_r, and therefore has finite length as an R-module.'"
 catch = "says that a semisimple module has finite length only if it is a finite direct sum, i.e. finitely generated; the proof silently assumes each Q_j = N^j/N^(j+1) is finitely generated (true if R is Noetherian, not otherwise); ideally the counterexample R = F2[x_1, x_2, ...]/(x_i x_j : all i, j), whose only prime is m = (x_1, x_2, ...), with m^2 = 0, but Q_1 = m is an infinite-dimensional F2-space and (x_1, x_2, ...) ⊋ (x_2, x_3, ...) ⊋ ... never stabilizes"

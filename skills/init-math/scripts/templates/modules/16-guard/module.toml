@@ -4,13 +4,21 @@ title = "Safety guard"
 group = "D"
 status = "included"
 order = 160
-summary = "Refuses recursive deletes, force pushes to main, download-into-shell and agent-side gate bypasses; hands sudo and world-writable chmod to the owner; nudges on broad git add, in-place doc edits and cd drift."
+summary = "Refuses recursive deletes, force pushes to main, download-into-shell, agent-side gate bypasses, git pathspec traps, scripted writes to tracked Markdown and the owner's email in a network request; hands sudo and world-writable chmod to the owner; nudges on broad git add, in-place doc edits, searches of the owner's home folder and cd drift; an opt-in post-commit backup push."
 depends = []
 
 [[hooks]]
 script = "hooks/guard.py"
 event = "PreToolUse"
 actions = ["shell"]
+
+# The privacy rules also cover the harness's own search and web tools (Claude and Antigravity:
+# the Codex tools are not seen by hooks; Antigravity covers search_web).
+[[hooks]]
+script = "hooks/guard.py"
+event = "PreToolUse"
+actions = ["search", "web"]
+harnesses = ["claude", "antigravity"]
 
 [[hooks]]
 script = "hooks/cd-drift-nudge.py"

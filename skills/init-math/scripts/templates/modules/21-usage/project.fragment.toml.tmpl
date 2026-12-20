@@ -10,3 +10,12 @@
 #   cache_write = 0.0
 # On a flat-rate subscription, prices measure relative weight, not money you were charged.
 [usage.prices]
+
+# Optional subscription quota weights (weekly % per $1 API-equivalent spend, by model substring).
+# Empty by default: when populated, bin/usage-report reports quota units alongside USD and lists
+# any models without a measured weight. For example:
+#   [usage.quota_weights."model-name"]
+#   pct_per_usd = 1.0
+#   bucket = "main"
+#   status = "measured"
+[usage.quota_weights]

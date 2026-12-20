@@ -1,0 +1,43 @@
+---
+name: import
+description: Bring another project's research (an older copy of this project, a collaborator's or a sibling project) into this one through this project's own procedures — a read-only source at a fixed commit, no harness merged, statuses and owner levers reset to proposals, every piece tagged with where it came from, derived claims as unrefereed arguments, and a plan shown to {{owner}} before any write. Load it when {{owner}} asks to migrate, import, port or merge research from another project or folder.
+---
+
+# Import research from another project
+
+Rules and reasons: `docs/discipline/importing.md`. {{owner}}'s brief for this import overrides
+any default there; where it is silent, the defaults hold.
+
+1. **Fix the source.** Record its path and commit. From here on read it only with
+   `git -C <source> show <commit>:<path>` and `git -C <source> grep … <commit> -- <paths>`.
+   Never write there or run anything of it.
+2. **Inventory and plan** (no wiki or ledger writes yet). Run `bin/doctor`. Copy
+   `work/TEMPLATE/` to `work/<slug>/` and write in its README: every source file or directory
+   with its planned fate (re-file where / ingest / draft copy where / inbox pointer / skip and
+   why), sizes, the order of work, mismatches between the brief and the source (report them,
+   do not fix them), and the harness pieces the source has that this project lacks, as
+   numbered proposals. Then **stop and show {{owner}} the plan**.
+3. **After the go**, work kind by kind, small commits{{#if modules.commit_gate}} through the commit gate{{/if}}, updating the
+   plan's fate column as each item lands:
+{{#if modules.questions}}
+   - questions: re-file in this project's templates (`new-question`), {{owner}}'s levers
+     unset (activation, `@priority`), the old status and priority listed as decisions waiting;
+{{/if}}
+{{#if modules.conjectures}}
+   - conjectures: re-file with `new-conjecture`, status `open` whatever it was, credence and
+     pursuit as agent proposals; the old status is a decision waiting;
+{{/if}}
+   - sources: the `ingest` skill, one at a time{{#if modules.known_results}}; a known result only with a
+     `read:` you can justify now (firsthand, corroborated or checked), the rest as seeds to verify{{/if}};
+   - work folders: imported drafts; each derived claim an unrefereed argument file{{#if modules.gates}} (`docs/templates/informal-argument.md`){{/if}}{{#if modules.attempts}}, each line of
+     attack an attempt record (`bin/attempts new`){{/if}};
+{{#if modules.experiments}}
+   - experiments: drafts under `experiments/WORKFLOW.md`; old runs summarized as "imported,
+     unverified"; a re-run waits for its own question tie;
+{{/if}}
+   - glossary and aliases: add research terms; never touch this project's own terms.
+   Every piece carries `migrated-from: <source path> @ <commit>`.
+4. **Finish**: every source file has a final fate in the plan; `bin/selftest`{{#if modules.literature}}, `bin/wiki-check`{{/if}}{{#if modules.scans}},
+   `bin/link-check`{{/if}}{{#if modules.questions}}, `bin/question-check`{{/if}}{{#if modules.attempts}} and `bin/attempts --check`{{/if}} pass; then report
+   what came over, what was demoted, what was skipped, and the decisions waiting as one
+   numbered list.

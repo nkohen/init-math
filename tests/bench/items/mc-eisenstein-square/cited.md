@@ -1,0 +1,2 @@
+- Eisenstein's criterion (Dummit and Foote, Abstract Algebra, 3rd ed., §9.4): let f = a_n x^n + a_(n−1) x^(n−1) + ⋯ + a_0 ∈ Z[x] with n ≥ 1, and let p be a prime such that p does not divide a_n, p divides a_i for every i < n, and p^2 does not divide a_0. Then f is irreducible over Q.
+- Degree of a simple extension (Dummit and Foote, §13.1): if α is a root of a polynomial g irreducible over Q, then [Q(α) : Q] = deg g.

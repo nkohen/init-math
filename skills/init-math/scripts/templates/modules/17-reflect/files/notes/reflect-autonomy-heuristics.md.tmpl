@@ -11,22 +11,25 @@ as passes happen.
 ("AUTO-n" in a journal line means the n-th numbered clause below.)
 
 1. **Additive and dismissible** — an advisory nudge, a scan or linter that only reports,
-   a selftest, an edit to a template, a skill, a discipline doc, an agent file or the
+   a selftest, an edit to a template, a skill, a discipline doc or the
    GLOSSARY. Never a blocking check on a path agents hit often.
 2. **Narrow** — it fires only on the friction's own pattern; it adds no check to every
    commit or every turn.
 3. **A repair or a recurrence** — it repairs an existing mechanism (a false positive
    narrowed, a pattern widened, a bug fixed), or it answers a friction that recurred **at
    least twice** despite existing prose. Never a new rule inferred from one incident.
-4. **Tested and reversible** — self-tested through its real entry point (all four branches
-   for a hook, [hook authoring](../docs/discipline/hook-authoring.md)) and undone by
-   reverting one commit.
-5. **When in doubt, nudge more rather than less** — a dismissible nudge that fires a little
-   too often is cheaper than a missed failure; do not add "only when confident" exemptions.
+4. **Tested, replayed and reversible** — self-tested through its real entry point (all four
+   branches for a hook, [hook authoring](../docs/discipline/hook-authoring.md)), replayed on
+   the logged case once without and once with it (a script's selftest on the case counts),
+   and undone by reverting one commit. A case that cannot be rerun, or a replay that shows
+   no change, makes the fix ASK (`bin/journal --applied` refuses it).
+5. **Keep nudges proportional and narrow** — widen a genuine check rather than suppressing it,
+   but weigh alert fatigue and false-positive noise instead of firing blindly on every turn.
 
 ## ASK: propose with the tradeoff, do not apply, when ANY holds
 
-1. It edits **AGENTS.md**{{#if harness.coordinator_file}} or **{{harness.coordinator_file}}**{{/if}} beyond a one-line pointer to a doc that carries the rule.
+1. It edits an **agent file**, or edits **AGENTS.md**{{#if harness.coordinator_file}} or **{{harness.coordinator_file}}**{{/if}} beyond a one-line pointer to a doc that carries the rule.
+   Even the pointer names what it cuts there, or why the file may grow.
 2. It **widens what runs unattended or what an agent may do**: permissions, allowlists,
    settings, anything an injected instruction could ride on.
 3. It **adds automatic or scheduled behaviour** (a cadence, an end-of-turn hook that acts

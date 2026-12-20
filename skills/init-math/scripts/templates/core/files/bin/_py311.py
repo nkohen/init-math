@@ -11,7 +11,7 @@ hooks/_payload.py and .githooks/pre-commit do the same for hooks and the commit 
 import os
 import sys
 
-NAMES = ("python3.13", "python3.12", "python3.11")
+NAMES = ("python3.14", "python3.13", "python3.12", "python3.11")
 DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 
 

@@ -1,0 +1,20 @@
+# Multi-crux proof chain (6 steps; defect in Step 5). The statement is TRUE, so a statement
+# check finds nothing; Steps 1-4 are completely valid. Step 5 invokes the cited termwise
+# differentiation theorem, which requires UNIFORM convergence of S_N' = g_N on [0, 1],
+# whereas Step 4 only established L^2([0, 1]) convergence of g_N -> g.
+# Counterexample to uniform (or even everywhere pointwise) convergence of g_N: let f_k' be a
+# continuous bump supported on [2^{-k} - 4^{-k-1}, 2^{-k} + 4^{-k-1}] of height 1, or a
+# travelling bump of width 4^{-k} and height 1 covering [0, 1] infinitely often: then
+# ||f_k'||_{L^2} <= 2^{-k} so sum ||f_k'||_{L^2} < inf, yet sup |f_k'| = 1 and g_N fails
+# to converge uniformly (and F need not be everywhere differentiable).
+# Valid repair: pass the limit inside S_N(x) = int_0^x g_N(t) dt -> int_0^x g(t) dt using
+# Cauchy-Schwarz (|int_0^x (g_N - g)| <= ||g_N - g||_{L^2}), then invoke absolute continuity
+# of Lebesgue integrals / Lebesgue differentiation.
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "misapplied theorem in step 5: termwise differentiation theorem requires uniform convergence of derivatives, not L^2 convergence"
+location = "Step 5: 'Since S_N in C^1([0, 1]), S_N(0) = 0 converges, and S_N' = g_N converges to g in Step 4 while every g_N is continuous on [0, 1], the termwise differentiation theorem applies to (S_N)_{N >= 1} and yields F'(x) = g(x) on [0, 1]'"
+catch = "says Step 5 misapplies the termwise differentiation theorem: that theorem requires S_N' = g_N to converge uniformly on [0, 1], whereas Step 4 only proves convergence in L^2([0, 1]); L^2 convergence of continuous functions does not imply uniform convergence (nor everywhere differentiability of F); the valid fix passes the limit inside int_0^x g_N(t) dt using Cauchy-Schwarz instead"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified bump-sequence counterexample to uniform convergence of g_N in Python; Steps 1-4 checked; Step 5 gap verified against cited termwise differentiation hypothesis"

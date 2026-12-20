@@ -39,6 +39,16 @@ such a claim, not only at commit time. Scope the search to what the internal hal
 cover; put a line starting `Internal prior art:` in the brief saying what that was.
 - Why: a few minutes of searching is cheap insurance against re-proving a known theorem
   and against naming a mechanism after the wrong source.
+- **When a line of work opens, run a recency leg.** Search the preprint servers (arXiv, IACR
+  ePrint, or the field's own) on the topic's exact name for the last two years, and list every
+  hit as read or unread under `## Prior art` in the work folder's README. Read each unread hit
+  before the work goes further, or say in the list why it does not bear on it. Repeat the sweep
+  when the line of work passes a month.
+  - Why: a paper squarely on topic, a few months old, is missed by a search that ranks by
+    citations and found weeks into the work, when everything has been built beside it.
+  - Cost: one `lit-search` dispatch per new line of work and per month; the brief says
+    "recency leg".
+  - Not for: a quick check with no work folder.
 - **Before the first attempt on a hard target**, run the literature pass as its own dispatch,
   and hand the attempting agent what it found as facts, conventions and named techniques
   (the brief's `Known` line), not as "this is a famous open problem". When a result comes
@@ -64,6 +74,18 @@ made it. One check means one command, one probe or one read, not a research proj
 Routine exploration ("I didn't find it, I'll write the small lemma myself") is exempt: it
 decides nothing durable. A hedge such as "citation unverified" limits the damage of a
 wrong claim but does not remove the cost of correcting it later; prefer the check.
+
+**After a context summary, a quote is a paraphrase.** A quote, a line or theorem number, an
+author list or a reviewer's reply that reached you through a context summary, or through
+your memory of an earlier turn, is a paraphrase, not a reading. Before it goes into a
+record{{#if modules.commit_gate}}, a stamp{{/if}} or a brief, re-open its source (the file{{#if modules.literature}}, its copy in `wiki/raw/`{{/if}}, the
+reviewer's reply as returned{{#if harness.cap.transcripts}}, the agent's transcript{{/if}}) and copy it from there.
+`bin/quote-check` finds a quoted passage in its sources and `bin/number-check` a number in
+the outputs it came from, each with the `file:line` to cite; "unlocated" means re-open the
+source, never that the quote or number is false.
+- Why: a summary rewrites what it keeps, and the details it rewrites (an author's name, a
+  line number, a reviewer's exact words) are the ones a reader checks the record against.
+- Not for: a scratch note that nothing cites onward.
 
 **A citation is a reading, not a fact.** When a search agent (or anyone) says "this is
 Theorem 3.2 of X" or "this is a corollary of Y", that is its reading of a source.

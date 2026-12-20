@@ -1,0 +1,672 @@
+#!/usr/bin/env python3
+"""Lint a proof plan (work/<slug>/plan.md) and say whether a worker may start on it.
+
+selftest: yes
+
+A long proof gets a plan before any worker starts (the proof-plan skill): the goal, each
+intermediate statement with what it uses, and the assembly (how the goal follows from the
+steps). Its self-critique (which steps are key, is any as hard as the goal), its review
+record and its change log are kept apart in plan-critique.md, so the plan's reviewer reads
+the plan without the author's judgment or its history.
+
+Usage:
+  bin/plan-check                       lint every work/*/plan.md
+  bin/plan-check PATH [PATH ...]       lint these plans (a plan.md, or its work folder)
+  bin/plan-check --ready PATH [--step N]
+                                       also require a review on the plan's current text, and
+                                       step N present and not struck: exit 0 means a worker
+                                       may be briefed on it
+  bin/plan-check --users N[,M] PATH    the steps that use N (directly or through other
+                                       steps), and whether the assembly does: the scope of the
+                                       re-review after an edit to N
+  bin/plan-check --reviewed PATH --by REVIEWER --verdict WORD
+                                       record a passing review on the plan's current text
+                                       (only in a project without bin/gate-stamp; with it,
+                                       stamp the review there)
+  bin/plan-check --root DIR ...        read the project at DIR (default: this script's project)
+  bin/plan-check --selftest
+
+The plan's form (docs/templates/proof-plan.md):
+  ## Goal         the statement to prove, word for word from its source
+  ## Steps        one `### <n>. <name>` heading per step, each with
+                    statement: <the precise statement>
+                    uses: [<step numbers>, <C<nnn>@<status>>, <a file path>]   ([] for none)
+                    status: struck YYYY-MM-DD <why>    (only to strike a step; default open)
+  ## Assembly     a `uses:` line, then the argument that the goal follows from those steps
+The critique (plan-critique.md, beside the plan): a `key: [<n>, ...]` line, and under
+`## As hard as the goal?` one line `- <n>: <answer>` per key step.
+
+FAIL (exit 1): a step with no statement or no `uses:` line, an unfilled `<...>` slot, a use
+that names no step, ledger entry or file, a cycle, a step or assembly that uses a struck step,
+no assembly or an empty one, no critique, no key step, a key step with no as-hard answer.
+WARN: a step the assembly does not reach (directly or through other steps).
+Review: with bin/gate-stamp in the project, a passing proof-referee stamp on the plan's
+current text; without it, the critique's `reviewed:` line (written by --reviewed), whose hash
+must match the plan's text. An edit after the review makes the plan not ready until it is
+reviewed again.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import datetime
+import hashlib
+import importlib.machinery
+import importlib.util
+import re
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+STEP_HEAD = re.compile(r"^###\s+(\d+)\.?\s*(.*?)\s*$")
+SECTION = re.compile(r"^##\s+(.*?)\s*$")
+FIELD = re.compile(r"^\s*(?:[-*]\s*)?[`*_]*(statement|uses|status|key)[`*_]*\s*:\s*(.*)$", re.I)
+SLOT = re.compile(r"<[^<>\n]{2,}>")
+CONJ = re.compile(r"^(C\d{3})(?:@[a-z-]+(?:/r\d+)?)?$")
+REVIEWED = re.compile(r"^reviewed:[ \t]*(.*)$", re.M)
+HASH = re.compile(r"#([0-9a-f]{12})\b")
+REFEREE = "proof-referee"
+CRITIQUE = "plan-critique.md"
+
+
+def strip_comments(text: str) -> str:
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def split_front(text: str) -> tuple[str, str]:
+    """(front matter including its fences, the rest)."""
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end >= 0:
+            nl = text.find("\n", end + 4)
+            cut = len(text) if nl < 0 else nl + 1
+            return text[:cut], text[cut:]
+    return "", text
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def id_list(val: str) -> list[str]:
+    val = re.sub(r"\s+#.*$", "", val).strip()
+    return [v.strip().strip("`'\"") for v in val.strip("[] ").split(",") if v.strip()]
+
+
+def sections(body: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    cur = None
+    for line in body.splitlines():
+        m = SECTION.match(line)
+        if m and not line.startswith("###"):
+            cur = m.group(1).strip().lower()
+            out[cur] = []
+        elif cur is not None:
+            out[cur].append(line)
+    return out
+
+
+def parse_steps(lines: list[str]) -> tuple[list[dict], list[str]]:
+    steps: list[dict] = []
+    stray: list[str] = []
+    cur = None
+    field = None
+    for line in lines:
+        m = STEP_HEAD.match(line)
+        if m:
+            cur = {"n": int(m.group(1)), "name": m.group(2), "fields": {}}
+            steps.append(cur)
+            field = None
+            continue
+        if line.startswith("###"):
+            stray.append(line.strip())
+            cur = None
+            continue
+        if cur is None:
+            continue
+        f = FIELD.match(line)
+        if f and f.group(1).lower() in ("statement", "uses", "status"):
+            field = f.group(1).lower()
+            cur["fields"][field] = f.group(2).strip()
+        elif field == "statement" and line.strip():
+            cur["fields"]["statement"] += " " + line.strip()
+    return steps, stray
+
+
+def parse_plan(text: str) -> dict:
+    body = strip_comments(split_front(text)[1])
+    secs = sections(body)
+    steps, stray = parse_steps(secs.get("steps", []))
+    asm = secs.get("assembly")
+    asm_uses = None
+    asm_words = 0
+    if asm is not None:
+        for line in asm:
+            f = FIELD.match(line)
+            if f and f.group(1).lower() == "uses" and asm_uses is None:
+                asm_uses = f.group(2).strip()
+            else:
+                asm_words += len(line.split())
+    goal = " ".join(" ".join(secs.get("goal", [])).split())
+    return {"goal": goal, "steps": steps, "stray": stray, "has_steps": "steps" in secs,
+            "assembly": asm is not None, "asm_uses": asm_uses, "asm_words": asm_words}
+
+
+def conj_dir(root: Path) -> Path:
+    try:
+        with open(root / "project.toml", "rb") as f:
+            cfg = tomllib.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    return root / str(cfg.get("conjectures", {}).get("dir", "wiki/conjectures"))
+
+
+def status_of(step: dict) -> str:
+    return (step["fields"].get("status") or "open").split()[0].lower()
+
+
+def resolve(root: Path, ref: str, nums: set) -> str:
+    """'' when the use names something that exists, else why not."""
+    if re.fullmatch(r"\d+", ref):
+        return "" if int(ref) in nums else f"names step {ref}, which the plan does not have"
+    m = CONJ.match(ref)
+    if m:
+        d = conj_dir(root)
+        if not d.is_dir():
+            return f"names {m.group(1)}, but the project has no conjecture ledger"
+        return "" if any(d.glob(f"{m.group(1)}-*.md")) else f"names {m.group(1)}, which has no file"
+    if "/" in ref or re.search(r"\.(md|tex|lean|py)$", ref):
+        path = ref.split("#", 1)[0]
+        return "" if (root / path).exists() else f"names {path}, which does not exist"
+    return f"names {ref!r}: not a step number, a C<nnn> entry or a file path"
+
+
+def step_graph(plan: dict) -> dict[int, list[int]]:
+    return {s["n"]: [int(u) for u in id_list(s["fields"].get("uses", "")) if re.fullmatch(r"\d+", u)]
+            for s in plan["steps"]}
+
+
+def users_of(plan: dict, targets: set) -> tuple[list[int], bool]:
+    """Steps that use any of targets, directly or through other steps; and whether the
+    assembly does."""
+    g = step_graph(plan)
+    found = set(targets)
+    changed = True
+    while changed:
+        changed = False
+        for n, deps in g.items():
+            if n not in found and found.intersection(deps):
+                found.add(n)
+                changed = True
+    asm = {int(u) for u in id_list(plan["asm_uses"] or "") if re.fullmatch(r"\d+", u)}
+    return sorted(found - set(targets)), bool(asm & found)
+
+
+def lint(root: Path, path: Path) -> tuple[list[str], list[str]]:
+    fails: list[str] = []
+    warns: list[str] = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        return [f"cannot read: {e}"], []
+    plan = parse_plan(text)
+    if not plan["goal"]:
+        fails.append("no `## Goal` statement")
+    elif SLOT.search(plan["goal"]):
+        fails.append("the goal still has an unfilled <...> slot")
+    if not plan["steps"]:
+        fails.append("no steps (`## Steps`, one `### <n>. <name>` heading each)")
+    for line in plan["stray"]:
+        fails.append(f"heading {line!r} under Steps is not `### <n>. <name>`")
+    nums = [s["n"] for s in plan["steps"]]
+    for n in sorted({n for n in nums if nums.count(n) > 1}):
+        fails.append(f"step {n} appears more than once")
+    numset = set(nums)
+    struck = {s["n"] for s in plan["steps"] if status_of(s) == "struck"}
+    for s in plan["steps"]:
+        n, f = s["n"], s["fields"]
+        if status_of(s) not in ("open", "struck"):
+            fails.append(f"step {n}: status {f.get('status')!r} is not open or struck <date> <why> (a proved "
+                         "step goes in the work folder's README: an edit here needs a re-review)")
+        if not f.get("statement"):
+            fails.append(f"step {n}: no `statement:`")
+        elif SLOT.search(f["statement"]):
+            fails.append(f"step {n}: the statement still has an unfilled <...> slot")
+        if "uses" not in f:
+            fails.append(f"step {n}: no `uses:` line (write `uses: []` when it uses nothing)")
+            continue
+        refs = id_list(f["uses"])
+        for ref in refs:
+            if SLOT.search(ref):
+                fails.append(f"step {n}: uses an unfilled <...> slot")
+                continue
+            why = resolve(root, ref, numset)
+            if why:
+                fails.append(f"step {n}: uses {ref}: {why}")
+            elif ref.isdigit() and int(ref) == n:
+                fails.append(f"step {n}: uses itself")
+            elif ref.isdigit() and int(ref) in struck and n not in struck:
+                fails.append(f"step {n}: uses step {ref}, which is struck")
+    # cycles
+    g = step_graph(plan)
+    state: dict[int, int] = {}
+
+    def visit(v: int, trail: list[int]) -> list[int] | None:
+        state[v] = 1
+        for w in g.get(v, []):
+            if w == v or w not in g:
+                continue
+            if state.get(w) == 1:
+                return trail + [v, w]
+            if not state.get(w):
+                hit = visit(w, trail + [v])
+                if hit:
+                    return hit
+        state[v] = 2
+        return None
+
+    for v in sorted(g):
+        if not state.get(v):
+            cyc = visit(v, [])
+            if cyc:
+                fails.append("a cycle of uses: " + " -> ".join(str(x) for x in cyc[cyc.index(cyc[-1]):]))
+                break
+    # assembly
+    if not plan["assembly"]:
+        fails.append("no `## Assembly` (how the goal follows from the steps)")
+    else:
+        if plan["asm_uses"] is None:
+            fails.append("the assembly has no `uses:` line")
+        else:
+            for ref in id_list(plan["asm_uses"]):
+                why = "unfilled <...> slot" if SLOT.search(ref) else resolve(root, ref, numset)
+                if why:
+                    fails.append(f"assembly: uses {ref}: {why}")
+                elif ref.isdigit() and int(ref) in struck:
+                    fails.append(f"assembly: uses step {ref}, which is struck")
+        if plan["asm_words"] < 8:
+            fails.append("the assembly has no argument (how the goal follows from the steps it uses)")
+    if plan["asm_uses"] is not None:
+        asm = {int(u) for u in id_list(plan["asm_uses"]) if u.isdigit()}
+        reach = set(asm)
+        stack = list(asm)
+        while stack:
+            for w in g.get(stack.pop(), []):
+                if w not in reach:
+                    reach.add(w)
+                    stack.append(w)
+        for n in nums:
+            if n not in reach and n not in struck:
+                warns.append(f"step {n} is not used by the assembly, directly or through other steps")
+    # critique
+    cpath = path.parent / CRITIQUE
+    if not cpath.is_file():
+        fails.append(f"no {CRITIQUE} beside the plan (key steps and the self-critique)")
+    else:
+        ctext = strip_comments(cpath.read_text(encoding="utf-8"))
+        keys: list[str] = []
+        for line in ctext.splitlines():
+            f = FIELD.match(line)
+            if f and f.group(1).lower() == "key":
+                keys = id_list(f.group(2))
+                break
+        keyn = [int(k) for k in keys if k.isdigit()]
+        if not keyn:
+            fails.append(f"{CRITIQUE}: no `key: [<n>, ...]` line naming a step")
+        for k in keys:
+            if not k.isdigit() or int(k) not in numset:
+                fails.append(f"{CRITIQUE}: key {k} is not a step of the plan")
+        hard = sections(ctext).get("as hard as the goal?", [])
+        answered = {}
+        for line in hard:
+            m = re.match(r"^\s*[-*]\s*(?:step\s*)?(\d+)\s*[:.)—-]\s*(.*)$", line, re.I)
+            if m:
+                answered[int(m.group(1))] = m.group(2).strip()
+        for k in keyn:
+            a = answered.get(k, "")
+            if not a or SLOT.search(a) or len(a.split()) < 3:
+                fails.append(f"{CRITIQUE}: key step {k} has no answer under `## As hard as the goal?`")
+    return fails, warns
+
+
+def load_gate_stamp(root: Path):
+    src = root / "bin" / "gate-stamp"
+    if not src.is_file():
+        return None
+    try:
+        loader = importlib.machinery.SourceFileLoader("_gate_stamp_for_plan", str(src))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001 - a broken gate-stamp is reported as no review
+        return False
+
+
+def review_problem(root: Path, path: Path) -> str:
+    """'' when the plan's current text has a passing review, else what is missing."""
+    gs = load_gate_stamp(root)
+    try:
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    if gs is False:
+        return "bin/gate-stamp could not be loaded, so the plan's review cannot be read"
+    if gs is not None:
+        try:
+            # Compare on the whole text: the referee's stamps are otherwise keyed to stated
+            # results and proof blocks, which a plan's step statements are not.
+            gs.statement_key = lambda *_a, **_k: None
+            ok = gs.valid(root, REFEREE, rel, gs.blob_of(root, rel))
+        except Exception as e:  # noqa: BLE001
+            return f"the plan's review stamps could not be read ({e})"
+        return "" if ok else (f"no passing {REFEREE} stamp on the plan's current text: review it "
+                              f"(or the changed steps) and stamp it with bin/gate-stamp")
+    cpath = path.parent / CRITIQUE
+    ctext = strip_comments(cpath.read_text(encoding="utf-8")) if cpath.is_file() else ""
+    m = REVIEWED.search(ctext)
+    line = m.group(1).strip() if m else ""
+    if not line:
+        return "the plan has not been reviewed (no `reviewed:` line in its critique): review it, then bin/plan-check --reviewed"
+    h = HASH.search(line)
+    if not h or h.group(1) != text_hash(path.read_text(encoding="utf-8")):
+        return "the plan changed after its review: re-review the changed steps, then bin/plan-check --reviewed"
+    return ""
+
+
+def dispatch_problems(root: Path, path: Path, step: int | None = None) -> list[str]:
+    """What stops a worker being briefed on this plan (and step); [] when it may start."""
+    if not path.is_file():
+        return [f"{path} does not exist"]
+    fails, _ = lint(root, path)
+    out = [f"the plan does not pass bin/plan-check: {fails[0]}" + (f" (and {len(fails) - 1} more)" if len(fails) > 1 else "")] if fails else []
+    rp = review_problem(root, path)
+    if rp:
+        out.append(rp)
+    if step is not None:
+        plan = parse_plan(path.read_text(encoding="utf-8"))
+        st = [s for s in plan["steps"] if s["n"] == step]
+        if not st:
+            out.append(f"the plan has no step {step}")
+        elif status_of(st[0]) == "struck":
+            out.append(f"step {step} is struck")
+    return out
+
+
+def record_review(root: Path, path: Path, by: str, verdict: str) -> int:
+    if (root / "bin" / "gate-stamp").is_file():
+        print("this project stamps reviews with bin/gate-stamp: run "
+              f"`bin/gate-stamp {REFEREE} {path} <VERDICT> -` with the reviewer's reply", file=sys.stderr)
+        return 2
+    fails, _ = lint(root, path)
+    if fails:
+        print("the plan does not pass the lint; fix it first:\n  " + "\n  ".join(fails), file=sys.stderr)
+        return 1
+    try:
+        with open(root / "project.toml", "rb") as f:
+            words = tomllib.load(f).get("gates", {}).get("verdicts", {}).get(by)
+    except (OSError, ValueError):
+        words = None
+    if isinstance(words, list) and verdict.upper() not in [str(w).upper() for w in words]:
+        print(f"{verdict} is not a passing verdict of {by} ({', '.join(words)}): record nothing, "
+              "fix the plan and review it again", file=sys.stderr)
+        return 1
+    line = f"reviewed: {datetime.date.today().isoformat()} {by} {verdict} #{text_hash(path.read_text(encoding='utf-8'))}"
+    cpath = path.parent / CRITIQUE
+    ctext = cpath.read_text(encoding="utf-8")
+    if REVIEWED.search(ctext):
+        ctext = REVIEWED.sub(lambda _m: line, ctext, count=1)
+    else:
+        head, sep, rest = ctext.partition("\n")
+        ctext = head + "\n\n" + line + "\n" + (rest if sep else "")
+    cpath.write_text(ctext, encoding="utf-8")
+    print(f"{cpath}: {line}")
+    return 0
+
+
+def plan_paths(root: Path, args: list[str]) -> list[Path]:
+    if not args:
+        return sorted(root.glob("work/*/plan.md"))
+    out = []
+    for a in args:
+        p = Path(a)
+        p = p if p.is_absolute() else root / p
+        out.append(p / "plan.md" if p.is_dir() else p)
+    return out
+
+
+def report(root: Path, paths: list[Path]) -> int:
+    if not paths:
+        print("no plans (work/*/plan.md)")
+        return 0
+    bad = 0
+    for p in paths:
+        try:
+            rel = p.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = str(p)
+        fails, warns = lint(root, p)
+        for f in fails:
+            print(f"FAIL  {rel}: {f}")
+        for w in warns:
+            print(f"WARN  {rel}: {w}")
+        if not fails:
+            rp = review_problem(root, p) if p.is_file() else ""
+            print(f"ok    {rel}" + (f" (not ready for workers: {rp})" if rp else " (reviewed on its current text)"))
+        bad += bool(fails)
+    return 1 if bad else 0
+
+
+# --- selftest ------------------------------------------------------------------------------
+
+GOOD = """---
+target: C001
+---
+# Plan: every widget is round
+
+## Goal
+
+Every widget of rank at least 2 is round.
+
+## Steps
+
+### 1. Base case
+statement: every widget of rank 2 is round.
+uses: []
+
+### 2. Reduction
+statement: a widget of rank r + 1 has a quotient of rank r with the same boundary.
+uses: [wiki/known-results/quotients.md]
+
+### 3. Lifting
+statement: if a quotient of a widget is round and has the same boundary, the widget is round.
+uses: [2, C002@proved]
+status: open
+
+## Assembly
+
+uses: [1, 3]
+Induction on the rank: step 1 is the base case, and steps 2 and 3 carry roundness from rank r
+to rank r + 1.
+"""
+
+CRIT = """# Self-critique
+
+key: [3]
+
+## As hard as the goal?
+
+- 3: no; it is a statement about one quotient map, where the goal is about all ranks.
+"""
+
+
+def selftest() -> int:
+    failed = 0
+
+    def expect(label: str, cond: bool, detail: str = "") -> None:
+        nonlocal failed
+        print(f"{'ok  ' if cond else 'FAIL'} {label}" + (f": {detail}" if not cond and detail else ""))
+        failed += not cond
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "wiki/known-results").mkdir(parents=True)
+        (root / "wiki/known-results/quotients.md").write_text("q\n", encoding="utf-8")
+        (root / "wiki/conjectures").mkdir(parents=True)
+        (root / "wiki/conjectures/C002-x.md").write_text("---\nid: C002\n---\n", encoding="utf-8")
+        w = root / "work/widgets"
+        w.mkdir(parents=True)
+        plan = w / "plan.md"
+
+        def check(text: str, crit: str | None = CRIT) -> tuple[list[str], list[str]]:
+            plan.write_text(text, encoding="utf-8")
+            c = w / CRITIQUE
+            if crit is None:
+                if c.exists():
+                    c.unlink()
+            else:
+                c.write_text(crit, encoding="utf-8")
+            return lint(root, plan)
+
+        f, wr = check(GOOD)
+        expect("a complete plan passes", not f and not wr, "; ".join(f + wr))
+        f, _ = check(GOOD.replace("uses: [wiki/known-results/quotients.md]\n", ""))
+        expect("a step with no uses line fails", any("step 2: no `uses:`" in x for x in f), str(f))
+        f, _ = check(GOOD.replace("statement: every widget of rank 2 is round.", "statement: <the statement>"))
+        expect("an unfilled slot fails", any("step 1" in x and "slot" in x for x in f), str(f))
+        f, _ = check(GOOD.replace("uses: [2, C002@proved]", "uses: [2, 7]"))
+        expect("a use of a missing step fails", any("step 7" in x for x in f), str(f))
+        f, _ = check(GOOD.replace("uses: [2, C002@proved]", "uses: [2, C009@open]"))
+        expect("a use of a missing ledger entry fails", any("C009" in x for x in f), str(f))
+        f, _ = check(GOOD.replace("uses: [wiki/known-results/quotients.md]", "uses: [3]"))
+        expect("a cycle fails", any("cycle" in x for x in f), str(f))
+        f, _ = check(GOOD.replace("statement: a widget of rank r + 1",
+                                  "status: struck 2026-01-02 false at rank 3\nstatement: a widget of rank r + 1"))
+        expect("a use of a struck step fails", any("step 3: uses step 2, which is struck" in x for x in f), str(f))
+        f, _ = check(GOOD.replace("status: open", "status: proved work/widgets/s3.md"))
+        expect("a proved status in the plan fails", any("step 3: status" in x for x in f), str(f))
+        f, _ = check(GOOD.split("## Assembly")[0])
+        expect("no assembly fails", any("no `## Assembly`" in x for x in f), str(f))
+        f, wr = check(GOOD.replace("uses: [1, 3]", "uses: [3]"))
+        expect("a step the assembly does not reach is a warning", not f and any("step 1" in x for x in wr),
+               str(f + wr))
+        f, _ = check(GOOD, crit=None)
+        expect("no critique fails", any(CRITIQUE in x for x in f), str(f))
+        f, _ = check(GOOD, crit=CRIT.replace("- 3: no; it is a statement about one quotient map, where the goal "
+                                             "is about all ranks.", "- 3: <answer>"))
+        expect("a key step with no as-hard answer fails", any("key step 3" in x for x in f), str(f))
+        f, _ = check(GOOD, crit=CRIT.replace("key: [3]", "key: [4]"))
+        expect("a key that is not a step fails", any("key 4" in x for x in f), str(f))
+
+        # review without bin/gate-stamp: the reviewed line and its hash
+        check(GOOD)
+        expect("an unreviewed plan is not ready",
+               any("not been reviewed" in x for x in dispatch_problems(root, plan, 3)))
+        rc = record_review(root, plan, REFEREE, "CLEAN")
+        expect("--reviewed writes the line in the critique",
+               rc == 0 and "reviewed: " in (w / CRITIQUE).read_text(encoding="utf-8")
+               and "reviewed" not in plan.read_text(encoding="utf-8"))
+        expect("the critique with its review line still passes", lint(root, plan) == ([], []),
+               str(lint(root, plan)))
+        expect("a reviewed plan is ready for step 3", dispatch_problems(root, plan, 3) == [],
+               str(dispatch_problems(root, plan, 3)))
+        expect("a missing step is not ready", any("no step 9" in x for x in dispatch_problems(root, plan, 9)))
+        plan.write_text(plan.read_text(encoding="utf-8").replace("is round.\nuses: []", "is round and flat.\nuses: []"),
+                        encoding="utf-8")
+        expect("an edit after the review makes it not ready",
+               any("changed after its review" in x for x in dispatch_problems(root, plan, 3)))
+        (root / "project.toml").write_text('[gates.verdicts]\nproof-referee = ["CLEAN", "MINOR"]\n', encoding="utf-8")
+        expect("a failing verdict is not recorded", record_review(root, plan, REFEREE, "NEEDS-WORK") == 1)
+
+        # users: the re-review scope
+        p = parse_plan(GOOD)
+        expect("users of step 2 are 3 and the assembly", users_of(p, {2}) == ([3], True), str(users_of(p, {2})))
+        expect("users of step 1: the assembly only", users_of(p, {1}) == ([], True), str(users_of(p, {1})))
+
+        # review with bin/gate-stamp: its valid() decides
+        (root / "bin").mkdir()
+        gs = root / "bin/gate-stamp"
+        gs.write_text("def blob_of(root, rel):\n    return 'b'\n"
+                      "def statement_key(root, gate, rel):\n    return 'same key after any edit'\n"
+                      "def valid(root, gate, rel, blob, kind='review'):\n"
+                      "    return (root / 'ok').exists() and gate == 'proof-referee' and statement_key(root, gate, rel) is None\n",
+                      encoding="utf-8")
+        check(GOOD)
+        expect("with gate-stamp, no stamp: not ready",
+               any("no passing proof-referee stamp" in x for x in dispatch_problems(root, plan, 3)))
+        (root / "ok").write_text("", encoding="utf-8")
+        expect("with gate-stamp, a passing stamp: ready", dispatch_problems(root, plan, 3) == [],
+               str(dispatch_problems(root, plan, 3)))
+        expect("--reviewed refuses when gate-stamp exists", record_review(root, plan, REFEREE, "CLEAN") == 2)
+
+    print("plan-check selftest: " + ("all passed" if not failed else f"{failed} failed"))
+    return 1 if failed else 0
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__)
+        return 0
+    if "--selftest" in argv:
+        return selftest()
+    root = Path(__file__).resolve().parent.parent
+    args = list(argv)
+
+    def take(flag: str, need: bool = True) -> str | None:
+        if flag not in args:
+            return None
+        i = args.index(flag)
+        if i + 1 >= len(args) or (need and args[i + 1].startswith("--")):
+            raise SystemExit(f"plan-check: {flag} needs a value; see --help")
+        v = args[i + 1]
+        del args[i:i + 2]
+        return v
+
+    r = take("--root")
+    if r:
+        root = Path(r).resolve()
+    step = take("--step")
+    by = take("--by")
+    verdict = take("--verdict")
+    users = take("--users")
+    reviewed = take("--reviewed")
+    ready = take("--ready")
+    for a in args:
+        if a.startswith("-"):
+            print(f"unknown option {a}; see --help", file=sys.stderr)
+            return 2
+    if reviewed:
+        if not (by and verdict):
+            print("--reviewed needs --by REVIEWER and --verdict WORD", file=sys.stderr)
+            return 2
+        return record_review(root, plan_paths(root, [reviewed])[0], by, verdict)
+    if ready:
+        if step is not None and not step.isdigit():
+            print("--step needs a step number", file=sys.stderr)
+            return 2
+        path = plan_paths(root, [ready])[0]
+        probs = dispatch_problems(root, path, int(step) if step else None)
+        for pr in probs:
+            print(f"NOT READY  {pr}")
+        if not probs:
+            print("READY" + (f": step {step} may be briefed" if step else ""))
+        return 1 if probs else 0
+    if users:
+        if not args:
+            print("--users needs a plan path and step numbers: --users N[,M] PATH", file=sys.stderr)
+            return 2
+        nums = {int(x) for x in users.split(",") if x.strip().isdigit()}
+        path = plan_paths(root, args[:1])[0]
+        found, asm = users_of(parse_plan(path.read_text(encoding="utf-8")), nums)
+        print("steps that use them: " + (", ".join(str(n) for n in found) or "none"))
+        print("the assembly uses them: " + ("yes" if asm else "no"))
+        return 0
+    return report(root, plan_paths(root, args))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

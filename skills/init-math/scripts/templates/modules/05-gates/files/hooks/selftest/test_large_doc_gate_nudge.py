@@ -54,6 +54,14 @@ class LargeDocGateNudge(unittest.TestCase):
         self.assertEqual(self.run_hook(p).returncode, 0)
         self.assertTrue((self.root / "logs" / "nudges.jsonl").exists())
 
+    # 2b. a reworded re-issue in the same session proceeds: the key is reviewer + document
+    def test_reworded_reissue(self):
+        def sess(prompt):
+            return spawn("cold-reader", prompt).replace('"cwd"', '"session_id": "s9", "cwd"')
+        self.assertEqual(self.run_hook(sess("Read notes/big.md as a newcomer.")).returncode, 2)
+        r = self.run_hook(sess("Read all of notes/big.md as a newcomer would: the whole text."))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     # 2a. a brief kept in a file is read; its Reviewed: line names the target; a path in a
     # "do not open" clause is not one
     def test_brief_file(self):

@@ -45,6 +45,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_LIMIT = 32 * 1024
+AGENTS_LIMIT_AG = 24_000  # Antigravity skips rules over 24,000 bytes
+AGENTS_TIERS = {"inherit", "pro", "flash", "flash_lite"}
+DEFAULT_SINGLE_HARNESS = frozenset({"skill-log.py", "antigravity-drain.py"})
 
 
 def _scale() -> float:
@@ -153,6 +156,137 @@ def procedures_check(root: Path) -> None:
           "reads at session start; restore it from git (git log -- notes/procedures.md)")
 
 
+def _check_antigravity_files(root: Path) -> None:
+    """Validate .agents/hooks.json and .agents/plugins/*-agents/{plugin.json,agents/*.md}."""
+    import re
+    hf = root / ".agents" / "hooks.json"
+    try:
+        data = json.loads(hf.read_text(encoding="utf-8"))
+        ok_json = (isinstance(data, dict) and bool(data)
+                   and all(isinstance(v, dict) for v in data.values()))
+        hooks_map = data if ok_json else None
+    except (OSError, ValueError):
+        hooks_map, ok_json = None, False
+    if not ok_json:
+        check(".agents/hooks.json valid", False, "invalid JSON or missing top-level hook group map")
+    else:
+        missing: list[str] = []
+        cmds: list[str] = []
+        for _key, by_ev in hooks_map.items():
+            if not isinstance(by_ev, dict):
+                continue
+            for _ev, items in by_ev.items():
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    if isinstance(item.get("command"), str):
+                        cmds.append(item["command"])
+                    for sub in item.get("hooks") or []:
+                        if isinstance(sub, dict) and isinstance(sub.get("command"), str):
+                            cmds.append(sub["command"])
+        for c in cmds:
+            m = re.search(r"(?:\.\./)?hooks/([A-Za-z0-9_.-]+\.py)\b", c)
+            if m and not (root / "hooks" / m.group(1)).is_file():
+                missing.append(m.group(1))
+        check(".agents/hooks.json valid", not missing,
+              f"missing hook script(s): {', '.join(sorted(set(missing)))}" if missing else "")
+
+    pdir = root / ".agents" / "plugins"
+    plugs = sorted(pdir.glob("*-agents")) if pdir.is_dir() else []
+    bad_plugs: list[str] = []
+    for plug in plugs:
+        pj = plug / "plugin.json"
+        try:
+            meta = json.loads(pj.read_text(encoding="utf-8"))
+            if not (isinstance(meta, dict) and meta.get("name") and meta.get("version")):
+                bad_plugs.append(f"{pj.relative_to(root)}: missing name or version")
+        except (OSError, ValueError) as e:
+            bad_plugs.append(f"{pj.relative_to(root)}: {e}")
+        adir = plug / "agents"
+        for af in sorted(adir.glob("*.md")) if adir.is_dir() else []:
+            txt = af.read_text(encoding="utf-8", errors="replace")
+            if not txt.startswith("---\n"):
+                bad_plugs.append(f"{af.relative_to(root)}: missing frontmatter")
+                continue
+            end = txt.find("\n---", 4)
+            fm = txt[4:end] if end != -1 else ""
+            m_mod = re.search(r"^model:\s*(\S+)", fm, re.M)
+            if not m_mod or m_mod.group(1).strip("\"'") not in AGENTS_TIERS:
+                bad_plugs.append(f"{af.relative_to(root)}: invalid model tier")
+            has_tools = bool(re.search(r"^tools:\s*\[\s*[^\]\s]", fm, re.M)
+                             or re.search(r"^tools:\s*\n\s*-\s+\S", fm, re.M))
+            if not has_tools:
+                bad_plugs.append(f"{af.relative_to(root)}: missing non-empty tools list")
+    check(".agents/plugins agents valid", not bad_plugs, "; ".join(bad_plugs[:5]))
+
+
+def _check_dual_harness_parity(root: Path) -> None:
+    """In dual claude + antigravity projects, warn on unlisted one-sided hooks, skills, or agents."""
+    import re
+    import tomllib
+    cl_settings = root / ".claude" / "settings.json"
+    ag_hooks = root / ".agents" / "hooks.json"
+    if not (cl_settings.is_file() and ag_hooks.is_file()):
+        return
+
+    allowed = set(DEFAULT_SINGLE_HARNESS)
+    pt = root / "project.toml"
+    if pt.is_file():
+        try:
+            cfg = tomllib.loads(pt.read_text(encoding="utf-8"))
+            extra = (cfg.get("selftest") or {}).get("single_harness") or []
+            if isinstance(extra, list):
+                allowed.update(str(x).strip() for x in extra if str(x).strip())
+            overrules = (cfg.get("gates") or {}).get("overrules") or {}
+            if isinstance(overrules, dict):
+                allowed.update(f"{str(k).strip()}.md" for k in overrules if str(k).strip())
+        except (OSError, ValueError):
+            pass
+
+    def _hook_names(path: Path) -> set[str]:
+        try:
+            txt = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+        return set(re.findall(r"hooks/([A-Za-z0-9_.-]+\.py)\b", txt))
+
+    def _skill_names(sdir: Path) -> set[str]:
+        if not sdir.is_dir():
+            return set()
+        return {d.name for d in sdir.iterdir() if d.is_dir() and (d / "SKILL.md").is_file()}
+
+    cl_hooks = _hook_names(cl_settings) - allowed
+    ag_hooks_set = _hook_names(ag_hooks) - allowed
+    cl_skills = _skill_names(root / ".claude" / "skills") - allowed
+    ag_skills = _skill_names(root / ".agents" / "skills") - allowed
+    cl_adir = root / ".claude" / "agents"
+    cl_agents = ({f.name for f in cl_adir.glob("*.md")} if cl_adir.is_dir() else set()) - allowed
+    pdir = root / ".agents" / "plugins"
+    ag_agents: set[str] = set()
+    if pdir.is_dir():
+        for adir in pdir.glob("*-agents/agents"):
+            if adir.is_dir():
+                ag_agents.update(f.name for f in adir.glob("*.md"))
+    ag_agents -= allowed
+
+    diffs: list[str] = []
+    for label, cl_set, ag_set in (
+        ("hooks", cl_hooks, ag_hooks_set),
+        ("skills", cl_skills, ag_skills),
+        ("agents", cl_agents, ag_agents),
+    ):
+        if cl_set - ag_set:
+            diffs.append(f"claude-only {label}: {', '.join(sorted(cl_set - ag_set))}")
+        if ag_set - cl_set:
+            diffs.append(f"antigravity-only {label}: {', '.join(sorted(ag_set - cl_set))}")
+
+    check("dual-harness parity (.claude vs .agents)", not diffs,
+          "; ".join(diffs) + " (mirror both sides or list intentional exceptions in "
+          "project.toml [selftest] single_harness = [...])" if diffs else "", warn=True)
+
+
 def main() -> int:
     verbose = "-v" in sys.argv[1:]
     if sys.version_info < (3, 11):
@@ -190,7 +324,27 @@ def main() -> int:
         if "selftest: yes" in head:
             jobs.append((f"bin/{p.name} --selftest", [str(p), "--selftest"]))
 
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
+    skip_jobs: set[str] = set()
+    skip_file = os.environ.get("SELFTEST_SKIP_FILE", "").strip()
+    if skip_file:
+        try:
+            with open(skip_file, encoding="utf-8") as fh:
+                skip_jobs = {ln.strip() for ln in fh if ln.strip() and not ln.lstrip().startswith("#")}
+        except OSError:
+            pass
+    if skip_jobs:
+        jobs = [j for j in jobs if j[0] not in skip_jobs]
+
+    workers = min(8, os.cpu_count() or 2)
+    raw_jobs = os.environ.get("SELFTEST_JOBS", "").strip()
+    if raw_jobs:
+        try:
+            if int(raw_jobs) >= 1:
+                workers = int(raw_jobs)
+        except ValueError:
+            pass
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for (name, _), (rc, out) in zip(jobs, pool.map(lambda j: run(j[1]), jobs)):
             # A script prints `SKIP <check>: <reason>` for a check this machine cannot run;
             # that is not a failure, but it is shown so nobody assumes the check passed.
@@ -201,12 +355,20 @@ def main() -> int:
                 check(name, rc == 0, out)
 
     agents = ROOT / "AGENTS.md"
+    has_ag = (ROOT / ".agents" / "hooks.json").exists()
     if agents.exists():
         n = len(agents.read_bytes())
-        if n > AGENTS_LIMIT:
+        if has_ag and n > AGENTS_LIMIT_AG:
+            check("AGENTS.md size", False,
+                  f"{n} bytes > {AGENTS_LIMIT_AG}: Antigravity skips rules over 24,000 bytes")
+        elif n > AGENTS_LIMIT:
             check("AGENTS.md size", False, f"{n} bytes > {AGENTS_LIMIT}: Codex would truncate it")
         else:
             check("AGENTS.md size", n <= AGENTS_WARN, f"{n} bytes (keep under {AGENTS_WARN})", warn=True)
+
+    if has_ag:
+        _check_antigravity_files(ROOT)
+        _check_dual_harness_parity(ROOT)
 
     coord, hook = ROOT / "COORDINATOR.md", ROOT / "hooks" / "coordinator-context.py"
     if coord.exists() and hook.exists():

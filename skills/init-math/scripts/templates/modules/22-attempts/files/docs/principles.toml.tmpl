@@ -332,6 +332,16 @@ home = "docs/discipline/moves.md"
 trigger = false
 recorded = "moves: in the attempt record (bin/attempts new --moves), credited at close with --contributed"
 on = true
+
+[prove-and-refute-in-parallel]
+kind = "move"
+says = "On an open yes/no target with no lean, open one line to prove and one to refute; record the refute line's near-misses."
+reason = "The refute side's near-misses often show which condition the statement needs, and so sharpen it."
+defeater = "Skip when one direction is known to be hopeless, or a well-founded lean exists."
+home = "docs/discipline/moves.md"
+trigger = false
+recorded = "moves: in the attempt record (bin/attempts new --moves), credited at close with --contributed"
+on = true
 {{#each toml.seeds.moves}}
 
 [{{id}}]

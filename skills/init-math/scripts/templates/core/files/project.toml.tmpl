@@ -10,14 +10,36 @@ field = {{toml.project.field}}
 subarea = {{toml.project.subarea}}
 research_kinds = [{{#each toml.project.research_kinds}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
 harness = "{{harness.name}}"
+{{#if harness.is_multi}}
+harnesses = [{{#each toml.harnesses}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+{{/if}}
 
 [tiers]
 # Which model plays each role. Reviewers must never run on a weaker model than the author
-# of what they review. Recorded at init: the main thread's model ({{#if harness.is_claude}}`.claude/settings.json`{{else}}`.codex/config.toml`{{/if}}) and
-# each agent file's model were set from these{{#if harness.is_claude}}{{#if modules.gates}} (except the proof-referee's and the severity-check's, pinned to sonnet at high effort){{/if}}{{/if}}, and
-# {{#if modules.usage}}only bin/usage-report reads this table later (to label models by tier){{else}}nothing reads this table later{{/if}}. To change a model, edit those files ({{#if harness.is_claude}}`.claude/agents/*.md`, `model:`{{else}}`.codex/agents/*.toml`, `model =`{{/if}}).
+# of what they review. Recorded at init: the main thread's model ({{#if harness.has.claude}}`.claude/settings.json`{{/if}}{{#if harness.has.codex}}`.codex/config.toml`{{/if}}{{#if harness.has.antigravity}}{{#if harness.has.claude}} / {{/if}}selected in Antigravity when strong = "inherit"{{/if}}) and
+# each agent file's model were set from these{{#if harness.has.claude}}{{#if modules.gates}} (on Claude, proof-referee and severity-check use sonnet at high effort){{/if}}{{/if}}, and
+# {{#if modules.usage}}only bin/usage-report reads these two later (to label models by tier){{else}}nothing reads these two later{{/if}}. To change a model, edit those files ({{#if harness.has.claude}}`.claude/agents/*.md`, `model:`{{/if}}{{#if harness.has.codex}}`.codex/agents/*.toml`, `model =`{{/if}}{{#if harness.has.antigravity}}{{#if harness.has.claude}}; {{/if}}`.agents/plugins/{{project.slug}}-agents/agents/*.md`, `model:`{{/if}}).
 strong = {{toml.tiers.strong}}
 worker = {{toml.tiers.worker}}
+# The agents on the worker tier. hooks/worker-records-guard.py refuses (once) their writes to
+# the records the coordinator keeps, and their runs of the commands below, which write them.
+# Add an agent you make for worker-tier work.
+worker_agents = [{{#each toml.worker_agents}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+worker_refused_commands = [{{#if modules.commit_gate}}"bin/gate-stamp"{{#if modules.attempts}}, {{/if}}{{/if}}{{#if modules.attempts}}"bin/attempts new", "bin/attempts log", "bin/attempts extend", "bin/attempts set-aside", "bin/attempts refute", "bin/attempts dormant", "bin/attempts revive", "bin/attempts succeed"{{/if}}]
+{{#if harness.is_multi}}
+{{#if harness.has.claude}}
+
+[tiers.claude]
+strong = {{toml.tiers_by_harness.claude.strong}}
+worker = {{toml.tiers_by_harness.claude.worker}}
+{{/if}}
+{{#if harness.has.antigravity}}
+
+[tiers.antigravity]
+strong = {{toml.tiers_by_harness.antigravity.strong}}
+worker = {{toml.tiers_by_harness.antigravity.worker}}
+{{/if}}
+{{/if}}
 
 [field_profile]
 # How this field's work behaves; read by agents{{#if modules.stopping}} at the deep-core gate{{/if}}{{#if modules.attempts}} and in the attack skill{{/if}}.
@@ -36,6 +58,8 @@ tools = [{{#each toml.stack.tools}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
 # How to run one experiment driver. Use {driver} for the script path.
 run_cmd = {{toml.stack.run_cmd}}
 proof_assistant = {{toml.stack.proof_assistant}}
+# true when a computer-algebra tool was chosen for the agents' exact computations (it is one of `tools`).
+computer_algebra = {{toml.stack.computer_algebra}}
 lake_path = {{toml.stack.lake_path}}
 # Programs whose failures the reflection loop should notice (leading command word).
 research_commands = [{{#each toml.stack.research_commands}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]

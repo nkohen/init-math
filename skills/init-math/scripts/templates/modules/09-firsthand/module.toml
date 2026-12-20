@@ -8,6 +8,7 @@ summary = "Search the project's own record, then the literature, before building
 # lit-search often runs as a background subagent, which cannot ask for permission: without
 # this its web calls are refused (2026-10-09 end-to-end run).
 allow_tools = ["web_search", "web_fetch"]
+allow_commands = ["bin/number-check", "bin/quote-check"]  # pre-approved: checks only
 
 [[hooks]]
 script = "hooks/lit-search-predispatch.py"

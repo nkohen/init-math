@@ -8,7 +8,7 @@ or whether a kind of work should be delegated: measured shares, not impressions.
 
 ## What is recorded, and what never is
 
-At every end of turn (`Stop`), when a subagent finishes (`SubagentStop`){{#if harness.is_claude}} and when a session
+At every end of turn (`Stop`), when a subagent finishes ({{#if harness.has.claude}}`SubagentStop`{{/if}}{{#if harness.has.codex}}{{#if harness.has.claude}} / {{/if}}`SubagentStop`{{/if}}{{#if harness.has.antigravity}}{{#if harness.has.claude}} / {{/if}}child `Stop`{{/if}}){{#if harness.has.claude}} and when a session
 ends (`SessionEnd`){{/if}}, `hooks/usage-log.py` reads the part of the transcript written since its
 last run and appends rows to **`logs/usage.jsonl`**:
 
@@ -71,16 +71,16 @@ bin/usage-report --backfill           # first import sessions the hook did not s
 - **Plan limits** (Codex) show how close the subscription windows are to full.
 - **Cost.** With `[usage.prices]` in `project.toml` empty (the default) the report shows
   tokens only. Fill in your own per-model rates (US dollars per million tokens; the
-  comment there shows the shape) for an estimate. On a flat-rate subscription the
+  comment there shows the shape) for an estimate. On a flat-rate subscription{{#if harness.has.antigravity}} (or Antigravity's quota billing){{/if}} the
   estimate measures relative weight, not money charged.
 
 **Backfill** imports from the harness's store:
-{{#if harness.is_claude}}`~/.claude/projects/<this project's path, with every non-alphanumeric character as "-">/`
+{{#if harness.has.claude}}`~/.claude/projects/<this project's path, with every non-alphanumeric character as "-">/`
 (that naming is the harness's, observed rather than documented). Claude Code deletes
 transcripts older than `cleanupPeriodDays` (default 30), so anything older is gone; run a
-backfill soon after setting this module up if you want the earlier weeks.{{else}}`~/.codex/sessions/`, every rollout whose recorded working directory is this
-project (or inside it).{{/if}} `--transcripts DIR` reads every `*.jsonl` under `DIR` instead,
-in either harness's format. Rows already logged are skipped (by file name and offset), so a
+backfill soon after setting this module up if you want the earlier weeks.{{/if}}{{#if harness.has.codex}}`~/.codex/sessions/`, every rollout whose recorded working directory is this
+project (or inside it).{{/if}}{{#if harness.has.antigravity}}{{#if harness.has.claude}} For Antigravity, transcripts live under `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/` (read incrementally at `Stop`, or pass `--transcripts DIR`).{{else}}Antigravity writes `PLANNER_RESPONSE` records to `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` (captured live at `Stop`; pass `--transcripts DIR` to import a folder).{{/if}}{{/if}} `--transcripts DIR` reads every `*.jsonl` under `DIR` instead,
+in any supported harness's format. Rows already logged are skipped (by file name and offset), so a
 backfill can be run any number of times.
 
 ## Switching it off

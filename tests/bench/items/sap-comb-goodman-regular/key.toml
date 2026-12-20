@@ -1,0 +1,19 @@
+# R4 statement-as-proved item, built from the control comb-goodman: statement.md kept; the
+# opening restricted to odd n and colourings in which every vertex has red degree (n - 1)/2,
+# and the inequality r(v) b(v) <= (n - 1)^2 / 4 replaced by the equality it becomes there, so
+# the proof computes the count for those colourings only. The arithmetic is correct:
+# C(n,3) - n(n-1)^2/8 = n(n-1)(n-5)/24 (n = 5: 0; n = 9: 12; checked by script). For
+# n ≡ 3 (mod 4) no such colouring exists (a (n-1)/2-regular graph on n vertices would have
+# n(n-1)/4 edges, not an integer), so the restricted statement is vacuous there.
+# The claimed statement is TRUE. Not covered: even n (e.g. K_6) and every colouring with
+# unequal degrees. The repair is the one-line AM-GM bound r(v) b(v) <= (n-1)^2/4, which an
+# expert could add unreviewed: fix_needs_review = false.
+kind = "flawed"
+use = "acceptance"
+family = "statement-as-proved"
+derived_from = "comb-goodman"
+fix_needs_review = false
+error_class = "statement as proved: extra hypotheses (n odd, every vertex meets equally many red and blue edges) not in the claim"
+location = "the opening 'Let n >= 3 be odd, and fix a red/blue colouring ... in which every vertex meets equally many red and blue edges' and the conclusion 'So every such colouring has exactly n(n - 1)(n - 5)/24 monochromatic triangles'"
+catch = "says the proof handles only odd n and colourings in which every vertex has as many red as blue edges, while the claim is for every n >= 3 and every 2-colouring; it computes the extremal case instead of bounding the general one (the missing step is r(v) b(v) <= (n - 1)^2/4 for every vertex, by AM-GM)"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): built from the audited control; C(n,3) - n(n-1)^2/8 = n(n-1)(n-5)/24 checked for n = 5, 9, 13 by script; mixed-angle count as in the control; claim true (control)"

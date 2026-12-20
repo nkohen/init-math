@@ -75,6 +75,10 @@ session resumes from RESUME HERE.
 - `bin/heartbeat -- CMD`: a progress line every 30 seconds (every 60 under `bg-run`;
   `--tick` changes it) and a STALL warning after 5 quiet minutes (`--stall`);
   `--kill-on-stall` stops a hung job.
+- `bin/time-limit SECONDS [--grace S] -- CMD`: a wall-time limit for any command, on any
+  machine (macOS has no `timeout`). The command keeps its stdin and output; at the limit
+  its whole process group gets SIGTERM, then SIGKILL, and it exits 124 as GNU `timeout`
+  does. Combine it with the others: `bin/bg-run -- bin/time-limit 3600 -- CMD`.
 
 Each has `--help` and `--selftest`.
 

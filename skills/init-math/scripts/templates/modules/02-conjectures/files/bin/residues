@@ -15,10 +15,27 @@ Usage:
   bin/residues --assumes       the assumptions in use: every `@assumes:` line in the ledger,
                                the work folders and the attempt records, grouped by what is
                                assumed, with the files that build on it
+  bin/residues --recheck       the entries to recheck: each one whose `rests-on:` premise moved
+                               (refuted, a status other than the pinned one, or revised since
+                               the pin), with everything downstream of it and any source path
+                               that does not exist; exit 1 when there is one
+  bin/residues --dependents C<nnn>
+                               what rests on C<nnn>, directly and downstream: read it before
+                               you revise or refute that entry
   bin/residues --root DIR      read the project at DIR (default: this script's project)
   bin/residues --selftest      run the built-in tests on temporary fixtures
 
-A residue line starts (after an optional `-` or `*` bullet and backtick) with `@residue:`.
+A residue line starts (after an optional `-` or `*` bullet and backtick) with `@residue:`. The
+last line of the report counts them (`N residue(s) in M conjecture(s) ...`): count with that line,
+not with grep, since the report prints one line per conjecture and one per residue. An `@assumes:`
+inside a bullet that names a conjecture id or a file counts too.
+Dependency edges: a conjecture lists what it rests on in its frontmatter,
+`rests-on: [C001@supported, C004@proved/r1, wiki/known-results/bound.md]`: a ledger entry
+pinned at the status (and the count of `revised: YYYY-MM-DD — <what changed>` lines) it was
+checked against, or a source path. When the premise moves, the dependent is listed under
+"Recheck" (in the plain report too) until someone rechecks it and moves the pin. An entry named
+without a pin is listed only once it is refuted. A refuted dependent is never listed.
+
 A `@priority` line counts only if the file also has a non-empty `activated-by:` line (the
 owner's mark; see docs/discipline/conjecture-ledger.md). After the list, conjectures with
 NO residue are named: an open one needs a first step; a settled one may be truly done, or
@@ -45,8 +62,14 @@ PRIORITY = re.compile(r"^\s*(?:[-*]\s*)?`?@priority\b", re.M)
 ACTIVATED = re.compile(r"^\s*(?:[-*]\s*)?activated-by:[ \t]*([^#\n]*)", re.M)
 INDEX_LINK = re.compile(r"\[(Q\d{3})\]")
 SETTLED = ("supported", "proved", "scope-tight")
-ASSUMES = re.compile(r"^\s*(?:[-*]\s*)?`?@assumes`?:\s*(.+?)\s*$", re.M)
+# An `@assumes:` line, or a bullet that carries one after other words ("- **Premise P1.** @assumes: C001 -- ..."):
+# inside a bullet the claim must name a conjecture id or a file, so a sentence about the convention is no line.
+ASSUMES = re.compile(r"^\s*(?:[-*]\s*)?`?@assumes`?:\s*(.+?)\s*$"
+                     r"|^\s*[-*]\s+(?=.*?`?@assumes`?:\s*(?:C\d{3}\b|[\w./-]+\.(?:md|tex)\b))"
+                     r".*?`?@assumes`?:\s*(.+?)\s*$", re.M)
 SEP = re.compile(r"\s+(?:—|--)\s+")
+PIN = re.compile(r"^(C\d{3})(?:@([a-z-]+)(?:/r(\d+))?)?$")
+REVISED = re.compile(r"^\s*(?:[-*]\s*)?`?revised`?:\s*\d{4}-\d{2}-\d{2}", re.M)
 
 
 def load_config(root: Path) -> dict:
@@ -107,7 +130,8 @@ def collect(root: Path) -> tuple[list[dict], list[dict]]:
         m = C_FILE.match(p.name)
         if not m:
             continue
-        meta, body = frontmatter(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+        meta, body = frontmatter(text)
         qs = id_list(meta.get("questions", ""))
         prio = bool(PRIORITY.search(body)) and any(v.strip() for v in ACTIVATED.findall(body))
         entry = {
@@ -118,12 +142,107 @@ def collect(root: Path) -> tuple[list[dict], list[dict]]:
             "eligible": any(qstatus.get(q) == "active" for q in qs),
             "rank": min((qorder.get(q, 10**6) for q in qs), default=10**6),
             "residues": [r for r in RESIDUE.findall(body) if r],
+            "rests_on": id_list(meta.get("rests-on", "")),
+            "revisions": len(REVISED.findall(text)),
         }
         (with_res if entry["residues"] else without).append(entry)
     key = lambda e: (not e["priority"], e["rank"], e["id"])  # noqa: E731
     with_res.sort(key=key)
     without.sort(key=key)
     return with_res, without
+
+
+def premise_moved(prem: dict, pin_status: str | None, pin_rev: str | None) -> str:
+    """Why a dependent must be rechecked against this premise, or "" if it need not be
+    (the same rule as bin/question-check's warning)."""
+    if pin_status is None:
+        return "which is now refuted" if prem["status"] == "refuted" else ""
+    if prem["status"] != pin_status:
+        return f"pinned `{pin_status}`, now `{prem['status']}`"
+    if int(pin_rev or 0) != prem["revisions"]:
+        return f"revised since the pin (r{int(pin_rev or 0)} pinned, r{prem['revisions']} now)"
+    return ""
+
+
+def dependents_of(entries: dict[str, dict], start: set[str]) -> list[str]:
+    """Every entry that rests on one in start, directly or through others (sorted)."""
+    found: set[str] = set()
+    frontier = set(start)
+    while frontier:
+        nxt = {e["id"] for e in entries.values()
+               if e["id"] not in found and e["id"] not in start
+               and any((PIN.match(x) or [None, None])[1] in frontier for x in e["rests_on"])}
+        found |= nxt
+        frontier = nxt
+    return sorted(found)
+
+
+def rechecks(root: Path) -> list[dict]:
+    """One row per entry whose premise moved: id, the reasons, and what is downstream."""
+    entries = {e["id"]: e for e in sum(collect(root), [])}
+    rows = []
+    for cid, e in sorted(entries.items()):
+        if e["status"] == "refuted":
+            continue
+        reasons = []
+        for item in e["rests_on"]:
+            pm = PIN.match(item)
+            if not pm:
+                if "/" in item and not (root / item).exists():
+                    reasons.append(f"source {item} does not exist")
+                continue
+            prem = entries.get(pm.group(1))
+            if prem is None:
+                reasons.append(f"{pm.group(1)} has no file in the ledger")
+                continue
+            why = premise_moved(prem, pm.group(2), pm.group(3))
+            if why:
+                reasons.append(f"{pm.group(1)}: {why}")
+        if reasons:
+            rows.append({"id": cid, "status": e["status"], "reasons": reasons})
+    for r in rows:
+        r["downstream"] = [d for d in dependents_of(entries, {r["id"]})
+                           if entries[d]["status"] != "refuted"]
+    return rows
+
+
+def recheck_lines(rows: list[dict]) -> list[str]:
+    out = []
+    for r in rows:
+        out.append(f"  {r['id']} ({r['status']}): {'; '.join(r['reasons'])}")
+        if r["downstream"]:
+            out.append(f"    downstream, recheck after it: {', '.join(r['downstream'])}")
+    return out
+
+
+def recheck_report(root: Path, out=print) -> int:
+    rows = rechecks(root)
+    if not rows:
+        out("nothing to recheck: every rests-on premise is in its pinned state")
+        return 0
+    out("Recheck (a premise moved; recheck the entry against it, then update its pin in rests-on):")
+    for line in recheck_lines(rows):
+        out(line)
+    out(f"{len(rows)} conjecture(s) to recheck.")
+    return 1
+
+
+def dependents_report(root: Path, cid: str, out=print) -> int:
+    entries = {e["id"]: e for e in sum(collect(root), [])}
+    if cid not in entries:
+        out(f"{cid}: no such conjecture in the ledger")
+        return 2
+    direct = sorted(d for d, e in entries.items()
+                    if any((PIN.match(x) or [None, None])[1] == cid for x in e["rests_on"]))
+    rest = [d for d in dependents_of(entries, {cid}) if d not in direct]
+    if not direct:
+        out(f"nothing in the ledger rests on {cid}")
+        return 0
+    named = ", ".join(f"{d} ({entries[d]['status']})" for d in direct)
+    out(f"rests on {cid}: {named}")
+    if rest:
+        out(f"downstream: {', '.join(rest)}")
+    return 0
 
 
 def report(root: Path, eligible_only: bool, tsv: bool, out=print) -> int:
@@ -141,6 +260,12 @@ def report(root: Path, eligible_only: bool, tsv: bool, out=print) -> int:
     if not with_res and not without:
         out("no conjectures found" + (" that link an active question" if eligible_only else ""))
         return 0
+    again = rechecks(root)
+    if again:
+        out("Recheck first (a premise moved; bin/residues --recheck):")
+        for line in recheck_lines(again):
+            out(line)
+        out("")
     for e in with_res:
         tags = [e["status"]] + (["@priority"] if e["priority"] else []) + \
             ([] if e["eligible"] else ["parked: no active question"])
@@ -156,6 +281,8 @@ def report(root: Path, eligible_only: bool, tsv: bool, out=print) -> int:
                 else "write its first next step" if e["status"] in ("open", "testing", "weakly-supported") \
                 else "kept as a result"
             out(f"  {e['id']} ({e['status']}): {hint}")
+    out(f"{sum(len(e['residues']) for e in with_res)} residue(s) in {len(with_res)} conjecture(s); "
+        f"{len(without)} conjecture(s) with none.")
     return 0
 
 
@@ -185,7 +312,7 @@ def assumes_report(root: Path, out=print) -> int:
         text = p.read_text(encoding="utf-8", errors="replace")
         if text.lstrip().startswith("# Argument:"):
             argument_files.append(rel)
-        for line in ASSUMES.findall(text):
+        for line in (a or b for a, b in ASSUMES.findall(text)):
             parts = SEP.split(line, maxsplit=2)
             key = parts[0].strip()
             g = groups.setdefault(key, {"claim": parts[1].strip() if len(parts) > 1 else "",
@@ -195,7 +322,8 @@ def assumes_report(root: Path, out=print) -> int:
     if not groups:
         out("no @assumes lines (nothing in this project is recorded as building on an argued claim)")
     else:
-        out(f"Assumptions in use ({len(groups)}):")
+        n_lines = sum(len(g["users"]) for g in groups.values())
+        out(f"Assumptions in use ({len(groups)} distinct, named in {n_lines} file(s)):")
         for key in sorted(groups):
             g = groups[key]
             out(f"{key} — {g['claim']} — {g['kind']}".rstrip(" —"))
@@ -274,6 +402,7 @@ def selftest() -> int:
         text = "\n".join(lines)
         expect("settled conjecture without residue is named", "C006 (supported)" in text, text)
         expect("bullet/backtick residue parsed", "search for a counterexample" in text, text)
+        expect("the report ends with its own count", lines[-1] == "5 residue(s) in 5 conjecture(s); 1 conjecture(s) with none.", lines[-1])
 
     with tempfile.TemporaryDirectory() as tmp:
         lines = []
@@ -305,9 +434,16 @@ def selftest() -> int:
         (root / "att").mkdir()
         (root / "att/L001-x.md").write_text("@assumes: C001 — the lift holds — argued (heuristic)\n",
                                             encoding="utf-8")
+        (w / "premises.md").write_text(
+            "- **Premise P1.** @assumes: C002 -- the sieve bound -- argued (moral)\n"
+            "- a sentence about the @assumes: convention is not a line\n"
+            "Prose with @assumes: C009 -- x -- y is not a line either\n", encoding="utf-8")
         lines = []
         assumes_report(root, lines.append)
         text = "\n".join(lines)
+        expect("an @assumes inside a bullet is seen", "C002 — the sieve bound — argued (moral)" in text
+               and "used by: work/lemma/premises.md" in text, text)
+        expect("a bullet about the convention and a prose mention are not", "C009" not in text and "convention" not in text, text)
         expect("lines grouped by what is assumed, with every user",
                "used by: att/L001-x.md, wiki/conjectures/C002-b.md" in text, text)
         expect("combined labels and a model in parentheses parse",
@@ -316,6 +452,68 @@ def selftest() -> int:
         expect("work/TEMPLATE is ignored", "template" not in text, text)
         expect("an argument file nothing points to is counted",
                "1 of 2 (work/lemma/orphan.md)" in text, text)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # Dependency edges: C002 rests on C001 (pinned), C003 on C002, C004 on a source path.
+        root = Path(tmp)
+        led = root / "wiki/conjectures"
+        led.mkdir(parents=True)
+        (root / "wiki/known-results").mkdir(parents=True)
+        (root / "wiki/known-results/bound.md").write_text("x\n", encoding="utf-8")
+
+        def dep(cid: str, status: str, rests: str, body: str = "@residue: next\n") -> None:
+            (led / f"{cid}-x.md").write_text(_conj(cid, status, "Q001", body).replace(
+                "family: f\n", f"family: f\nrests-on: [{rests}]\n"), encoding="utf-8")
+
+        (led / "C001-x.md").write_text(_conj("C001", "supported", "Q001", "@residue: more\n"), encoding="utf-8")
+        dep("C002", "open", "C001@supported, wiki/known-results/bound.md")
+        dep("C003", "testing", "C002@open")
+        dep("C004", "open", "C001")
+        lines = []
+        rc = recheck_report(root, lines.append)
+        expect("premises in their pinned state: nothing to recheck",
+               rc == 0 and lines[0].startswith("nothing to recheck"), str(lines))
+        (led / "C001-x.md").write_text(_conj("C001", "refuted", "Q001", "@residue: more\n"), encoding="utf-8")
+        lines = []
+        rc = recheck_report(root, lines.append)
+        text = "\n".join(lines)
+        expect("a refuted premise flags its dependent, exit 1",
+               rc == 1 and "C002 (open): C001: pinned `supported`, now `refuted`" in text, text)
+        expect("what is downstream is named", "downstream, recheck after it: C003" in text, text)
+        expect("an unpinned premise is flagged once refuted", "C004 (open): C001: which is now refuted" in text, text)
+        expect("an entry downstream only is not a row of its own", "C003 (testing)" not in text, text)
+        lines = []
+        report(root, False, False, lines.append)
+        expect("the plain report leads with the rechecks", lines[0].startswith("Recheck first")
+               and "C002 (open)" in lines[1], str(lines[:3]))
+        (led / "C001-x.md").write_text(_conj("C001", "supported", "Q001",
+                                             "revised: 2026-11-20 — the family is n <= 7\n"), encoding="utf-8")
+        lines = []
+        recheck_report(root, lines.append)
+        text = "\n".join(lines)
+        expect("a revised premise flags its pinned dependent", "revised since the pin (r0 pinned, r1 now)" in text
+               and "C004" not in text, text)
+        dep("C002", "open", "C001@supported/r1, wiki/known-results/gone.md")
+        lines = []
+        recheck_report(root, lines.append)
+        text = "\n".join(lines)
+        expect("a pin naming the revision clears it; a missing source is flagged",
+               "C001:" not in text and "source wiki/known-results/gone.md does not exist" in text, text)
+        dep("C002", "refuted", "C001@open")
+        lines = []
+        recheck_report(root, lines.append)
+        text = "\n".join(lines)
+        expect("a refuted dependent is never listed, but what rests on it is",
+               "C002 (" not in text and "C003 (testing): C002: pinned `open`, now `refuted`" in text, text)
+        dep("C002", "open", "C001@supported/r1")
+        lines = []
+        dependents_report(root, "C001", lines.append)
+        text = "\n".join(lines)
+        expect("--dependents names direct and downstream entries",
+               "rests on C001: C002 (open), C004 (open)" in text and "downstream: C003" in text, text)
+        lines = []
+        dependents_report(root, "C003", lines.append)
+        expect("--dependents with nothing on it", lines == ["nothing in the ledger rests on C003"], str(lines))
 
     print(f"residues selftest: {failed} failed")
     return 1 if failed else 0
@@ -334,13 +532,21 @@ def main(argv: list[str]) -> int:
             print("--root needs a directory", file=sys.stderr)
             return 2
         root = Path(argv[i + 1]).resolve()
-    known = {"--eligible", "--tsv", "--root", "--assumes"}
+    known = {"--eligible", "--tsv", "--root", "--assumes", "--recheck", "--dependents"}
     for a in argv:
         if a.startswith("-") and a not in known:
             print(f"unknown option {a}; see --help", file=sys.stderr)
             return 2
     if "--assumes" in argv:
         return assumes_report(root)
+    if "--recheck" in argv:
+        return recheck_report(root)
+    if "--dependents" in argv:
+        i = argv.index("--dependents")
+        if i + 1 >= len(argv) or not re.fullmatch(r"C\d{3}", argv[i + 1]):
+            print("--dependents needs a conjecture id (C<nnn>)", file=sys.stderr)
+            return 2
+        return dependents_report(root, argv[i + 1])
     return report(root, "--eligible" in argv, "--tsv" in argv)
 
 

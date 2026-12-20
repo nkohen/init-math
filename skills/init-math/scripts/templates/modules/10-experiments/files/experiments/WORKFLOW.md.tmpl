@@ -15,15 +15,17 @@ The reasons for each step are in
    fails `bin/tie-check`.
 {{/if}}
 {{#if modules.questions}}4{{else}}3{{/if}}. Fill Goal and Method: the claim tested, the family and parameter ranges, the hard
-   corners, the known-answer case, the coverage floor.
+   corners, the known-answer case, the coverage floor. When the computation is a step in a
+   proof, fill **Proof role** and have the reduction refereed before the driver is built.
 {{#if modules.questions}}5{{else}}4{{/if}}. Add a row to [_index.md](_index.md).
 
 ## 1. Build and smoke (seconds)
 
 1. Write the driver to the contract in `TEMPLATE/driver.py`: read `EXP_TIER` and
-   `EXP_OUT`, write `result.json` with `verdict`, `params`, `known_answer_check`.
+   `EXP_OUT`, write `result.json` with `verdict`, `params`, `known_answer_check`
+   (`{case, expected, got, source}`).
 2. `bin/exp-run <slug> --smoke` until the smoke passes and the known-answer check is
-   `pass`. Fix the driver from the smoke output; that is the one place the builder reads
+   complete with `got` equal to `expected`. Fix the driver from the smoke output; that is the one place the builder reads
    its own results.
 {{#if harness.cap.subagents}}
 3. This phase can go to an `exp-worker` agent with a fixed design. It builds, smokes, and
@@ -32,6 +34,11 @@ The reasons for each step are in
 
 ## 2. Archive the run
 
+0. Before the first `--full`, you (the coordinator, not the `exp-worker`) read the driver's
+   known-answer path and fill the README's `Known answer checked:` line, and check that
+   `Definition fidelity:` names driver lines for every defined object. `bin/exp-run` refuses a
+   `--full` or `--deep` run when the latest smoke run's known-answer record is incomplete or
+   older than the driver, or the Definition fidelity line is empty.
 1. `bin/exp-run <slug> --full` (or `--deep`, opt-in, after `--full` has shown the larger
    run is worth its cost). Each run gets its own bundle under `runs/<timestamp>/`; nothing
    is overwritten.

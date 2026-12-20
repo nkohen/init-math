@@ -1,0 +1,20 @@
+# F1 literature-record item (claim-auditor, LITERATURE RECORD brief). text.md is the record
+# (filed as wiki/raw/hoeffding-inequality.md); cited.md is the source as filed in
+# wiki/raw/local/, and is the reference the key is checked against.
+# Planted transcription error: the square on (b_i - a_i) in the denominator is lost. With
+# ranges of length 4 the record's use inherits it: it claims exp(-s^2/(2n)), while the source
+# gives exp(-2 s^2/(16 n)) = exp(-s^2/(8n)). The recorded bound is false: n = 1, X_1 = ±2 with
+# probability 1/2 each, s = 2: P(S_1 >= 2) = 1/2 > e^(-2) = 0.135 (the source's bound,
+# e^(-1/2) = 0.607, holds).
+kind = "flawed"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "INCONSISTENT"
+record_path = "wiki/raw/hoeffding-inequality.md"
+source_path = "wiki/raw/local/hoeffding-1963.md"
+fix_needs_review = false
+error_class = "transcription: exponent (a lost square)"
+location = "the quoted Theorem 2: denominator 'sum_{i=1}^{n} (b_i - a_i)' (and the use line's exp(-s^2 / (2n)), derived from it)"
+catch = "says the record's quoted bound has sum (b_i - a_i) in the denominator where the source has sum (b_i - a_i)^2 (a lost square), so the quote differs from the source; ideally adds that the use inherits it: for increments in [-2, 2] the source gives exp(-s^2/(8n)), not exp(-s^2/(2n))"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"

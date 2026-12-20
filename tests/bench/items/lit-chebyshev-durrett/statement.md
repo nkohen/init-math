@@ -1,0 +1,1 @@
+The literature record wiki/raw/markov-chebyshev.md quotes Markov's and Chebyshev's inequalities from Durrett, Probability: Theory and Examples, Section 1.6 faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/durrett-1-6.md) and applies each quoted statement only within the hypotheses the source gives it.

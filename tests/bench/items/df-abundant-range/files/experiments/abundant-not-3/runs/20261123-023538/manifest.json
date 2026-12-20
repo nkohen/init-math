@@ -1,0 +1,29 @@
+{
+  "slug": "abundant-not-3",
+  "tier": "full",
+  "note": "",
+  "command": "python3 experiments/abundant-not-3/driver.py",
+  "driver": "experiments/abundant-not-3/driver.py",
+  "cwd": ".",
+  "git": {
+    "commit": "01ffce183816c22723622458181de8e57fdbbcdd",
+    "dirty": true
+  },
+  "tools": {
+    "python": "3.13.3",
+    "platform": "macOS-15.7.3-arm64-arm-64bit-Mach-O"
+  },
+  "limits": {
+    "time_s": 7200,
+    "mem_mb": 8000
+  },
+  "started": "2026-11-23T08:35:38Z",
+  "status": "done",
+  "finished": "2026-11-23T08:35:39Z",
+  "exit_code": 0,
+  "guard": {
+    "verdict": "OK",
+    "elapsed_s": 0.7,
+    "peak_rss_mb": 11.9
+  }
+}

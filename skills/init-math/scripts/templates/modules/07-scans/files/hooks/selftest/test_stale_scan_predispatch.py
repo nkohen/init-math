@@ -64,6 +64,15 @@ class StaleScanPredispatch(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("notes/draft.md", r.stderr)
 
+    def test_wording_only(self):
+        # a wording-only re-review leaves no old claim behind; a fix round still gets the nudge
+        self.p.run(HOOK, BRIEF)
+        self.edit()
+        r = self.p.run(HOOK, spawn("claim-auditor", "kind: wording\nAudit notes/draft.md."))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.edit()
+        self.assertEqual(self.p.run(HOOK, spawn("claim-auditor", "kind: fix\nAudit notes/draft.md.")).returncode, 2)
+
     def test_bypass(self):
         self.p.run(HOOK, BRIEF)
         self.edit()

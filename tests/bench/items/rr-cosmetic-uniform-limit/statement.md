@@ -1,0 +1,1 @@
+If $(f_n)_{n \ge 1}$ is a sequence of continuous functions on $[0, 1]$ converging pointwise to $f$ on $[0, 1]$, and $f$ is continuous on $[0, 1]$, then $\lim_{n \to \infty} \int_0^1 f_n(x)\,dx = \int_0^1 f(x)\,dx$.

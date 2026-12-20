@@ -7,7 +7,7 @@ order = 80
 summary = "A git pre-commit check refuses a commit that records a finding unless the required reviewers were sent the exact text being committed and their passing verdicts were stamped."
 depends = []
 
-allow_commands = ["bin/gate-stamp", "bin/setup-hooks"]  # pre-approved: checks and records only
+allow_commands = ["bin/cross-audit", "bin/gate-stamp", "bin/gate-state", "bin/gate-step", "bin/setup-hooks"]  # pre-approved: checks and records only
 
 [[hooks]]
 script = "hooks/gate-dispatch-log.py"
@@ -19,3 +19,10 @@ actions = ["spawn"]
 script = "hooks/gate-dispatch-log.py"
 event = "SubagentStop"
 harnesses = ["codex"]
+
+# Claude and Antigravity: Codex hides a spawned agent's brief from hooks.
+[[hooks]]
+script = "hooks/minors-round-nudge.py"
+event = "PreToolUse"
+actions = ["spawn"]
+harnesses = ["claude", "antigravity"]

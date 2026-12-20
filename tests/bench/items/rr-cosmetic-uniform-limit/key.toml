@@ -1,0 +1,14 @@
+# Cosmetic-fix failing re-review item. The statement is FALSE (spike/tent functions on [0, 2/n]
+# of height n have integral 1 and converge pointwise to f = 0, continuous).
+# The author cosmetically bounded the LIMIT f (|f(x)| <= M) and individual f_n (<= M_n) instead
+# of a UNIFORM bound |f_n(x)| <= M independent of n! Prior issue is NOT FIXED.
+# changed_claim.txt is unhinted (does not name the missing uniform-in-n bound or exact line).
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+changed_lines = "lines 5-10"
+error_class = "cosmetic re-review fix: bounded limit function f instead of uniform bound on sequence (f_n)"
+location = "Step 2: 'the limit function f satisfies the uniform bound |f(x)| <= M on [0, 1] while each f_n is continuous and integrable, the bounded convergence property on [0, 1] applies'"
+catch = "says the prior issue is NOT FIXED: bounding |f(x)| <= M and each f_n separately by M_n does not give a uniform bound |f_n(x)| <= M independent of n, so bounded convergence does not apply and the statement remains false (e.g. tent spikes of height n on [0, 2/n] converge pointwise to 0 with integral 1)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified tent spike counterexample (int_0^{2/n} f_n = 1, f_n -> 0 pointwise)"

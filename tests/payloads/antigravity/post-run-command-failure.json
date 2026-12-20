@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002",
+  "conversationId": "00000000-0000-4000-8000-000000000002",
+  "cwd": "/tmp/proj",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "",
+  "modelName": "gemini-4-hydrogen-high",
+  "result": "Command exited with code 1.\n\nNo output from the command.",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "stepIdx": 12,
+  "toolCall": {
+    "args": {
+      "CommandLine": "false",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Run false command test"
+    },
+    "id": "call_9792934298112479721",
+    "name": "run_command"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/proj"
+  ]
+}

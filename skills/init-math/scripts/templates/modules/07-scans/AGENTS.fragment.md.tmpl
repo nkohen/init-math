@@ -2,6 +2,6 @@
 
 {{#if view.coordinator}}
 Seconds-cheap, advisory unless noted. Run `bin/check-changed` once before the first reviewer and once before committing: it runs every scan that fits each changed file (hedge, define, hygiene, scope, link, orphan, backlink) and prints one report by file; exit 1 means a problem. Do not run the scans file by file before each stamp.
-- After a fix that changed a claim: `bin/stale-status-scan --phrase "<old>" <files>`.
+- After a claim fix: the edit hook scans the edited file; other files: `bin/stale-status-scan --phrase "<old>" <files>`.
 - What each catches: [docs/discipline/scans.md](docs/discipline/scans.md).
 {{/if}}

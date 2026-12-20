@@ -9,8 +9,9 @@ requires:
     whose frontmatter `status:` changed to one of them (new files count as a change); an
     optional `when` / `unless` regex (matched per line against the staged file) narrows it,
     e.g. `unless = "^settled-by:"` for a proof that is not just a cited result;
-    a rule with no `status` fires on any staged change to a matching file; a rule's
-    optional `last_look` lists reviewers whose last look (a stamp of kind `last-look`) is
+    a rule with no `status` fires on any staged change to a matching file, or, if it sets
+    `changed_when` (a regex), only when an added or edited line matches it (a work note's
+    line labelled `[computed ...]` or `[proved ...]`); a rule's optional `last_look` lists reviewers whose last look (a stamp of kind `last-look`) is
     needed too; a rule with `require_on = "<key>"` requires its reviews not on the matching
     file but on the file that file's frontmatter `<key>:` line names (relative to its
     folder), at that file's staged content: a paper's README set to `status: release`
@@ -37,13 +38,28 @@ status rule is not read at all.
 
 A file moved with its content unchanged (git rename, 100% similar) requires no reviewer.
 
+A stamped result is not rewritten or reverted on an objection alone. When a staged change
+removes or rewords a line of a stated result or proof that held a passing stamp at HEAD (the
+file deleted, renamed with changes, or edited), the commit needs either a newer passing stamp
+on the staged text from a reviewer that passed the old one, or a new review cycle recorded
+since that stamp (`bin/gate-stamp --new-cycle <path> "<evidence>"`) whose reason cites
+something checkable: a file or file:line, a commit or content hash, a C/Q id, an arXiv id or
+a URL. Reverting to an older stamped version needs the same: its stamps predate the one it
+replaces.
+
 Each required reviewer needs, for the STAGED content of the file (its git blob id):
 a row in .gates/dispatches.jsonl (the reviewer was sent this text) and a passing stamp in
-.gates/stamps.jsonl (bin/gate-stamp). For a reviewer in `[gates.proof] keyed` (the
-proof-referee) the same statement key (`statement_key`: the stated results and proof blocks)
-is enough, so header and prose edits leave its stamp current; rows from before the key
-existed match their blob only. A last-look stamp answers one question and never
-counts as the reviewer's review; a review or an exchange does. A reviewer's failing review
+.gates/stamps.jsonl (bin/gate-stamp; a failing verdict it recorded as passing because every
+issue in it is minor, `"minors_only": true`, counts as passing). For a reviewer in
+`[gates.proof] keyed` (the proof-referee) the same statement key (`statement_key`: the stated results and proof blocks)
+is enough, so header and prose edits leave its stamp current; for one in `claim_keyed` (the
+claim-auditor) the same claim key (`claim_key`: the stated results and the claim lines:
+frontmatter, headings, bold leads, labelled claim lines and the claim sections), so an edit to
+a proof or to other prose leaves its stamp current. Rows from before a key existed match
+their blob only. A last-look stamp answers one question and never
+counts as the reviewer's review; a review or an exchange does, and so does a fix-check (the
+same reviewer re-confirming only the minor points it listed with a pass) when that reviewer
+passed an earlier version in the current review cycle. A reviewer's failing review
 counts as passed when a reviewer that rules on it ([gates.overrules]) passed the same content. Otherwise the commit is refused, naming each
 missing, stale, or stamp-without-dispatch case and what to do.
 
@@ -60,6 +76,9 @@ It also warns (never refuses) when the agent harness has never run the project's
 this copy (a sign the agent is started outside this folder or its hooks are untrusted), and
 when a git-ignored scratch/ folder holds a manuscript source or a Markdown file with a proof or
 theorem in it (never a brief), which no commit saves; that warning shows once per session.
+It warns too when a tracked logs/*.jsonl or .gates/*.jsonl changed but is not in the commit,
+and when a staged file's prose Status line disagrees with its stamps (says review is open
+though every gate passes, or says full chain though a passing stamp was a scoped review).
 
 If this script itself crashes, it lets the commit through (fails open) with a WARNING and
 a traceback in logs/state/hook-errors.log. Explained in docs/discipline/commit-gate.md.
@@ -90,7 +109,7 @@ def _reexec_modern() -> None:
     if os.environ.get("HOOK_PY_REEXEC"):
         return
     import shutil
-    names = ("python3.13", "python3.12", "python3.11")
+    names = ("python3.14", "python3.13", "python3.12", "python3.11")
     cands = [os.environ.get("HOOK_PYTHON", "")] + [shutil.which(n) or "" for n in names]
     cands += [f"{d}/{n}" for d in ("/opt/homebrew/bin", "/usr/local/bin") for n in names]
     for c in cands:
@@ -105,7 +124,7 @@ if __name__ == "__main__":
 DEFAULT_VERDICTS = {
     "claim-auditor": ["SOUND"], "proof-referee": ["CLEAN", "CLEAN-MINOR"], "red-team": ["SURVIVED"],
     "cold-reader": ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"], "expositor": ["READER-READY"],
-    "provenance": ["ATTRIBUTION-CLEAN"],
+    "provenance": ["ATTRIBUTION-CLEAN"], "structure-editor": ["ON-SPINE", "ON-SPINE-MINOR"],
 }
 # A prose line that merely starts with the word ("Proofreading is next.", "Proof that X is open
 # remains...") is not a proof block. A marker is the label alone, with or without emphasis,
@@ -127,12 +146,15 @@ PROOF_EMPHASISED = (r"^\s*(?:\*{1,2}Proof(?![\w-])[^*\n]*\*{1,2}|_{1,2}Proof(?![
 # label or a line-leading label ("Lemma 2.", "**Theorem (Hall).**", "## Proposition 4"), or a
 # \begin{theorem|proposition|lemma|corollary}. "Proof of Lemma 3." and prose that merely mentions a
 # lemma ("Lemma 3 shows that...") do not state one.
-_STATEMENT_WORD = r"(?:Theorem|Proposition|Lemma|Corollary)"
+_STATEMENT_WORD = (
+    r"(?:Theorem|Proposition|Lemma|Corollary|Definition|Assumption|Hypothesis|"
+    r"Notation|Convention|Claim|Conjecture)"
+)
 STATEMENT_MARKERS = [
     rf"^\s*#{{1,6}}\s+(?:\*{{1,2}}|_{{1,2}})?{_STATEMENT_WORD}\b",
     rf"^\s*(?:[-*>]\s+)?(?:\*{{1,2}}{_STATEMENT_WORD}\b[^*\n]*\*{{1,2}}|_{{1,2}}{_STATEMENT_WORD}\b[^_\n]*_{{1,2}})",
     rf"^\s*(?:[-*>]\s+)?{_STATEMENT_WORD}(?:\s+[\w.\-]*\w)?(?:\s*\([^)\n]{{0,80}}\))?\s*[.:]",
-    r"\\begin\{(?:theorem|proposition|lemma|corollary)\*?\}",
+    r"\\begin\{(?:theorem|proposition|lemma|corollary|definition|assumption|hypothesis|notation|convention|claim|conjecture)\*?\}",
 ]
 # Working documents that record no result: a work folder's README (its plan, RESUME HERE and
 # progress log) and index, plans, checkpoints, briefs, summaries written for the owner, scratch/
@@ -144,8 +166,8 @@ WORKING_DOCS = ["work/_index.md", "work/*/README.md", "**/plan.md", "**/*-plan.m
 DEFAULT_PROOF = {
     "paths": ["**/*.md", "**/*.tex"],
     "exclude": ["docs/**", "logs/**", ".claude/**", ".codex/**", ".agents/**", ".gates/**",
-                "**/TEMPLATE*", "AGENTS.md", "COORDINATOR.md", "GLOSSARY.md", "writeups/*/cut/**",
-                "wiki/raw/**", *WORKING_DOCS],
+                "**/TEMPLATE*", "**/TEMPLATE/**", "AGENTS.md", "COORDINATOR.md", "GLOSSARY.md",
+                "writeups/*/cut/**", "wiki/raw/**", *WORKING_DOCS],
     "statement": STATEMENT_MARKERS,
     "start": [r"\\begin\{proof\}", PROOF_MARKER, PROOF_HEADING, PROOF_EMPHASISED],
     "end": [r"\\end\{proof\}", "∎", "□", r"\\qed\b", r"\\qedhere\b", r"\\square\b", r"^\s*#",
@@ -158,6 +180,20 @@ DEFAULT_PROOF = {
     # These reviewers' stamps are keyed to the file's statements and proofs (statement_key), not
     # to the whole file: an edit to the header or the prose leaves them current.
     "keyed": ["proof-referee"],
+    # These reviewers' stamps are keyed to the file's stated results and claim lines (claim_key):
+    # an edit to a proof or to other prose leaves them current. Only in a file the proof check
+    # covers that holds a proof and a stated result; elsewhere their stamps are on the whole file.
+    "claim_keyed": ["claim-auditor"],
+    # Headings (Markdown or \section) whose sections are claim lines throughout.
+    "claim_sections": [r"(?:summary|abstract|status|results?|main (?:result|theorem)s?|claims?|"
+                       r"conclusions?|scope|reading|evidence|gaps?|open (?:issues|points)|"
+                       r"limitations|disagreements|what it (?:shows|reports))\b"],
+    # Single lines that state or qualify a claim wherever they stand: a labelled line, or a
+    # bold lead.
+    "claim_lines": [r"^\s*(?:[-*>]\s*)?(?:\*\*|__)?(?:status|claim|scope|argued|conditional-on|"
+                    r"settled-by|credence|verdict|result|summary|conclusion|gaps?|caveat)"
+                    r"(?:\*\*|__)?\s*:",
+                    r"^\s*(?:[-*>]\s*)?(?:\*\*[^*\n]+\*\*|__[^_\n]+__)"],
 }
 STATUS_RE = re.compile(r"^status:\s*([A-Za-z-]+)", re.M)
 
@@ -211,21 +247,49 @@ def proof_lines(text: str, start, end) -> set[int]:
     """1-based line numbers inside proof blocks (start and end lines included)."""
     sre = [re.compile(p) for p in start]
     ere = [re.compile(p) for p in end]
+    env_start = re.compile(r"\\begin\{proof\}")
+    env_end = re.compile(r"\\end\{proof\}")
+    md_head = re.compile(r"^\s*(#{1,6})\s")
+    in_env = False
+    head_level: int | None = None
     inside, out = False, set()
     for n, line in enumerate(text.splitlines(), 1):
         if not inside and any(r.search(line) for r in sre):
             inside = True
             out.add(n)
-            # a one-line proof ends on its own line (but a heading does not end itself)
-            rest = line
-            for r in sre:
-                rest = r.sub("", rest, count=1)
-            if any(r.search(rest) for r in ere if r.pattern != r"^\s*#"):
-                inside = False
+            in_env = bool(env_start.search(line))
+            hm = md_head.match(line) if not in_env else None
+            head_level = len(hm.group(1)) if hm else None
+            if in_env:
+                if env_end.search(env_start.sub("", line, count=1)):
+                    inside = in_env = False
+            else:
+                # a one-line proof ends on its own line (but a heading does not end itself)
+                rest = line
+                for r in sre:
+                    rest = r.sub("", rest, count=1)
+                if any(r.search(rest) for r in ere if r.pattern != r"^\s*#"):
+                    inside = False
+                    head_level = None
             continue
         if inside:
+            if in_env:
+                out.add(n)
+                if env_end.search(line):
+                    inside = in_env = False
+                continue
+            if head_level is not None:
+                hm = md_head.match(line)
+                if hm:
+                    if len(hm.group(1)) <= head_level:
+                        inside = False
+                        head_level = None
+                        continue
+                    out.add(n)
+                    continue
             if any(r.search(line) for r in ere):
                 inside = False
+                head_level = None
                 if not re.match(r"^\s*#|\\(?:sub)*section", line):
                     out.add(n)
                 continue
@@ -245,7 +309,10 @@ def states_result(path: str, text: str, statement) -> bool:
 # A stated result runs from its statement marker to the next proof, heading or \section; a
 # \begin{lemma}...\end{lemma} environment ends at its \end line.
 STATEMENT_STOP = [r"^\s*#", r"\\(?:sub)*section\b"]
-STATEMENT_ENV_END = r"\\end\{(?:theorem|proposition|lemma|corollary)\*?\}"
+STATEMENT_ENV_END = (
+    r"\\end\{(?:theorem|proposition|lemma|corollary|definition|assumption|"
+    r"hypothesis|notation|convention|claim|conjecture)\*?\}"
+)
 
 
 def statement_lines(text: str, statement, proofs: set[int]) -> set[int]:
@@ -289,6 +356,61 @@ def statement_key(text: str | None, conf_proof: dict) -> str | None:
     return "sp1-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:40]
 
 
+HEADING_RE = re.compile(r"^\s*(?:#{1,6}\s+(.*?)\s*#*\s*$|\\(?:sub)*section\*?\{([^}]*)\})")
+
+
+def claim_key(text: str | None, conf_proof: dict) -> str | None:
+    """A hash of the file's stated results and claim lines, in order, blank lines dropped and
+    trailing spaces stripped: what a claim-keyed reviewer (`claim_keyed`, the claim-auditor) is
+    stamped on. Claim lines: the frontmatter, every heading, each line of a section whose heading
+    matches `claim_sections` (to the next heading), a \\begin{abstract} block, and any line
+    matching `claim_lines` (a labelled `status:` / `claim:` / `scope:` ... line, a bold lead);
+    a line inside a proof block is not a claim line (the proof-referee's key covers it).
+    None when the file has no stated result or no proof (as statement_key)."""
+    if not text:
+        return None
+    proofs = proof_lines(text, conf_proof["start"], conf_proof["end"])
+    stated = statement_lines(text, conf_proof.get("statement") or [], proofs)
+    if not proofs or not stated:
+        return None
+    lines = text.splitlines()
+    keep = set(stated)
+    if lines and lines[0].strip() == "---":
+        end = next((i for i, ln in enumerate(lines[1:], 1) if ln.strip() == "---"), 0)
+        keep |= set(range(1, end + 2)) if end else set()
+    sec = [re.compile(p, re.I) for p in conf_proof.get("claim_sections") or []]
+    one = [re.compile(p, re.I) for p in conf_proof.get("claim_lines") or []]
+    in_sec = in_abs = False
+    for n, line in enumerate(lines, 1):
+        h = HEADING_RE.match(line)
+        if h:
+            title = re.sub(r"^[\d.\s]+|[*_`]", "", (h.group(1) or h.group(2) or "")).strip()
+            in_sec = any(r.match(title) for r in sec)
+            keep.add(n)
+            continue
+        if re.search(r"\\begin\{abstract\}", line):
+            in_abs = True
+        if n not in proofs and (in_sec or in_abs or any(r.search(line) for r in one)):
+            keep.add(n)
+        if re.search(r"\\end\{abstract\}", line):
+            in_abs = False
+    body = "\n".join(lines[n - 1].rstrip() for n in sorted(keep) if lines[n - 1].strip())
+    return "cl1-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:40]
+
+
+def key_for(text: str | None, conf: dict, gate: str, rel: str) -> str | None:
+    """The content key `gate`'s stamps on `rel` are compared by: the statement key for a
+    `keyed` reviewer, the claim key for a `claim_keyed` one (in a file the proof check covers),
+    else None (the whole file)."""
+    if not matches(rel, conf.get("paths")):
+        return None
+    if gate in (conf.get("keyed") or []):
+        return statement_key(text, conf)
+    if gate in (conf.get("claim_keyed") or []) and not matches(rel, conf.get("exclude")):
+        return claim_key(text, conf)
+    return None
+
+
 def proof_config(root: Path) -> dict:
     """[gates.proof] from project.toml over DEFAULT_PROOF (what this check uses)."""
     import tomllib
@@ -301,16 +423,16 @@ def proof_config(root: Path) -> dict:
 
 
 def dispatch_key(root: Path, gate: str, rel: str) -> str | None:
-    """The statement key of `rel` as it is on disk now, if `gate` is keyed to it; else None.
+    """The content key of `rel` as it is on disk now (key_for), if `gate` is keyed; else None.
     bin/gate-stamp and hooks/gate-dispatch-log.py call this, so all three agree."""
     conf = proof_config(root)
-    if gate not in (conf.get("keyed") or []) or not matches(rel, conf.get("paths")):
+    if gate not in (conf.get("keyed") or []) + (conf.get("claim_keyed") or []):
         return None
     try:
         text = (root / rel).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    return statement_key(text, conf)
+    return key_for(text, conf, gate, rel)
 
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
@@ -335,6 +457,13 @@ def show(spec: str) -> str | None:
 
 def blob_hash(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def live_cycles(rows: list[dict]) -> list[dict]:
+    """Cycle markers not withdrawn (`bin/gate-stamp --withdraw-cycle` appends a row naming the
+    marker's id in `withdraws`; a line is never removed, since a peer may have appended)."""
+    gone = {str(r.get("withdraws")) for r in rows if r.get("withdraws")}
+    return [r for r in rows if not r.get("withdraws") and str(r.get("id")) not in gone]
 
 
 def read_rows(path: Path) -> list[dict]:
@@ -448,6 +577,17 @@ def requirements(cfg: dict, conf_proof: dict, errors: list[str] | None = None) -
                     staged = staged if staged is not None else (show(f":{path}") or "")
                     if not line_conditions(rule, staged):
                         continue
+                pat = rule.get("changed_when")
+                if pat:
+                    # only when an added or edited line of the staged file matches (a labelled
+                    # finding); an edit elsewhere in the file, or a removed line, is not one
+                    staged = staged if staged is not None else (show(f":{path}") or "")
+                    lines = staged.splitlines()
+                    hit = sorted(i for i in changed_lines(path)[1]
+                                 if 0 < i <= len(lines) and re.search(pat, lines[i - 1]))
+                    if hit:
+                        add(path, rule.get("gates", []), f"labelled line {hit[0]} changed")
+                    continue
                 add(path, rule.get("gates", []), "changed")
                 continue
             staged = staged if staged is not None else (show(f":{path}") or "")
@@ -489,7 +629,8 @@ def requirements(cfg: dict, conf_proof: dict, errors: list[str] | None = None) -
 
 
 ENTRY_RE = re.compile(r"^\s*[-*]\s*\d{4}-\d{2}-\d{2}\b")
-ARGUED_RE = re.compile(r"^\s*(?:[-*]\s*)?`?argued:`?\s*\S")
+# `argued: none` (or n/a, or a lone dash) says the entry rests on no argued claim, as hedge-scan reads it
+ARGUED_RE = re.compile(r"^\s*(?:[-*]\s*)?`?argued:`?\s*(?!(?:none|n/a)\b|[-—]\s*$)\S", re.I)
 ASSUMES_RE = re.compile(r"^\s*(?:[-*]\s*)?`?@assumes`?:\s*\S", re.M)
 ABOVE_WEAK = ("supported", "scope-tight", "proved")
 
@@ -504,6 +645,102 @@ def evidence_entries(text: str) -> list[list[str]]:
         elif entries:
             entries[-1].append(line)
     return entries
+
+
+def known_result_entries(text: str) -> list[dict]:
+    """The `### R<n>.` entries of a known-results file: id, heading, and the value of each
+    `- **field:** value` line under it."""
+    out: list[dict] = []
+    for line in text.splitlines():
+        h = re.match(r"^#{2,4}\s+((?:SUPERSEDED|NARROWED)\b[^:]*:\s*)?(R\d+)[.:]", line)
+        if h:
+            out.append({"id": h.group(2), "retired": bool(h.group(1)), "fields": {}})
+        elif out:
+            f = re.match(r"^\s*[-*]\s*\*\*([A-Za-z-]+):\*\*\s*(.*)$", line)
+            if f:
+                out[-1]["fields"].setdefault(f.group(1).lower(), f.group(2).strip())
+    return out
+
+
+# A `read:` value counts as read when it starts with firsthand or corroborated, with any qualifier
+# after it ("firsthand (page images)", "firsthand, in the extraction", "firsthand by the
+# coordinator"), unless the qualifier outside parentheses takes it back ("firsthand not possible").
+# The same reading as bin/wiki-check's (its --fill marks such an entry `polarity: stated`).
+READ_FIRST = re.compile(r"(?i)^[\s*_`]*(firsthand|corroborated)\b(?![-\w])")
+READ_TAKEN_BACK = re.compile(r"(?i)\b(?:not|no|never|without|partial|partly|partially|pending|"
+                             r"planned|todo|unread)\b")
+
+
+def read_kind(read: str):
+    m = READ_FIRST.match(read)
+    if not m or READ_TAKEN_BACK.search(read[m.end():].split("(")[0]):
+        return None
+    return m.group(1).lower()
+
+
+def settled_by_problems(root: Path, conj_dir: str) -> list[str]:
+    """A staged conjecture file whose staged status is `proved` and that carries a
+    `settled-by: <known-results file>[#R<n>]` line is checked at its target: the file exists
+    (relative to the project root, wiki/, or the conjecture's folder), and the named entry (or,
+    with no `#R<n>`, at least one entry) is not SUPERSEDED or NARROWED, says `kind: proved`, has
+    `read: firsthand` or `read: corroborated`, and, where it has a `polarity:` line, `stated`.
+    A citation that was never read, or only checked by ourselves, settles nothing."""
+    _, names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+    out: list[str] = []
+    for path in sorted(p for p in names.split("\0") if p):
+        if not (path.startswith(conj_dir.rstrip("/") + "/") and re.search(r"/C\d{3}-[^/]*\.md$", path)):
+            continue
+        staged = show(f":{path}") or ""
+        m = re.search(r"^settled-by:[ \t]*([^\s#]+)(?:#(R\d+))?", staged, re.M)
+        if not m or frontmatter_status(staged) != "proved":
+            continue
+        target, want = m.group(1).strip("`<>"), m.group(2)
+        base = path.rsplit("/", 1)[0]
+        text = None
+        untracked_cand = None
+        for cand in (target, f"wiki/{target}", f"{base}/{target}"):
+            c = os.path.normpath(cand)
+            _, tracked = git("ls-files", "--stage", "--", c)
+            body = show(f":{c}") if tracked.strip() else show(f"HEAD:{c}")
+            if body is not None:
+                text = body
+                break
+            if untracked_cand is None and (root / c).is_file():
+                untracked_cand = c
+        if text is None:
+            if untracked_cand is not None:
+                out.append(f"{path}: `settled-by: {target}` points to untracked file "
+                           f"`{untracked_cand}`; stage or commit it first.")
+            else:
+                out.append(f"{path}: `settled-by: {target}` names no known-results file (looked in the "
+                           "project root, wiki/ and the conjecture's folder). Cite a file that exists, "
+                           "or ingest the source first.")
+            continue
+        all_entries = known_result_entries(text)
+        if not want and len(all_entries) > 1:
+            out.append(f"{path}: `settled-by: {target}` must name an entry (`{target}#R<n>`): "
+                       f"the file holds {len(all_entries)} entries.")
+            continue
+        entries = [e for e in all_entries if not want or e["id"] == want]
+        if not entries:
+            out.append(f"{path}: `settled-by: {target}` names no entry"
+                       f"{' ' + want if want else ''}: add the entry (read from the source) first.")
+            continue
+
+        def good(e: dict) -> bool:
+            f = e["fields"]
+            return (not e["retired"] and f.get("kind", "").split()[:1] == ["proved"]
+                    and read_kind(f.get("read", "")) is not None
+                    and f.get("polarity", "stated").split()[0].lower() == "stated")
+        if not any(good(e) for e in entries):
+            e = entries[0]
+            out.append(f"{path}: `settled-by: {target}"
+                       f"{'#' + e['id'] if want else ''}` does not settle it: the entry must be "
+                       f"`kind: proved` with `read: firsthand` or `read: corroborated`, not superseded "
+                       f"or narrowed, and polarity `stated` (it has kind '{e['fields'].get('kind', '')}', "
+                       f"read '{e['fields'].get('read', '')}'). Read the theorem in its source and "
+                       "update the entry, or prove it yourself.")
+    return out
 
 
 def argued_cap(conj_dir: str) -> list[str]:
@@ -532,47 +769,149 @@ def argued_cap(conj_dir: str) -> list[str]:
     return out
 
 
+def row_passed(s: dict, verdicts) -> bool:
+    """Whether a stamp row passed: its verdict is one of its gate's passing verdicts, or
+    bin/gate-stamp recorded a failing verdict as passing because every issue in it is minor
+    (`minors_only`, [gates] minors_only_pass)."""
+    return (str(s.get("verdict", "")).upper() in verdicts.get(s.get("gate"), [])
+            or s.get("minors_only") is True)
+
+
+def _latest_matching(rows: list[dict], pred):
+    """Latest row matching `pred`, ordered by `(ts, index)` so append order breaks ties."""
+    best_key = None
+    best_row = None
+    for idx, row in enumerate(rows):
+        if not pred(row):
+            continue
+        k = (str(row.get("ts", "")), idx)
+        if best_key is None or k >= best_key:
+            best_key = k
+            best_row = row
+    return best_key, best_row
+
+
+def model_family(model: str | None) -> str:
+    """The model's family: first word of the id after any provider prefix."""
+    m = str(model or "").lower().strip()
+    m = m.rsplit("/", 1)[-1]
+    m = re.sub(r"^(?:[a-z]{2}\.)?(?:anthropic|openai|google|meta|mistral)[.:]", "", m)
+    word = (re.match(r"[a-z]+", m) or [""])[0]
+    if word in ("inherit", "pro", "flash", "flash_lite"):
+        return ""
+    return {
+        "o": "gpt", "codex": "gpt", "astra": "gpt", "sol": "gpt", "luna": "gpt",
+        "opus": "claude", "sonnet": "claude", "haiku": "claude", "fable": "claude",
+        "neon": "gemini", "carbon": "gemini", "hydrogen": "gemini",
+    }.get(word, word)
+
+
+def _dispatch_model(row: dict, dispatches: list[dict], gate: str) -> str:
+    path, blob, pkey = row.get("path"), row.get("blob"), row.get("pkey")
+    _, d = _latest_matching(
+        dispatches,
+        lambda d: d.get("gate") == gate and d.get("path") == path and d.get("blob") == blob,
+    )
+    if d is None and pkey:
+        _, d = _latest_matching(
+            dispatches,
+            lambda d: d.get("gate") == gate and d.get("path") == path and d.get("pkey") == pkey,
+        )
+    return str(d.get("model") or "") if d else ""
+
+
+def _infer_family(row: dict, dispatches: list[dict], gate: str = "", overrules: dict | None = None) -> str:
+    gate = gate or str(row.get("gate") or "")
+    fam = model_family(row.get("model"))
+    if not fam:
+        fam = model_family(_dispatch_model(row, dispatches, gate))
+    if not fam and overrules and gate in overrules:
+        return "claude"
+    return fam
+
+
 def overruled(gate: str, path: str, blob: str, stamps, sent, verdicts, overrules) -> bool:
-    """A failing review by `gate` of this content, and a passing stamp on the same content from
-    a reviewer that rules on its failing reviews ([gates.overrules]), each with its dispatch:
-    together they count as the gate's pass."""
-    def on(g: str, ok: bool) -> bool:
-        return (any(s.get("gate") == g and s.get("path") == path and s.get("blob") == blob
-                    and (str(s.get("verdict", "")).upper() in verdicts.get(g, [])) == ok
-                    and s.get("kind", "review") not in ("last-look", "interrupted") for s in stamps)
-                and any(d.get("gate") == g and d.get("path") == path and d.get("blob") == blob
-                        for d in sent))
-    return on(gate, False) and any(on(c, True) for c, of in overrules.items() if of == gate)
+    """A latest failing review by `gate` of this content, and a later-or-same passing stamp on
+    the same content from a reviewer that rules on its failing reviews ([gates.overrules]), each
+    with its dispatch: together they count as the gate's pass."""
+    def latest_on(g: str):
+        k, row = _latest_matching(
+            stamps,
+            lambda s: (s.get("gate") == g and s.get("path") == path and s.get("blob") == blob
+                       and s.get("kind", "review") not in ("last-look", "interrupted", "audit")),
+        )
+        has_sent = any(d.get("gate") == g and d.get("path") == path and d.get("blob") == blob
+                       for d in sent)
+        return k, row, has_sent
+
+    gk, grow, gsent = latest_on(gate)
+    if grow is None or not gsent or row_passed(grow, verdicts):
+        return False
+    for c, of in overrules.items():
+        if of != gate:
+            continue
+        ck, crow, csent = latest_on(c)
+        if crow is not None and csent and row_passed(crow, verdicts) and ck >= gk:
+            rfam = _infer_family(grow, sent, gate, overrules)
+            cfam = _infer_family(crow, sent, c, overrules)
+            if rfam and rfam != cfam:
+                continue
+            return True
+    return False
 
 
 def problems(root: Path, need, verdicts, overrules=None, conf_proof=None) -> list[str]:
     gdir = root / ".gates"
     stamps = read_rows(gdir / "stamps.jsonl")
     sent = read_rows(gdir / "dispatches.jsonl")
+    cycles = live_cycles(read_rows(gdir / "cycles.jsonl"))
     conf_proof = conf_proof or DEFAULT_PROOF
     out = []
     for path, gates in sorted(need.items()):
         _, ls = git("ls-files", "-s", "--", path)
         blob = ls.split()[1] if ls.strip() else blob_hash((root / path).read_bytes())
-        skey = None
+        keys: dict[str, str] = {}
         for need_gate, why in sorted(gates.items()):
             last = need_gate.endswith(LAST)
             gate = need_gate.removesuffix(LAST)
-            keyed = gate in (conf_proof.get("keyed") or []) and matches(path, conf_proof.get("paths"))
-            if keyed and skey is None:
-                skey = statement_key(show(f":{path}"), conf_proof) or ""
-            key = skey if keyed else ""
+            if gate not in keys:
+                keys[gate] = key_for(show(f":{path}"), conf_proof, gate, path) or ""
+            key = keys[gate]
 
             def same(row: dict) -> bool:
                 """The row is for this content: the same blob, or, for a reviewer keyed to the
                 statements and proofs, the same statement key (rows written before the key
                 existed have none, and match only their blob)."""
                 return row.get("blob") == blob or bool(key and row.get("pkey") == key)
-            passing = verdicts.get(gate, [])
-            mine = [s for s in stamps if s.get("gate") == gate and s.get("path") == path
-                    and str(s.get("verdict", "")).upper() in passing
-                    and (s.get("kind", "review") == "last-look") == last]
-            here = [s for s in mine if same(s)]
+            since = max([c.get("ts", "") for c in cycles if c.get("path") == path] or [""])
+            base = [s for s in stamps if s.get("gate") == gate and s.get("path") == path
+                    and row_passed(s, verdicts)]
+
+            def backed(fc: dict) -> bool:
+                """A fix-check (the same reviewer re-confirming only the minor points it listed
+                with a pass) counts only after a passing review or exchange of an earlier
+                version in the current cycle; never as a last look."""
+                return any(s.get("kind", "review") in ("review", "exchange")
+                           and s.get("blob") != fc.get("blob")
+                           and since <= s.get("ts", "") <= fc.get("ts", "") for s in base)
+
+            def usable(s: dict) -> bool:
+                if s.get("gate") != gate or s.get("path") != path or not same(s):
+                    return False
+                kind = s.get("kind", "review")
+                if kind in ("interrupted", "audit") or (kind == "last-look") != last:
+                    return False
+                if row_passed(s, verdicts) and kind == "fix-check" and (last or not backed(s)):
+                    return False
+                return True
+
+            _, latest_row = _latest_matching(stamps, usable)
+            here = ([latest_row] if latest_row is not None and row_passed(latest_row, verdicts)
+                    else [])
+            mine = [s for s in base
+                    if s.get("kind", "review") not in ("interrupted", "audit")
+                    and (s.get("kind", "review") == "last-look") == last
+                    and (s.get("kind", "review") != "fix-check" or (not last and backed(s)))]
             was_sent = any(d.get("gate") == gate and d.get("path") == path and same(d) for d in sent)
             reason = "; ".join(sorted(set(why)))
             if here and was_sent:
@@ -584,7 +923,8 @@ def problems(root: Path, need, verdicts, overrules=None, conf_proof=None) -> lis
                            f"Dispatch {gate} on the staged text, then re-stamp.")
             elif mine:
                 what = "last look" if last else "stamp"
-                changed = "a statement or proof" if key else "the file"
+                changed = ("the file" if not key else "a statement or proof" if key.startswith("sp")
+                           else "a statement or a claim line")
                 out.append(f"{path}: {gate} {what} is stale ({reason}): {changed} changed after "
                            f"review. Re-dispatch {gate} on the staged text, then stamp.")
             elif last:
@@ -595,6 +935,252 @@ def problems(root: Path, need, verdicts, overrules=None, conf_proof=None) -> lis
                 out.append(f"{path}: needs a passing {gate} review ({reason}). Dispatch it "
                            f"with {path} named in the brief, then run bin/gate-stamp.")
     return out
+
+
+# Something a reader can check: a file (or file:line), a commit or content hash, a C/Q id, an
+# arXiv id or a URL. "the referee says it is wrong" cites nothing.
+EVIDENCE_RE = re.compile(r"[\w~/-][\w./~-]*\.(?:md|tex|bib|py|gp|g|m|lean|jl|txt|csv|tsv|json|jsonl"
+                         r"|log|out|pdf|toml)(?::\d+(?:-\d+)?)?\b|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b"
+                         r"|\b[CQ]\d{3}\b|\barXiv\b|https?://", re.I)
+
+
+def stamped_rewrites(root: Path, verdicts, conf_proof) -> list[str]:
+    """A staged change that removes or rewords a line of a stated result or proof which held a
+    passing stamp at HEAD (the file deleted, renamed with changes, or edited) needs a newer
+    passing stamp on the staged text from a reviewer that passed the old one, or a review cycle
+    started since that stamp whose reason cites checkable evidence (EVIDENCE_RE). An objection
+    is an accusation: correct work is not undone on an assertion. Whole lines are compared, so a
+    proof moved within the file is not a removal."""
+    if not conf_proof.get("enabled", True):
+        return []
+    gdir = root / ".gates"
+    stamps = read_rows(gdir / "stamps.jsonl")
+    if not stamps:
+        return []
+    cycles = live_cycles(read_rows(gdir / "cycles.jsonl"))
+    statement = conf_proof.get("statement") or []
+
+    def passing(s: dict) -> bool:
+        return (s.get("kind", "review") not in ("last-look", "interrupted", "audit")
+                and row_passed(s, verdicts))
+    _, out = git("diff", "--cached", "-M", "--name-status", "-z", "--diff-filter=MDR")
+    parts, pairs, i = [p for p in out.split("\0") if p], [], 0
+    while i < len(parts):
+        st = parts[i]
+        if st.startswith("R") and i + 2 < len(parts):
+            if st != "R100":
+                pairs.append((parts[i + 1], parts[i + 2]))
+            i += 3
+        elif i + 1 < len(parts):
+            pairs.append((parts[i + 1], parts[i + 1] if st.startswith("M") else None))
+            i += 2
+        else:
+            break
+    msgs = []
+    for old, new in pairs:
+        mine = [s for s in stamps if s.get("path") == old and passing(s)]
+        head = show(f"HEAD:{old}") if mine else None
+        if not head or not states_result(old, head, statement):
+            continue
+        proofs = proof_lines(head, conf_proof["start"], conf_proof["end"])
+        result = proofs | (statement_lines(head, statement, proofs) if proofs else set())
+        _, ls = git("ls-tree", "HEAD", "--", old)
+        head_blob = ls.split()[2] if len(ls.split()) > 2 else ""
+        hkey = statement_key(head, conf_proof)
+        current = [s for s in mine if s.get("blob") == head_blob or (hkey and s.get("pkey") == hkey)]
+        if not result or not current:
+            continue
+        since = max(s.get("ts", "") for s in current)
+        staged = (show(f":{new}") or "") if new else ""
+        kept = {ln.strip() for ln in staged.splitlines()}
+        lines = head.splitlines()
+        gone = [n for n in sorted(result) if lines[n - 1].strip() and lines[n - 1].strip() not in kept]
+        if not gone:
+            continue
+        if new:
+            _, ls = git("ls-files", "-s", "--", new)
+            sblob = ls.split()[1] if ls.strip() else ""
+            skey = statement_key(staged, conf_proof)
+            passed = {s.get("gate") for s in current}
+            if any(s.get("path") == new and s.get("gate") in passed and passing(s)
+                   and s.get("ts", "") >= since and s not in current
+                   and (s.get("blob") == sblob or (skey and s.get("pkey") == skey)) for s in stamps):
+                continue
+        why = [str(c.get("why", "")) for c in cycles if c.get("path") in (old, new)
+               and c.get("ts", "") >= since]
+        if any(EVIDENCE_RE.search(w) for w in why):
+            continue
+        gates = ", ".join(sorted({str(s.get("gate")) for s in current}))
+        what = "deletes" if new is None else "removes or rewords lines of"
+        target = new or old
+        uncited = (" The review cycle recorded since then cites nothing checkable." if why else "")
+        record = (f"bin/gate-stamp --new-cycle {target} \"<the evidence: a counterexample, a "
+                  f"computation, the file:line that shows the error>\"")
+        how = (f"check the objection yourself; with evidence, record it ({record}) and have the new "
+               f"text reviewed (a fresh passing review of it also answers this)" if new else
+               f"check the objection yourself; with evidence, record it first: {record}")
+        msgs.append(f"{old}: {what} a result that {gates} passed on {since[:10]} (line {gone[0]}: "
+                    f"{lines[gone[0] - 1].strip()[:80]!r}).{uncited} A stamped result is rewritten, "
+                    f"reverted or deleted only on new evidence, not on an objection alone: {how}.")
+    return msgs
+
+
+STATUS_LINE_RE = re.compile(r"^\W{0,4}status\W{0,4}:", re.I)
+OPEN_REVIEW_RE = re.compile(r"\b(?:pending|running|under review|in review|awaiting review)\b", re.I)
+FULL_CHAIN_RE = re.compile(r"\b(?:full|fresh|complete) (?:review )?chain\b", re.I)
+RANGE_RE = re.compile(r"\b(?:lines?|ll?\.)\s?\d+\s*(?:-|\u2013|\u2014|to)\s*\d+", re.I)
+
+
+def status_warnings(root: Path, verdicts) -> list[str]:
+    """Advisory only: a staged .md/.tex file with stamps whose prose Status line (in its first
+    40 lines, outside the frontmatter) disagrees with them. (a) it says pending or under review
+    while every gate with a stamp or dispatch on the file passes on the staged text; (b) it
+    says full or fresh chain while a passing stamp on the staged text names a line range (a
+    scoped review)."""
+    _, names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+    gdir = root / ".gates"
+    stamps, sent = read_rows(gdir / "stamps.jsonl"), read_rows(gdir / "dispatches.jsonl")
+    out = []
+    for path in sorted(p for p in names.split("\0") if p.endswith((".md", ".tex"))):
+        mine = [s for s in stamps if s.get("path") == path and s.get("kind") != "interrupted"]
+        if not mine:
+            continue
+        lines = (show(f":{path}") or "").splitlines()
+        if lines and lines[0].strip() == "---":  # skip the frontmatter's machine `status:`
+            end = next((i for i, ln in enumerate(lines[1:], 1) if ln.strip() == "---"), 0)
+            lines = lines[end + 1:]
+        line = next((ln for ln in lines[:40] if STATUS_LINE_RE.match(ln.strip())), None)
+        if line is None:
+            continue
+        _, ls = git("ls-files", "-s", "--", path)
+        blob = ls.split()[1] if ls.strip() else ""
+        gates = {s.get("gate") for s in mine} | {d.get("gate") for d in sent if d.get("path") == path}
+
+        def passes(g: str) -> bool:
+            rev = sorted((s for s in mine if s.get("gate") == g and s.get("kind", "review") != "last-look"),
+                         key=lambda s: s.get("ts", ""))
+            return bool(rev) and rev[-1].get("blob") == blob \
+                and row_passed(rev[-1], verdicts)
+        ok_now = [s for s in mine if s.get("blob") == blob and row_passed(s, verdicts)]
+        why = None
+        if OPEN_REVIEW_RE.search(line) and gates and all(passes(g) for g in gates):
+            why = ("every gate with a stamp on it passes on the staged text, yet the Status line "
+                   "says review is open")
+        elif FULL_CHAIN_RE.search(line) and any(RANGE_RE.search(str(s.get("excerpt", ""))) for s in ok_now):
+            why = ("a passing stamp on the staged text names a line range (a scoped review), yet "
+                   "the Status line says full chain")
+        if why:
+            out.append(f"{path}: Status line {line.strip()[:120]!r}: {why}. Run bin/gate-state "
+                       f"{path} and make the Status line say what the stamps support.")
+    return out
+
+
+def unstamped_dispatch_warnings(root: Path, proof: dict) -> list[str]:
+    """Advisory only: staged files that have a matching dispatch on the staged content (blob
+    or statement/claim key) with no verdict stamped yet (passing, failing or interrupted)."""
+    gdir = root / ".gates"
+    sent = read_rows(gdir / "dispatches.jsonl")
+    if not sent:
+        return []
+    stamps = read_rows(gdir / "stamps.jsonl")
+    _, names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+    out: list[str] = []
+    for path in sorted(p for p in names.split("\0") if p):
+        mine_sent = [d for d in sent if d.get("path") == path and d.get("gate")]
+        if not mine_sent:
+            continue
+        _, ls = git("ls-files", "-s", "--", path)
+        blob = ls.split()[1] if ls.strip() else ""
+        staged_text = show(f":{path}")
+        for gate in sorted({str(d.get("gate")) for d in mine_sent}):
+            key = key_for(staged_text, proof, gate, path)
+            has_sent = any(d.get("gate") == gate and
+                           (d.get("blob") == blob or bool(key and d.get("pkey") == key))
+                           for d in mine_sent)
+            if not has_sent:
+                continue
+            has_stamp = any(s.get("gate") == gate and s.get("path") == path and
+                            (s.get("blob") == blob or bool(key and s.get("pkey") == key))
+                            for s in stamps)
+            if not has_stamp:
+                out.append(f"{path}: {gate} was dispatched on the staged text but no verdict "
+                           "is stamped in .gates/stamps.jsonl (stamp every verdict, passing or "
+                           "failing, or record --interrupted).")
+    return out
+
+
+DEFAULT_SINGLE_HARNESS = frozenset({"skill-log.py", "antigravity-drain.py"})
+
+
+def dual_harness_parity_warnings(root: Path, full: dict) -> list[str]:
+    """Advisory only: in dual claude + antigravity projects, warn when a commit stages a
+    harness config, skill, or agent on one side without staging its counterpart."""
+    if not ((root / ".claude" / "settings.json").is_file()
+            and (root / ".agents" / "hooks.json").is_file()):
+        return []
+    raw_extra = (full.get("selftest") or {}).get("single_harness") or []
+    allowed = set(DEFAULT_SINGLE_HARNESS)
+    if isinstance(raw_extra, list):
+        allowed.update(str(x).strip() for x in raw_extra if str(x).strip())
+    overrules = (full.get("gates") or {}).get("overrules") or {}
+    if isinstance(overrules, dict):
+        allowed.update(f"{str(k).strip()}.md" for k in overrules if str(k).strip())
+
+    _, names = git("diff", "--cached", "--name-only", "-z")
+    staged = [p for p in names.split("\0") if p]
+    if not staged:
+        return []
+    staged_set = set(staged)
+    out: list[str] = []
+
+    cl_cfg = ".claude/settings.json" in staged_set
+    ag_cfg = ".agents/hooks.json" in staged_set
+    if cl_cfg and not ag_cfg:
+        out.append("dual-harness parity: .claude/settings.json is staged without .agents/hooks.json "
+                   "(mirror hook changes or list intentional exceptions in [selftest] single_harness).")
+    elif ag_cfg and not cl_cfg:
+        out.append("dual-harness parity: .agents/hooks.json is staged without .claude/settings.json "
+                   "(mirror hook changes or list intentional exceptions in [selftest] single_harness).")
+
+    cl_skills: set[str] = set()
+    ag_skills: set[str] = set()
+    cl_agents: set[str] = set()
+    ag_agents: set[str] = set()
+    for p in staged:
+        parts = p.split("/")
+        if len(parts) >= 3 and parts[0] == ".claude" and parts[1] == "skills":
+            cl_skills.add(parts[2])
+        elif len(parts) >= 3 and parts[0] == ".agents" and parts[1] == "skills":
+            ag_skills.add(parts[2])
+        elif len(parts) == 3 and parts[0] == ".claude" and parts[1] == "agents" and parts[2].endswith(".md"):
+            cl_agents.add(parts[2])
+        elif (len(parts) == 5 and parts[0] == ".agents" and parts[1] == "plugins"
+              and parts[2].endswith("-agents") and parts[3] == "agents" and parts[4].endswith(".md")):
+            ag_agents.add(parts[4])
+
+    for s in sorted((cl_skills - ag_skills) - allowed):
+        out.append(f"dual-harness parity: .claude/skills/{s} is staged without .agents/skills/{s}.")
+    for s in sorted((ag_skills - cl_skills) - allowed):
+        out.append(f"dual-harness parity: .agents/skills/{s} is staged without .claude/skills/{s}.")
+    for a in sorted((cl_agents - ag_agents) - allowed):
+        out.append(f"dual-harness parity: .claude/agents/{a} is staged without its .agents/plugins/*-agents/agents/{a} counterpart.")
+    for a in sorted((ag_agents - cl_agents) - allowed):
+        out.append(f"dual-harness parity: .agents/plugins/*-agents/agents/{a} is staged without .claude/agents/{a}.")
+    return out
+
+
+def logs_left_out(root: Path) -> list[str]:
+    """Tracked logs/*.jsonl and .gates/*.jsonl that changed but are not in this commit. Hooks
+    and bin/gate-stamp append to them, and they are part of the project's record. Under
+    `git commit -- <paths>` git runs this hook against a temporary index, so a log left off
+    the path list shows up here."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "diff", "--name-only", "-z", "--",
+                            "logs/*.jsonl", ".gates/*.jsonl"], capture_output=True, text=True,
+                           timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return sorted(p for p in r.stdout.split("\0") if p)
 
 
 def seen_once(root: Path, key: str) -> bool:
@@ -643,7 +1229,8 @@ def hooks_never_ran(root: Path, min_commits: int) -> str | None:
             "and ask it to run bin/doctor.")
 
 
-SESSION_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
+SESSION_ENV = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+               "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
 
 
 def scratch_warning_scope() -> str:
@@ -694,6 +1281,84 @@ def scratch_at_risk(root: Path) -> list[str]:
             if scratch_worth_keeping(root, rel)]
 
 
+def _strip_lean_comments(text: str) -> str:
+    """Blank `--` line comments, nested `/- ... -/` block comments, and string literals so only
+    code tokens remain, preserving newlines."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    depth = 0
+    in_str = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "/" and nxt == "-":
+                depth += 1
+                out.extend((" ", " "))
+                i += 2
+            elif ch == "-" and nxt == "/":
+                depth -= 1
+                out.extend((" ", " "))
+                i += 2
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+        elif in_str:
+            out.append("\n" if ch == "\n" else " ")
+            if ch == "\\" and i + 1 < n:
+                out.append("\n" if nxt == "\n" else " ")
+                i += 2
+            elif ch == '"':
+                in_str = False
+                i += 1
+            else:
+                i += 1
+        elif ch == "-" and nxt == "-":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "-":
+            depth = 1
+            out.extend((" ", " "))
+            i += 2
+        elif ch == '"':
+            in_str = True
+            out.append(" ")
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def lean_problems(root: Path) -> list[str]:
+    """Staged .lean files may not carry `sorry`, `admit`, `native_decide`, or top-level
+    `axiom` declarations unless LEAN_SORRY_OK=1 is set."""
+    _, names = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+    out: list[str] = []
+    for path in sorted(p for p in names.split("\0") if p and p.lower().endswith(".lean")):
+        parts = Path(path).parts
+        if ".lake" in parts or any(pt.startswith("TEMPLATE") for pt in parts):
+            continue
+        staged = show(f":{path}")
+        if not staged:
+            continue
+        code = _strip_lean_comments(staged)
+        hits: list[str] = []
+        if re.search(r"\b(?:sorry|admit|native_decide)\b", code):
+            for tok in ("sorry", "admit", "native_decide"):
+                if re.search(rf"\b{tok}\b", code):
+                    hits.append(tok)
+        if re.search(r"^\s*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\s+\w+",
+                     code, re.M):
+            hits.append("axiom")
+        if hits:
+            out.append(f"{path}: staged Lean file contains {', '.join(hits)}. Remove unfinished "
+                       "placeholders/axioms before committing, or set LEAN_SORRY_OK=1 if "
+                       "intentionally scaffolding.")
+    return out
+
+
 def main() -> int:
     import tomllib
     _, top = git("rev-parse", "--show-toplevel", check=True)
@@ -715,9 +1380,24 @@ def main() -> int:
             full = tomllib.load(f)
     except FileNotFoundError:
         full = {}
+    except tomllib.TOMLDecodeError as e:
+        msg = f"  project.toml: invalid TOML ({e}). Fix project.toml before committing."
+        if os.environ.get("GATE_OK") == "1":
+            log_bypass(root, msg)
+            print(f"commit gate: bypassed with GATE_OK=1 (logged to logs/feedback.jsonl):\n{msg}",
+                  file=sys.stderr)
+            return 0
+        print("commit gate: refused. project.toml cannot be parsed, so commit rules could not "
+              f"be read:\n{msg}", file=sys.stderr)
+        return 1
     cfg = full.get("gates", {})
     if not cfg.get("enabled", True):
         return 0
+    left = logs_left_out(root)
+    if left:
+        print(f"WARNING (commit gate): changed log file(s) left out of this commit: "
+              f"{' '.join(left)}. They are part of the project's record: add them to the "
+              "commit's path list, or commit them next.", file=sys.stderr)
     verdicts = {k: [str(x).upper() for x in v] for k, v in (cfg.get("verdicts") or {}).items()}
     verdicts = verdicts or DEFAULT_VERDICTS
     proof = {**DEFAULT_PROOF, **(cfg.get("proof") or {})}
@@ -725,7 +1405,15 @@ def main() -> int:
     errors: list[str] = []
     found = problems(root, requirements(cfg, proof, errors), verdicts, overrules, proof) + errors
     found += binary_under_status_rule(cfg)
+    found += stamped_rewrites(root, verdicts, proof)
     found += argued_cap(str(full.get("conjectures", {}).get("dir", "wiki/conjectures")))
+    found += settled_by_problems(root, str(full.get("conjectures", {}).get("dir", "wiki/conjectures")))
+    for w in status_warnings(root, verdicts):  # shown, never enforced
+        print(f"WARNING (commit gate): {w}", file=sys.stderr)
+    for w in unstamped_dispatch_warnings(root, proof):  # shown, never enforced
+        print(f"WARNING (commit gate): {w}", file=sys.stderr)
+    for w in dual_harness_parity_warnings(root, full):  # shown, never enforced
+        print(f"WARNING (commit gate): {w}", file=sys.stderr)
 
     qc = root / "bin" / "question-check"
     if qc.is_file() and os.access(qc, os.X_OK):
@@ -759,6 +1447,15 @@ def main() -> int:
         for ln in r.stdout.splitlines()[:12]:
             if ln.strip():
                 print(f"commit gate: {ln.strip()}", file=sys.stderr)
+    lean_found = lean_problems(root)
+    if lean_found:
+        if os.environ.get("LEAN_SORRY_OK") == "1":
+            lmsg = "\n".join(f"  - {p}" for p in lean_found)
+            log_bypass(root, lmsg)
+            print("commit gate: Lean placeholder/axiom check bypassed with LEAN_SORRY_OK=1 "
+                  f"(logged to logs/feedback.jsonl):\n{lmsg}", file=sys.stderr)
+        else:
+            found += lean_found
     if not found:
         return 0
     msg = "\n".join(f"  - {p}" for p in found)

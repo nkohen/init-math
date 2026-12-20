@@ -135,6 +135,64 @@ class ReflectOnFailure(unittest.TestCase):
         r = self.codex_post("solver bad", "Exit code: 3\nWall time: 0 seconds\nOutput:\nbad input\n")
         self.assertEqual(self.failures()[-1]["signature"], "solver-exit-nonzero")
 
+    def test_compound_commands_parsed(self):
+        def fail(c, err="Exit code 1"):
+            return post(c, event="PostToolUseFailure", error=err)
+        # The exit is put down to the command the shell returned, not the first program.
+        self.run_hook(fail("solver x | sort -n"))
+        self.assertEqual(self.failures()[-1]["signature"], "sort-exit-nonzero")
+        self.run_hook(fail("cd work && solver y && echo done"))
+        self.assertEqual(self.failures()[-1]["signature"], "solver-exit-nonzero")
+        self.run_hook(fail("solver y; bin/run-model z"))
+        self.assertEqual(self.failures()[-1]["signature"], "run-model-exit-nonzero")
+        n = len(self.failures())
+        # A research name inside quotes or a heredoc body is not a research command.
+        self.run_hook(fail("git commit -m 'solver; fix' -- a.md"))
+        self.run_hook(fail("cat > notes.txt <<'EOF'\nsolver big\nEOF\nfalse"))
+        self.run_hook(fail("echo 'a && solver b'"))
+        self.assertEqual(len(self.failures()), n)
+
+    def test_grep_count_zero_not_counted(self):
+        for c in ("solver x > out.txt; grep -c error out.txt",
+                  "solver x | grep --count error", "solver x && grep -nc err out"):
+            r = self.run_hook(post(c, event="PostToolUseFailure", error="Exit code 1\n0"))
+            self.assertEqual((r.returncode, r.stderr), (0, ""), c)
+        self.assertEqual(self.failures(), [])
+        # grep -c failing for real (exit 2: a missing file) still counts.
+        self.run_hook(post("solver x; grep -c e nofile", event="PostToolUseFailure",
+                           error="Exit code 2\ngrep: nofile: No such file"))
+        self.assertEqual(self.failures()[-1]["signature"], "grep-exit-nonzero")
+
+    def test_text_reader_exit0_not_matched(self):
+        self.run_hook(post("solver driver.gp", stdout="out of memory"))
+        self.assertEqual([f["signature"] for f in self.failures()], ["out-of-memory"])
+        # a reader in the command, exit 0: the phrase is text it read
+        self.run_hook(post("grep -n memory x.out; solver y.gp", stdout="out of memory"))
+        self.run_hook(post("solver y.gp | tail -5", stdout="out of memory"))
+        self.assertEqual(len(self.failures()), 1)
+        # the same command with a non-zero exit is still a failure
+        self.run_hook(post("grep -n memory x.out; solver y.gp", event="PostToolUseFailure",
+                           error="Exit code 1\nout of memory"))
+        self.assertEqual(self.failures()[-1]["signature"], "out-of-memory")
+
+    def test_expected_lines_not_matched(self):
+        sig = "\n[[stack.failure_signatures]]\nlabel = \"stack-overflow\"\nregex = '''(?i)stack (overflow|size)'''\n"
+        (self.root / "project.toml").write_text(TOML + sig)
+        out = ("  *** Warning: increasing stack size to 16000000.\n"
+               "  ***   Warning: new stack size = 32000000 (30.518 Mbytes).\n"
+               "instance 7: PARI stack overflow (expected: undecided)\n"
+               "done: 41 decided, 1 undecided\n")
+        r = self.run_hook(post("solver sweep.gp", stdout=out))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.failures(), [])
+        self.run_hook(post("solver sweep.gp", stdout=out + "  *** the PARI stack overflows !\n"))
+        self.assertEqual(self.failures()[-1]["signature"], "stack-overflow")
+        # The project can replace the list; an empty one lets every line count again.
+        (self.root / "project.toml").write_text(
+            TOML.replace("[stack]\n", "[stack]\nexpected_lines = []\n") + sig)
+        self.run_hook(post("solver sweep.gp", stdout=out))
+        self.assertEqual(len(self.failures()), 2)
+
     def test_cadence_doubles_then_steps_by_1000(self):
         import importlib.util
         sys.path.insert(0, str(HOOK.parent))
@@ -158,6 +216,25 @@ class ReflectOnFailure(unittest.TestCase):
         self.assertEqual(r.returncode, 0)  # first UNREVIEWED failure: silent
         r = self.run_hook(fail)  # identical, possibly in the same second: still counts
         self.assertEqual(r.returncode, 2)
+
+    def test_antigravity_run_command_failure(self):
+        def ag_post(cmd, result):
+            payload = json.dumps({
+                "hookEventName": "PostToolUse", "conversationId": "ag-ref-1", "cwd": str(self.root),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                "result": result, "error": "",
+            })
+            return subprocess.run([sys.executable, str(HOOK), "--harness", "antigravity"],
+                                  input=payload, capture_output=True, text=True, env=self.env, timeout=30)
+
+        r1 = ag_post("solver run1", "Command exited with code 1.\n\nNo output from the command.")
+        self.assertEqual((r1.returncode, json.loads(r1.stdout)), (0, {}))
+        self.assertEqual(self.failures()[-1]["signature"], "solver-exit-nonzero")
+        r2 = ag_post("solver run2", "Command exited with code 1.\n\nNo output from the command.")
+        self.assertEqual((r2.returncode, json.loads(r2.stdout)), (0, {}))
+        pending = self.root / "logs" / "state" / "pending" / "ag-ref-1.jsonl"
+        self.assertTrue(pending.is_file())
+        self.assertIn("failed 2 times", pending.read_text())
 
     # 3. bypass
     def test_bypass_quiet(self):

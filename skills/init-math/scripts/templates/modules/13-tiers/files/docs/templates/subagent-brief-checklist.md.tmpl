@@ -41,12 +41,28 @@ failure that is easy to cause and slow to notice.
    the problem's status only as a fact in the Known line ("no proof is recorded in the
    sources searched on <date>"). A model told a problem is famously open may not really try.
 {{#if modules.reflect}}
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 11. **Chat id for the logs.** "Add `--root-session <id>` to every `bin/journal` call", with
    the id `bin/journal --session-id` prints in your own shell, so the agent's friction and
    feedback rows group with the owner's chat.
 {{/if}}
 {{/if}}
+
+## When the agent re-syncs, summarizes or glosses existing text
+
+Paste a `MARKERS:` block listing every attribution and status marker in the passage to be
+edited ("our reading", "argued, not proved", "open", "not an owner decision", "due to ...", a
+citation); `bin/brief-scaffold --markers <file> --lines <a>-<b>` lists the candidates, to
+prune and complete by hand. Then these two lines:
+
+- "Keep every marker in MARKERS with the same meaning. Before returning, grep the edited file
+  for each one and list any you could not keep, with why."
+- "A gloss explains a term; it adds no result, status or scope, and never changes which file,
+  result or revision a sentence credits. Copy a gloss from the term's definition, not from a
+  summary table, and quote the definition line in your report."
+
+*Why:* a worker's summary or gloss drops a marker, renames a source or narrows a proved class
+easily, and the slip is caught, if at all, one review round later.
 
 ## When the agent is hunting for a pattern or relation
 

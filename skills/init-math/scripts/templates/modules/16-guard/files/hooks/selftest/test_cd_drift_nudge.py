@@ -53,6 +53,10 @@ class CdDrift(unittest.TestCase):
     def test_codex_noop(self):
         self.assertEqual(run(self.root, "cd src && ls", harness="codex").returncode, 0)
 
+    def test_antigravity_noop(self):
+        r = run(self.root, "cd src && ls", harness="antigravity")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
     def test_bypass(self):
         self.assertEqual(run(self.root, "cd src && ls", CD_DRIFT_OK="1").returncode, 0)
 

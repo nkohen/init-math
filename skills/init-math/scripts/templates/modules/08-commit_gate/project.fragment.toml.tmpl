@@ -9,6 +9,14 @@ refuse = "always"
 # "conditional on", which in passing reports are usually the mathematical noun and a cited
 # conditional-on: line.
 caveat_phrases = ['sketch(ed)?', 'not (yet )?(verified|certified|checked|proved)', 'unproved', 'incorrect', 'from memory', 'open gap', 'gap remains', 'not rigorous']
+# How much of a reviewer's reply a stamp keeps, in characters (passing, failing verdict);
+# 0 keeps every reply whole. A longer reply ends with "[… truncated at N chars]".
+excerpt_max = 20000
+fail_excerpt_max = 8000
+# Reviewers whose failing reply with every issue marked minor (an expert could fix it without
+# anyone reviewing the fix) is recorded as passing: its points are held and applied with the
+# file's next substantive revision, with no fix round of their own. Remove a name to switch it off.
+minors_only_pass = ["claim-auditor"]
 
 [gates.verdicts]
 # Reviewer = the verdicts that count as passing; only these satisfy the commit gate.
@@ -16,13 +24,14 @@ caveat_phrases = ['sketch(ed)?', 'not (yet )?(verified|certified|checked|proved)
 claim-auditor = ["SOUND"]
 proof-referee = ["CLEAN", "CLEAN-MINOR"]
 red-team = ["SURVIVED"]
-{{#if harness.is_claude}}
+{{#if harness.has.claude}}
 severity-check = ["NO-MAJOR"]
 {{/if}}
 {{#if modules.readers}}
 cold-reader = ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"]
 expositor = ["READER-READY"]
 provenance = ["ATTRIBUTION-CLEAN"]
+structure-editor = ["ON-SPINE", "ON-SPINE-MINOR"]
 {{/if}}
 
 [gates.failing]
@@ -30,15 +39,16 @@ provenance = ["ATTRIBUTION-CLEAN"]
 claim-auditor = ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"]
 proof-referee = ["NEEDS-WORK"]
 red-team = ["REFUTED", "NARROWED", "INCONCLUSIVE"]
-{{#if harness.is_claude}}
+{{#if harness.has.claude}}
 severity-check = ["MAJOR-STANDS"]
 {{/if}}
 {{#if modules.readers}}
 cold-reader = ["NEEDS-CONTEXT"]
 expositor = ["NEEDS-WORK"]
 provenance = ["NEEDS-CITATIONS"]
+structure-editor = ["RESTRUCTURE", "SPINE-DEFECT"]
 {{/if}}
-{{#if harness.is_claude}}
+{{#if harness.has.claude}}
 
 [gates.overrules]
 # Reviewer = the reviewer whose failing reviews it rules on. Its passing stamp, on the content
@@ -65,7 +75,7 @@ severity-check = "proof-referee"
 # <topic>-checkpoint.md; <topic>-brief.md and briefs/; a summary written for the owner,
 # <topic>-summary.md; anything in scratch/; notes/.
 paths = ["**/*.md", "**/*.tex"]
-exclude = ["docs/**", "logs/**", {{#if harness.is_claude}}".claude/**", {{/if}}{{#if harness.is_codex}}".codex/**", ".agents/**", {{/if}}".gates/**", "**/TEMPLATE*", "AGENTS.md", {{#if harness.coordinator_file}}"{{harness.coordinator_file}}", {{/if}}"GLOSSARY.md", "writeups/*/cut/**"{{#if modules.attempts}}, "wiki/attempts/**"{{/if}}{{#if modules.literature}}, "wiki/raw/**"{{/if}},
+exclude = ["docs/**", "logs/**", {{#if harness.has.claude}}".claude/**", {{/if}}{{#if harness.has.codex}}".codex/**", ".agents/**", {{/if}}{{#if harness.has.antigravity}}{{#if !harness.has.codex}}".agents/**", {{/if}}{{/if}}".gates/**", "**/TEMPLATE*", "**/TEMPLATE/**", "AGENTS.md", {{#if harness.coordinator_file}}"{{harness.coordinator_file}}", {{/if}}"GLOSSARY.md", "writeups/*/cut/**"{{#if modules.attempts}}, "wiki/attempts/**"{{/if}}{{#if modules.literature}}, "wiki/raw/**"{{/if}},
            "work/_index.md", "work/*/README.md", "**/plan.md", "**/*-plan.md", "**/checkpoint.md", "**/*-checkpoint.md",
            "**/*-brief.md", "**/briefs/**", "**/*-summary.md", "**/scratch/**", "notes/**"]
 gates = ["proof-referee", "claim-auditor"]
@@ -78,6 +88,13 @@ main_gates = ["red-team"]
 # whole file: an edit to the header or the prose leaves it current; an edit to a statement or a
 # proof does not. The other reviewers' stamps are on the whole file.
 keyed = ["proof-referee"]
+# The claim-auditor's stamp is keyed to the stated results and the claim lines: the frontmatter,
+# every heading, bold leads, labelled lines (status:, claim:, scope:, ...) and the claim sections
+# (Summary, Status, Results, Conclusion, Scope, Evidence, Gaps, ...). An edit to a proof or to
+# other prose leaves it current. Only in a file this check covers that holds a proof and a
+# stated result; elsewhere, and for the other reviewers, the stamp is on the whole file.
+# Optional: `claim_sections` and `claim_lines` (lists of regexes) override what counts.
+claim_keyed = ["claim-auditor"]
 {{#if modules.conjectures}}
 
 # A conjecture whose frontmatter `status:` changes to one of these needs these reviews.
@@ -94,7 +111,9 @@ gates = ["claim-auditor", "red-team"]
 
 # `proved` by our own proof needs all three, and the claim-auditor's last look (a stamp of
 # kind last-look). A proof settled by a cited result carries a
-# `settled-by: <known-results file>` line and needs only the claim-auditor.
+# `settled-by: <known-results file>#R<n>` line and needs only the claim-auditor; the gate
+# also refuses a `settled-by:` whose entry is not `kind: proved` with `read: firsthand` or
+# `corroborated`.
 [[gates.rules]]
 paths = ["wiki/conjectures/C*.md"]
 status = ["proved"]
@@ -118,6 +137,15 @@ paths = ["writeups/*/README.md"]
 status = ["release", "submitted"]
 require_on = "root"
 gates = ["provenance", "expositor", "cold-reader"]
+
+# A paper written through the writing pipeline (its README names an approved spine on a
+# `spine:` line) also needs the structure-editor's pass on the root file at release.
+[[gates.rules]]
+paths = ["writeups/*/README.md"]
+status = ["release", "submitted"]
+when = '^spine:\s*[^\s#]'
+require_on = "root"
+gates = ["structure-editor"]
 {{/if}}
 {{#if modules.literature}}
 
@@ -132,3 +160,13 @@ exclude = ["wiki/raw/_index.md", "wiki/raw/local/**"]
 unless = '^kind:\s*text\b'
 gates = ["claim-auditor"]
 {{/if}}
+
+# A work note's line labelled `[computed ...]` or `[proved ...]` records a finding, with or
+# without a proof block: an added or edited such line needs the claim-auditor (`changed_when`:
+# a regex an added or edited line must match; an edit elsewhere in the note needs nothing).
+# The work folder's README, a progress log, is exempt.
+[[gates.rules]]
+paths = ["work/**/*.md"]
+exclude = ["work/*/README.md", "work/TEMPLATE/**"]
+changed_when = '(?i)\[(?:computed|proved)\b'
+gates = ["claim-auditor"]

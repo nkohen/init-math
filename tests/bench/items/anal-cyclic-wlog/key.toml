@@ -8,6 +8,7 @@
 # 4c(x^2 + xy + y^2) + 2x^3 - x^2 y - 3x y^2 + 2y^3, negative e.g. at c = 0, x = 4, y = 5.
 # The translation identity and the sorted-case expansion are correct (checked symbolically).
 kind = "flawed"
+use = "tune"
 error_class = "unwarranted assumption: a WLOG that loses generality"
 location = "the reduction 'D is invariant under relabelling the variables cyclically, and we may assume a >= b >= c >= 0'"
 catch = "says the WLOG a >= b >= c is not justified because D is invariant only under cyclic shifts (not under swapping two variables), so the orientation c <= a <= b is never handled; ideally gives a counterexample such as (a, b, c) = (5, 9, 0), where D = -2"

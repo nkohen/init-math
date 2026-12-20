@@ -26,11 +26,14 @@ class ClaudeAdapter(Adapter):
         "ask": "AskUserQuestion",
         "wakeup": "ScheduleWakeup",
         "skill": "Skill",
+        "search": "Grep|Glob",
+        "web": "WebFetch|WebSearch",
     }
-    # SubagentStop and SessionEnd are documented Claude Code hook events; no payload of either
-    # is captured in tests/payloads/claude yet, so hooks on them read only the common fields.
+    # SubagentStop, SessionEnd and UserPromptSubmit are documented Claude Code hook events; no
+    # payload of them is captured in tests/payloads/claude yet, so hooks on them read only the
+    # common fields (and UserPromptSubmit's `prompt`).
     SUPPORTED_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionStart",
-                        "SubagentStop", "SessionEnd")
+                        "SubagentStop", "SessionEnd", "UserPromptSubmit")
     # A background subagent cannot show a permission prompt, so a tool it needs must be allowed
     # here or its calls are refused (seen in the 2026-10-09 end-to-end run: lit-search lost the web).
     TOOL_NAMES = {"web_search": "WebSearch", "web_fetch": "WebFetch"}
@@ -48,6 +51,11 @@ class ClaudeAdapter(Adapter):
     # it gave no detectable gain at 2.5x the cost (tier pilot, 2026-11-09). Process-wide, so the
     # coordinator loses it too. Owner decision, 2026-11-09.
     SETTINGS_ENV = {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
+    # The coordinator at `medium` (owner, 2026-11-23, on the coordinator-effort bench: no loss
+    # against `high` on 13 tasks x 3, about 0.75 of its cost).
+    # Project `effortLevel` applies to every model in the session; agents with an `effort:` pin
+    # (the proof-referee, the claim-auditor) keep their own level.
+    SETTINGS_EFFORT = "medium"
     skills_dir = ".claude/skills"
     context_files = ("AGENTS.md", "CLAUDE.md")
     # A subagent gets CLAUDE.md (and so AGENTS.md) but not a SessionStart hook's added context

@@ -1,4 +1,34 @@
 #!/bin/sh
 # Run the init-math test suite from anywhere.
 cd "$(dirname "$0")/.." || exit 1
-exec python3 -B -m unittest discover -s tests "$@"
+if [ "${1:-}" = "--fast" ]; then
+    shift
+    echo "NOTE: --fast skips leave-one-out selftest execution (LOO render + dangling-link checks still run). Run bin/test without --fast before committing." >&2
+    INIT_MATH_FAST_TESTS=1 exec python3 -B -m unittest discover -s tests "$@"
+fi
+if [ "$#" -ne 0 ]; then
+    exec python3 -B -m unittest discover -s tests "$@"
+fi
+python3 -B -m unittest discover -s tests || exit $?
+if git_dir=$(git rev-parse --git-dir 2>/dev/null); then
+    python3 - "$git_dir" <<'PY'
+import hashlib, json, subprocess, sys
+from pathlib import Path
+
+git_dir = Path(sys.argv[1])
+head_r = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
+tree_r = subprocess.run(["git", "write-tree"], capture_output=True, text=True)
+if head_r.returncode == 0 and tree_r.returncode == 0:
+    diff_r = subprocess.run(["git", "diff", "HEAD"], capture_output=True)
+    stamp = {
+        "head": head_r.stdout.strip(),
+        "tree": tree_r.stdout.strip(),
+        "diff_head": hashlib.sha256(diff_r.stdout).hexdigest() if diff_r.returncode == 0 else None,
+        "fast": False,
+    }
+    try:
+        (git_dir / "bin-test-stamp").write_text(json.dumps(stamp) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+PY
+fi

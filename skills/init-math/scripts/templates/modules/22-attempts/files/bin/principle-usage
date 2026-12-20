@@ -159,8 +159,9 @@ def move_uses(root: Path, cfg: dict, since: str) -> dict[str, int]:
 
 def skill_loads(root: Path, since: str) -> dict[str, int] | None:
     """skill name -> loads in the window, or None when this harness cannot record them."""
-    harness = load_toml(root / "project.toml").get("project", {}).get("harness", "")
-    if harness and harness != "claude":
+    proj = load_toml(root / "project.toml").get("project", {})
+    hs = proj.get("harnesses") or ([proj["harness"]] if proj.get("harness") else [])
+    if hs and "claude" not in hs:
         return None
     out: dict[str, int] = {}
     p = root / "logs/skills.jsonl"

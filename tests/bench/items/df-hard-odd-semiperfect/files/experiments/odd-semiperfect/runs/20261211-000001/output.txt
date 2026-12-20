@@ -1,0 +1,2 @@
+abundant <= 400: 96, counterexamples: 0
+verdict PASS

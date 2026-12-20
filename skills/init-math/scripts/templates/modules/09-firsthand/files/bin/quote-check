@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""quote-check: find each quoted passage of a text in its sources, and say where.
+
+    bin/quote-check [--in PATH ...] [FILE | -]       quotes in FILE (or stdin)
+    bin/quote-check [--in PATH ...] --quote "TEXT"   one passage
+    bin/quote-check --selftest
+
+selftest: yes
+
+A quote is a `>` block-quote line (consecutive ones join) or a span in double quotes
+("...", or curly quotes; it may wrap lines) of four words or more; shorter quoted words are usually terms, not
+quotations. Each is searched in the sources: the files and folders given with --in, else
+`wiki/raw/` when the project has one. Matching is normalised: case, runs of white space and
+line breaks, spaces next to a symbol ("p>3" is "p > 3"), curly and straight quotes, dashes, a
+word hyphenated across a line, and markup ($, *, _, backquotes, backslashes, braces) are
+ignored. An ellipsis ("...", its one-character form, "[...]") splits
+a quote into pieces that must appear in that order in one file.
+
+Each quote is reported `located <file>:<line>` (the line where it starts: the line a brief's
+`checked:` line names) or `unlocated`. Unlocated means "not found in the sources searched",
+never "false": the quote may be a paraphrase, in a source not searched, or in a PDF with no
+text copy. Re-open the source and copy the passage from it, or mark it as a paraphrase.
+
+Use it on a draft before it cites a source; on a context summary's or your memory's version
+of a quote before it goes into a record, a stamp or a brief; and on a reviewer's reply, with
+--in <the document reviewed>, to check the text it quotes is in the document.
+Exit 0 when every quote is located, 1 when one is not, 2 on a usage error.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import os
+import re
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+MIN_WORDS = 4
+TEXT_EXT = {".md", ".txt", ".tex", ".bib", ".rst", ".html", ".htm", ".json", ".jsonl", ".csv",
+            ".tsv", ".log", ".py", ".lean", ".g", ".gp", ".m", ".org", ""}
+LQ, RQ, ELL = chr(0x201C), chr(0x201D), chr(0x2026)
+# A double-quoted span ("..." or curly quotes), which may wrap lines but not cross a blank one.
+_BODY = r"(?:[^{q}\n]|\n(?![ \t]*\n))"
+SPAN = re.compile('"(' + _BODY.format(q='"') + '{3,}?)"|' + LQ + '(' + _BODY.format(q=RQ) + '{3,}?)' + RQ)
+ELLIPSIS = re.compile(r"\[\s*(?:\.\.\.|" + ELL + r")\s*\]|\.\.\.|" + ELL)
+_SAME = {"'": (0x2018, 0x2019, 0x201A, 0x201B, 0x2032), '"': (0x201C, 0x201D, 0x201E, 0x2033),
+         "-": (0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212), " ": (0x00A0,)}
+TRANS = {c: plain for plain, codes in _SAME.items() for c in codes}
+DROP = set("$*_\\{}`~")
+
+
+def normalise(text: str) -> tuple[str, list[int]]:
+    """The normalised text and, for each of its characters, the 1-based source line."""
+    text = unicodedata.normalize("NFKC", text).translate(TRANS)
+    out: list[str] = []
+    lines: list[int] = []
+    line, i, n = 1, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "-" and i + 1 < n and text[i + 1] == "\n" and out and out[-1].isalpha():
+            i += 2                      # a word hyphenated across a line break
+            line += 1
+            while i < n and text[i] in " \t":
+                i += 1
+            continue
+        if c == "\n":
+            line += 1
+        if c in DROP:
+            i += 1
+            continue
+        if c.isspace():
+            if out and out[-1] != " ":
+                out.append(" ")
+                lines.append(line)
+            i += 1
+            continue
+        for ch in c.casefold():
+            out.append(ch)
+            lines.append(line)
+        i += 1
+    # A space is kept only between two letters or digits: "p>3" matches "p > 3".
+    keep = [k for k, ch in enumerate(out)
+            if ch != " " or (0 < k < len(out) - 1 and out[k - 1].isalnum() and out[k + 1].isalnum())]
+    return "".join(out[k] for k in keep), [lines[k] for k in keep]
+
+
+def norm(s: str) -> str:
+    return normalise(s)[0].strip(" .,;:")
+
+
+def quotes(text: str) -> list[tuple[int, str]]:
+    """(line, passage) for each block quote and each long enough double-quoted span."""
+    found: list[tuple[int, str]] = []
+    block: list[str] = []
+    start = 0
+    rest: list[str] = []                 # the text with block-quote lines blanked
+    for no, raw in enumerate(text.splitlines(), 1):
+        m = re.match(r"^\s*>+\s?(.*)$", raw)
+        if m:
+            start = start if block else no
+            block.append(m.group(1))
+            rest.append("")
+            continue
+        rest.append(raw)
+        if block:
+            found.append((start, " ".join(block).strip()))
+            block = []
+    if block:
+        found.append((start, " ".join(block).strip()))
+    found = [(n, p) for n, p in found if len(p.split()) >= 2]
+    flat = "\n".join(rest)
+    for s in SPAN.finditer(flat):
+        body = s.group(1) or s.group(2)
+        if len(body.split()) >= MIN_WORDS:
+            found.append((flat.count("\n", 0, s.start()) + 1, " ".join(body.split())))
+    return sorted(found)
+
+
+def source_files(paths: list[str]) -> list[Path]:
+    out: list[Path] = []
+    for p in paths:
+        q = Path(p)
+        if q.is_file():
+            out.append(q)
+        elif q.is_dir():
+            for dirpath, dirs, files in os.walk(q):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                out += [Path(dirpath) / f for f in sorted(files)
+                        if Path(f).suffix.lower() in TEXT_EXT and not f.startswith(".")]
+    return out
+
+
+class Sources:
+    def __init__(self, files: list[Path]):
+        self.docs = []
+        for f in files:
+            try:
+                self.docs.append((f, *normalise(f.read_text(encoding="utf-8", errors="replace"))))
+            except OSError:
+                continue
+
+    def locate(self, passage: str) -> str | None:
+        pieces = [norm(p) for p in ELLIPSIS.split(passage)]
+        pieces = [p for p in pieces if p]
+        if not pieces:
+            return None
+        for f, text, lines in self.docs:
+            pos, first = 0, None
+            for p in pieces:
+                k = text.find(p, pos)
+                if k < 0:
+                    break
+                first = k if first is None else first
+                pos = k + len(p)
+            else:
+                return f"{f}:{lines[first]}"
+        return None
+
+
+def check(items: list[tuple[int, str]], src: Sources, label: str) -> int:
+    missing = 0
+    for line, passage in items:
+        where = src.locate(passage)
+        short = passage if len(passage) <= 90 else passage[:87] + "..."
+        if where:
+            print(f"located    {label}:{line} \"{short}\" -> {where}")
+        else:
+            missing += 1
+            print(f"unlocated  {label}:{line} \"{short}\" (not in the sources searched: "
+                  "re-open the source, or mark it a paraphrase)")
+    print(f"quote-check: {len(items) - missing} located, {missing} unlocated, "
+          f"{len(src.docs)} source file(s) searched.")
+    return 1 if missing else 0
+
+
+def selftest() -> int:
+    with tempfile.TemporaryDirectory() as d:
+        raw = Path(d) / "raw"
+        raw.mkdir()
+        (raw / "smith.md").write_text(
+            "Intro.\n\nTheorem 2. For every prime $p > 3$ the curve\nis ordi-\nnary, and its "
+            "endomorphism ring is " + LQ + "maximal" + RQ + ".\nProof omitted.\n", encoding="utf-8")
+        src = Sources(source_files([str(raw)]))
+        cases = [
+            ("for every prime p > 3 the curve is ordinary", f"{raw / 'smith.md'}:3"),
+            ("For Every prime p>3", f"{raw / 'smith.md'}:3"),     # spacing round a symbol
+            ("the curve is ordinary ... is \"maximal\"", f"{raw / 'smith.md'}:3"),
+            ("every prime p > 3 the curve is supersingular", None),
+            ("ring is maximal [...] for every prime", None),     # pieces out of order
+        ]
+        for q, want in cases:
+            got = src.locate(q)
+            if got != want:
+                print(f"selftest FAIL: {q!r}: {got} != {want}")
+                return 1
+        doc = ('The source says "for every prime p > 3 the curve\nis ordinary" and calls it '
+               '"sharp".\n> its endomorphism ring\n> is "maximal"\n')
+        got = [(n, norm(p)) for n, p in quotes(doc)]
+        want = [(1, "for every prime p>3 the curve is ordinary"),
+                (3, 'its endomorphism ring is"maximal"')]
+        if got != want:
+            print(f"selftest FAIL: quotes {got} != {want}")
+            return 1
+    print("quote-check selftest: ok")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("file", nargs="?", help="text to check (default: stdin)")
+    ap.add_argument("--in", dest="sources", action="append", default=[],
+                    help="a source file or folder (repeatable; default wiki/raw/)")
+    ap.add_argument("--quote", help="check this one passage")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    paths = a.sources or (["wiki/raw"] if Path("wiki/raw").is_dir() else [])
+    if not paths:
+        print("quote-check: no sources: give --in <file or folder> (no wiki/raw/ here).",
+              file=sys.stderr)
+        return 2
+    src = Sources(source_files(paths))
+    if a.quote:
+        return check([(1, a.quote)], src, "--quote")
+    if a.file and a.file != "-":
+        try:
+            text = Path(a.file).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            print(f"quote-check: cannot read {a.file}: {e}", file=sys.stderr)
+            return 2
+        label = a.file
+    else:
+        text, label = sys.stdin.read(), "<stdin>"
+    items = quotes(text)
+    if not items:
+        print(f"quote-check: no quotes of {MIN_WORDS} words or more in {label}.")
+        return 0
+    return check(items, src, label)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

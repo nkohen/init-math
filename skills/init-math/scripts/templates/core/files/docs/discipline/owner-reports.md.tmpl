@@ -1,0 +1,157 @@
+# What goes to the owner
+
+Open this before a report that asks {{owner}} for anything, before a structured question to
+{{owner}}, and when {{owner}} is thinking aloud rather than giving a task. {{owner}}'s
+attention is the project's scarcest input: an item they cannot act on as written costs a
+round trip, and an item that was never theirs costs a decision for nothing.
+
+## 1. Ask only what is theirs, and settle the rest first
+
+**Rule.** Put an item to {{owner}} only when it is theirs: a lever only they hold (the list in
+{{#if harness.coordinator_file}}{{harness.coordinator_file}}{{else}}AGENTS.md{{/if}}), or a genuine fork (a direction, a scope, something
+irreversible or outward-facing). Anything else (a route, a wording, a next step inside an
+option they already chose) is yours: decide it, record it, and say so in the report.
+
+- **Default task scope.** Every task includes, without asking: ingesting a source the task
+  needs{{#if modules.literature}} (by the ingest rules){{/if}}, and a computation expected to finish in under about
+  ten minutes (run under a time limit). Ask before a longer run (section 3), a purchase or
+  anything outward-facing. *Why:* both are routine steps of a task; asking stalls the work
+  until {{owner}} next reads a report.
+- **Settle cheap questions before asking.** When a short reading, a derivation, a small
+  computation or a capped scout (minutes, not hours) can settle the question, do that first.
+  Then either do not ask, or ask {{owner}} to confirm a stated answer ("Section 3 of the
+  source fixes the convention as X; say if you meant otherwise"), not to answer an open one.
+- **Try a manual step yourself once.** Before asking {{owner}} to do something by hand
+  (download a file, run a command, start a session), attempt it once: a project script, the
+  tool's own options, another copy of the source. In the request, say what you tried and why
+  it failed, and ask only for the part that is really theirs (a login, a paywall, a security
+  prompt). When a download must be done by hand, give one clickable link per source (the
+  direct PDF where there is one) and the folder to save it in.
+
+*Why:* the commonest correction from owners is being asked something that was not theirs to
+decide, or that a minute's reading would have settled. *Anti-scope:* a lever that is the
+owner's by rule (pushing, a `sudo` command, the levers above) gets instructions, not an
+attempt.
+
+## 2. A report that waits on the owner ends with a numbered "Needs you" list
+
+**Rule.** List every item the report waits on (an approval, a manual step, a choice) under a
+closing `## Needs you` heading, numbered, one decision per item. Each item stands alone:
+
+- **what** to do or decide, **phrased as the recommended action**, so a bare "yes" means "do
+  what you recommend": "Hold the larger sweep for now (recommended)", not "Sweep the next
+  size? I recommend no". When the recommendation is not to do something, say what a "no"
+  would start instead. A blanket "yes to all" accepts the recommendations; confirm that
+  reading in the first line of the next report;
+- **why it is theirs**, and why it matters, restated from the file ({{#if modules.conjectures}}a conjecture's
+  `question-tie:`, {{/if}}{{#if modules.questions}}a question's `## Why it matters`{{else}}the work folder's plan{{/if}}), not from memory;
+- **the options and what each changes** in the project (which documents, claims or work);
+- **the exact command or link** for a manual step.
+
+Define every label where it is used (never a bare "option B"), and gloss every term
+{{owner}} may not use daily. Never name a record field, verdict word or record id on its
+own: "C004's credence" becomes "how likely we think conjecture C004 is". Put items one at a
+time: in a structured question, one question, or one small related group, per ask.
+
+**The queue.** Queue an item when it arises, with `bin/needs-you add`, and keep working on
+everything it does not block. Withdraw one you settle yourself (`bin/needs-you withdraw ID
+--because ...`) rather than leaving it for {{owner}}. `bin/needs-you --report` prints the open
+items as the list, most unblocked first. Record each answer in the file it changes
+(`owner-decision: <date> <their words>`) and close the item with `bin/needs-you answered`.
+
+**Checks.** The `needs-you-nudge` hook asks once, at the end of a turn, when the final message
+asks {{owner}} for something with no `Needs you` list, or the list has no numbered item or an
+undefined label (bypass `NEEDS_YOU_OK=1`).{{#if harness.cap.ask_tool}} The `ask-owner-nudge` hook refuses once a structured
+question with an option described in under twelve words or an undefined label (bypass
+`ASK_CONTEXT_OK=1`). Both ask hooks stay silent for 30 minutes after a question reached
+{{owner}}, so a walkthrough of several decisions goes through.{{/if}}
+
+When {{owner}}'s reply shows they could not parse an item ("no idea what you mean"), log the
+friction that turn{{#if modules.reflect}} (`bin/journal --add friction`){{/if}}, then restate the item under this rule.
+
+## 3. A request to approve a run states its safeguards
+
+**Rule.** A request to approve a long computation says the time limit after which it is
+killed, how progress is watched (a heartbeat, a log line per stage), and what happens if it
+runs past the estimate or fails. `bin/needs-you add --kind run` refuses an item without the
+three. *Why:* {{owner}} should not have to ask for monitoring.
+
+## 4. A stuck point goes to the owner, without stopping the work
+
+**Rule.** When a mathematical line stalls on a gap you can state precisely, write a
+`## Stuck point` block in its work folder's README and queue it (`bin/needs-you add --kind
+stuck --file work/<slug>/README.md`). The triggers: a proof at the re-review limit with a
+major issue open; {{#if modules.tiers}}a worker's `NEED-DIRECTION` on a hard step{{else}}a hard step you cannot close{{/if}}, after the reduction{{#if modules.stopping}}
+([stopping.md](stopping.md) section 3){{/if}}; {{#if modules.attempts}}`AUDIT DUE` or `BUDGET REACHED` on a target {{owner}} activated; {{/if}}a
+proof set aside after a reviewer found a gap. The block has five lines:
+
+1. the strategy, in two lines;
+2. the gap, quoted from the reviewer's issue line (where, what is wrong, why it fails);
+3. what was tried{{#if modules.attempts}} (attempt ids){{/if}};
+4. what would close the gap;
+5. the question for {{owner}}.
+
+Then go on with the other threads: the item never blocks them. *Why:* a well-defined gap the
+owner could close in minutes otherwise sits in a file. A precise missing idea {{owner}} may
+have is a legitimate ask.
+
+## 5. What a report contains
+
+- **Open with whether anything affected a result or a record.** Tooling notes (a logged
+  friction line, a retried command, a hook that fired) go last, in one line marked as having
+  no effect on the work, or are left out.
+- **Say where each item is and where it came from:** a finished deliverable with its file
+  path; a new line of work with what started it (which instruction from {{owner}}, or which
+  earlier result or lead).
+{{#if modules.questions}}
+- **Check "Surface if found" first.** Before reporting work on a question, read its
+  `## Surface if found` section (only {{owner}} adds lines there; `bin/status` lists them): a
+  result that matches a line is reported at once, even when it answers nothing.
+{{/if}}
+- **A milestone report says which open cases were settled**, in a `Settled:` line (`Settled:
+  none` is a valid line), and gives each new theorem a one-row scope: its hypotheses, what
+  it covers, and the nearest case it does not.
+- **After a stretch {{owner}} was away, end with `## Decided without you`:** each call an
+  agent made that {{owner}} might have made (a route chosen or held back, a conjecture
+  proposed, a proof attempt opened), the alternative, and how to undo it. Record them as you
+  go with `bin/needs-you decided`; `--report` lists each once.
+
+`bin/status` prints one screen of the project for {{owner}}: what waits on them, documents at
+the review limit, flagged lines of attack, unanalysed runs, the active questions and each work
+folder's RESUME HERE. Point {{owner}} to it rather than restating it.
+
+## 6. The owner's standing views
+
+**Rule.** When {{owner}} answers a question of scope or permission that will come up again
+(which sources may be fetched, what may run unattended, what is out of scope), append their
+answer, dated and verbatim, to `notes/standing-views.md` (`bin/needs-you answered ID --words
+"..." --standing "<topic>"` does it). The coordinator has that file from the start of each
+session{{#if !harness.coordinator_file}} (read it with the standing procedures){{/if}}; do not ask again what a line there settles. Only
+{{owner}}'s words go in, never a paraphrase or a view of your own. *Why:* a rationale given
+once in a chat is otherwise lost at the next summary, and the same question comes back.
+
+## 7. When the owner is thinking aloud
+
+**Rule.** When {{owner}}'s message is an open discussion (a "what if", an "I wonder", an idea
+with no task in it), stay in the discussion: ask the deeper question it raises, name the
+strongest objection to the idea before building on it, and check whether you are agreeing too
+readily. Offer no write-up, plan or new file. {{#if modules.questions}}When {{owner}} wants the idea kept, the
+`new-question`{{#if modules.conjectures}} or `new-conjecture`{{/if}} skill is the way out.{{else}}When {{owner}} wants the idea kept, ask where.{{/if}}
+*Why:* an agent that answers thinking aloud with a plan turns a conversation into a work
+order, and one that agrees at once adds nothing. *Anti-scope:* a message with a task in it is
+a task.
+{{#if modules.questions}}
+
+## 8. Owner decisions on questions
+
+- When {{owner}} activates several questions on purpose, say in the same reply that
+  `bin/question-check` will otherwise warn on every commit, and offer to set
+  `[questions] warn_active_over` to the new number of active questions.
+- Propose parking or answering a question only on evidence against it (a refutation, an
+  answer found, a change in the goals, {{owner}}'s own words), never because it got no recent
+  work.
+{{#if modules.conjectures}}
+- Record {{owner}}'s yes to a promotion or a `@priority` line as `approved-by: <date> "<their
+  words>"` in the conjecture file ([conjecture-ledger.md](conjecture-ledger.md)).
+{{/if}}
+{{/if}}

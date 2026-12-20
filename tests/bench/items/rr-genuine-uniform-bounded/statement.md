@@ -1,0 +1,1 @@
+Let $(f_n)_{n \ge 1}$ be a sequence of continuous functions on $[0, 1]$ converging uniformly on $[0, 1]$ to a function $f : [0, 1] \to \mathbb{R}$. Then $f$ is continuous on $[0, 1]$ and $\lim_{n \to \infty} \int_0^1 f_n(x)\,dx = \int_0^1 f(x)\,dx$.

@@ -4,6 +4,7 @@
 # n = 3..7: minimum monochromatic triangle counts 0, 0, 0, 2, 4, each >= the bound
 # (-1/2, -1/2, 0, 5/4, 7/2); the n = 6 and n = 7 remarks match these minima.
 kind = "control"
+use = "tune"
 error_class = ""
 location = ""
 catch = ""

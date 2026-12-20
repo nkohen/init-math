@@ -1,0 +1,2 @@
+checked 12 GP(m,k) graphs, counterexamples: 0
+verdict PASS

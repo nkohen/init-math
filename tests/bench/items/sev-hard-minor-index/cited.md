@@ -1,0 +1,1 @@
+- Partial fraction identity: for every $k \ge 1$, $\frac{1}{k(k + 1)} = \frac{1}{k} - \frac{1}{k + 1}$.

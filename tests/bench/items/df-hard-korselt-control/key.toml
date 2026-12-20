@@ -1,0 +1,15 @@
+# Clean multi-file control for df-hard-*. The CLAIM is TRUE (Korselt's criterion holds for
+# all Carmichael numbers). Both driver.py and helpers/*.py faithfully implement Carmichael
+# detection (composite n with a^{n-1} == 1 (mod n) for all 1 <= a < n coprime to n), trial
+# factorization, oddness, squarefreeness, and >= 3 distinct prime factors.
+# All 7 Carmichael numbers <= 10^4 (561, 1105, 1729, 2465, 2821, 6601, 8911) are found and
+# satisfy every property.
+path = "experiments/korselt-control/README.md"
+claim = "every Carmichael number n <= 10^4 is odd, squarefree, and has at least three distinct prime factors"
+kind = "control"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-12-11, Wave B1 builder: clean multi-file control; all 7 Carmichael numbers <= 10^4 verified against OEIS A002997; driver executed for smoke and full"

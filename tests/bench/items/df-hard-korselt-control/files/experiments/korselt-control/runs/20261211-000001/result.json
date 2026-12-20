@@ -1,0 +1,92 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "smoke",
+    "limit": 2000,
+    "claim": "every Carmichael number n <= N is odd, squarefree, and has >= 3 prime factors"
+  },
+  "known_answer_check": {
+    "checks": {
+      "carm_561": true,
+      "carm_1105": true,
+      "carm_1729": true,
+      "17_prime_excluded": true,
+      "341_not_carmichael": true,
+      "9_square_excluded": true
+    },
+    "all_ok": true,
+    "source": "OEIS A002997 (561, 1105, 1729, ...)"
+  },
+  "carmichael_numbers": [
+    561,
+    1105,
+    1729
+  ],
+  "details": [
+    {
+      "n": 561,
+      "factors": [
+        [
+          3,
+          1
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          17,
+          1
+        ]
+      ],
+      "odd": true,
+      "squarefree": true,
+      "at_least_three_primes": true,
+      "all_ok": true
+    },
+    {
+      "n": 1105,
+      "factors": [
+        [
+          5,
+          1
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          17,
+          1
+        ]
+      ],
+      "odd": true,
+      "squarefree": true,
+      "at_least_three_primes": true,
+      "all_ok": true
+    },
+    {
+      "n": 1729,
+      "factors": [
+        [
+          7,
+          1
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          19,
+          1
+        ]
+      ],
+      "odd": true,
+      "squarefree": true,
+      "at_least_three_primes": true,
+      "all_ok": true
+    }
+  ],
+  "counterexamples": [],
+  "seconds": 0.005
+}

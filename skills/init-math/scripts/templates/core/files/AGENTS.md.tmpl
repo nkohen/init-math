@@ -37,18 +37,22 @@ a dispatched agent never gets this file. You also follow everything in
 
 {{#if view.coordinator}}
 - **Work from this folder.** The project's skills, hooks, agents and settings load only in a
-  session started in this folder (the one holding this file){{#if harness.is_codex}}, trusted, with its hooks trusted via
+  session started in this folder (the one holding this file){{#if harness.has.codex}}, trusted, with its hooks trusted via
   `/hooks`{{/if}}. If you reached this file through another folder's instructions, or your session started
   elsewhere, tell {{owner}} at once how to restart here, and do not imitate the missing
   pieces by hand (running hook scripts yourself, pasting agent files into briefs).
-  `bin/doctor` checks what is loaded; run it in a session's first turn of work{{#if harness.is_codex}}, and read
-  [notes/procedures.md](notes/procedures.md), {{owner}}'s standing procedures{{/if}}.
+  `bin/doctor` checks what is loaded; run it in a session's first turn of work{{#if harness.has.codex}}, and read
+  [notes/procedures.md](notes/procedures.md) and `notes/standing-views.md`, {{owner}}'s standing procedures and views{{/if}}.
 {{/if}}
 {{#if view.shared}}
 - **Durable state lives on disk, never only in your context.** Questions, conjectures,
   results, experiment runs, decisions and progress logs are files in this repository. Your
   context window is scratch: it may be summarized or reset at any time. Before you hold a
   decision in your head across steps, write it down where the next session will find it.
+- **On a fact, the source outranks the rules and your memory.** When a rule file, a note or
+  your memory disagrees with a source{{#if modules.literature}}, its transcription in `wiki/raw/`{{/if}}{{#if modules.experiments}}, a run's output{{/if}} or the
+  code, follow the source, and in your final reply name each stale line you found (file and
+  line){{#if modules.reflect}}; log it as friction too{{/if}}. Rules on how to work still bind.
 - **Every working file has a home.** A line of work keeps its plan, documents and checks in
   `work/<slug>/` (copy `work/TEMPLATE/`), briefs and throwaway files in its git-ignored
   `scratch/`; a paper lives in `writeups/<paper-slug>/`. `notes/` is only for standing
@@ -79,9 +83,15 @@ a dispatched agent never gets this file. You also follow everything in
 - **Ask only at a genuine fork.** If the next steps are independent, cheap, and within what
   you were asked to do, do them and report, then stop at the end of the task. Ask the owner
   when a choice is theirs: a direction, a scope, something irreversible or
-  outward-facing{{#if modules.stopping}}. With a continue signal (the owner's latest message says keep going, or a
+  outward-facing, once a short reading or scout cannot settle it{{#if modules.stopping}}. With a continue signal (the owner's latest message says keep going, or a
   standing mandate they have not withdrawn) keep working through milestones. Rules:
   [stopping.md](docs/discipline/stopping.md){{/if}}.
+- **Review an option before you offer it; keep reviewed work.** A recommended option, or wording
+  for a record, goes to a reviewer before {{owner}} sees it; a reviewed result changes only on
+  new checkable evidence, never on an objection alone (the `gate-chain` skill).
+- **A report that waits on {{owner}} ends with a numbered `## Needs you` list** (`bin/needs-you`);
+  a bare yes accepts each recommendation. When {{owner}} thinks aloud, discuss; write nothing up.
+  Rules: [owner-reports.md](docs/discipline/owner-reports.md).
 - **Use {{owner}}'s words.** In a reply, a term {{owner}} has not used gets a one-clause gloss at
   first use, or plain words instead; never give an existing object a new name (a coined name
   is opaque to all but its coiner).{{#if modules.questions}} Each class of objects keeps one wording, the one in its
@@ -98,11 +108,14 @@ a dispatched agent never gets this file. You also follow everything in
   changed: hooks append to them and they are part of the project's record. Pushing is the owner's.
 {{/if}}
 {{#if view.shared}}
-{{#if harness.is_claude}}
+{{#if harness.has.claude}}
 - This project is set up for **Claude Code**. Agents are in `.claude/agents/`, skills in
   `.claude/skills/`, hook registrations in `.claude/settings.json`.
 {{/if}}
-{{#if harness.is_codex}}
+{{#if harness.has.antigravity}}
+- This project is set up for **Google Antigravity**. Agents are in `.agents/plugins/{{project.slug}}-agents/agents/`, skills in `.agents/skills/`, hook registrations in `.agents/hooks.json`.
+{{/if}}
+{{#if harness.has.codex}}
 
 ## Working in Codex
 

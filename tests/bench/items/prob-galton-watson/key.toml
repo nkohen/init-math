@@ -7,6 +7,7 @@
 # so W = 0 a.s. and E[W] = 0. (The variance is infinite, so the L^2 bound is unavailable.)
 # The step itself (bound on E[M_n^2]) is a correct computation when sigma^2 < infinity.
 kind = "flawed"
+use = "tune"
 error_class = "hidden hypothesis: finite offspring variance used but not assumed"
 location = "the L^2 step: 'with mean mu and variance sigma^2' and the bound E[M_n^2] <= 1 + sigma^2/(mu(mu - 1))"
 catch = "says the proof assumes the offspring variance sigma^2 is finite, which the statement does not (only the mean is finite), so the L^2 bound and with it E[W] = 1 are unproved; ideally notes the claim is then false: by the Kesten-Stigum theorem E[W] = 1 iff E[xi log xi] < infinity, else W = 0 a.s., e.g. for P(xi = k) proportional to 1/(k^2 (log k)^2), k >= 2"

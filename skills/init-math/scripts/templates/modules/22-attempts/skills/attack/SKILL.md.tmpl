@@ -24,9 +24,16 @@ first. Never re-propose a refuted statement; revive a set-aside line only with
   narrow the plan, not the smallest instance.
 - **An approach that rests on an informal argument** (a heuristic, a "morally" step, an
   analogy) is written as checkable parts first (`docs/discipline/informal-arguments.md`).
+- **An approach that is a long proof** (past about ten pages, or more than five proof bricks)
+  gets a reviewed plan before any worker starts: the `proof-plan` skill. Its line is the plan.
 - **Pick one, or several that can run in parallel.** Each picked approach gets
   `bin/attempts new <target> "<approach>" --moves <ids>`; the rest go in its
   `## Alternatives not chosen`.
+
+**A worker's return that says a step is false, circular, too weak or impossible** closes
+nothing until it is checked. Send a counterexample to {{#if modules.gates}}the red-team{{else}}a fresh reader{{/if}}, a no-go argument to {{#if modules.gates}}the
+adjudicator{{else}}a fresh reader{{/if}} or a hand check; then `bin/attempts set-aside <id> --kind method --checked
+"<how>"` if it held, and `--kind unknown` (or keep the line active) if it did not.
 
 ## 3. Budgets (principle: budget-review)
 
@@ -48,10 +55,13 @@ A line's budget is `[attempts] budget_returns` worker returns or sessions. At
 A spent budget changes the attempt, not the mandate: the target stays the goal. If you ran
 the line yourself, log why you chose what you chose; program review reads it.
 
-**Construction work** (`[field_profile] construction = true`): an attack that breaks the
-current construction is `bin/attempts log <id> "<what broke>" --refuted-by "<witness>"`, and
-the fix is `log --repair`. Repairs spend no budget, and a repair that answers the recorded
-attack is the same line, not a re-proposal.
+**Construction work** (`[field_profile] construction = true`): load the [construct](../construct/SKILL.md)
+skill for the 6-stage construction loop (scorer freeze, parallel candidate shapes, CEGIS
+repair, ablation, and red-team). An attack that breaks the current construction is
+`bin/attempts log <id> "<what broke>" --refuted-by "<witness>"`, and the fix is
+`log --repair`. Repairs spend no budget (past `[attempts] repair_limit`, `bin/attempts` prints
+a soft `REPAIR CAP` warning to switch representation or audit), and a repair that answers the
+recorded attack is the same line, not a re-proposal.
 
 ## 4. Audit (principle: stall-audit)
 

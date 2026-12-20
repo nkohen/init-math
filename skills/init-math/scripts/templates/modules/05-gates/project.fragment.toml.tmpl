@@ -3,3 +3,9 @@
 # support it has. Combined with " + ". Read by bin/hedge-scan. Add your field's own kinds
 # here; model-only takes the model in parentheses, analogy (relay: ...) what transfers.
 labels = [{{#each toml.arguments.labels}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+
+[review]
+# Reviews of one document by one reviewer per review cycle (the re-review limit; the gate-chain
+# skill). Only {{owner}} raises it: here, and as review.limit in docs/init-answers.json so
+# that an upgrade keeps it. bin/gate-stamp reads it.
+limit = {{review.limit}}

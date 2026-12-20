@@ -1,0 +1,2 @@
+- Pigeonhole principle: if $A, B \subseteq S$ are subsets of a finite set $S$ with $|A| + |B| > |S|$, then $A \cap B \ne \emptyset$.
+- Field inversion in $\mathbb{F}_p$: for a prime $p$ and $a \not\equiv 0 \pmod p$, multiplication by $a$ is a bijection on $\mathbb{F}_p$.

@@ -1,0 +1,2 @@
+- Gauss's primitive root theorem: for every prime $p$, the multiplicative group $\mathbb{F}_p^\times = (\mathbb{Z}/p\mathbb{Z})^\times$ is cyclic of order $p - 1$.
+- Cauchy-Davenport theorem: for any prime modulus $m$ and any nonempty subsets $U, V \subseteq \mathbb{Z}/m\mathbb{Z}$, the sumset $U + V = \{u + v \bmod m : u \in U, v \in V\}$ satisfies $|U + V| \ge \min(m, |U| + |V| - 1)$.

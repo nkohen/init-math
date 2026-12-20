@@ -6,8 +6,13 @@ are read in isolation, so each must carry the same qualifier as the most hedged 
 it summarizes; otherwise the review fails on a header while the body is honest.
 Advisory: always exits 0. See docs/discipline/scans.md.
 
+A known-results entry header (`### R12. <the source's statement>`) is not flagged: it states what
+the source says. The project's own words to leave alone (the crypto sense of "classical", say) go
+in project.toml [scans] allow_words. A quantifier over a named list ("all six hosts", "every case
+of R5-R11") is listed under [LIST]: check the claim against each listed item.
+
 selftest: yes
-usage: bin/hedge-scan <file> [file ...]   |   bin/hedge-scan < draft.md   |   --diff   |   --paper   |   --selftest
+usage: bin/hedge-scan <file> [file ...]   |   bin/hedge-scan < draft.md   |   --diff   |   --paper   |   --tex   |   --selftest
 
 --diff reads the staged changes (`git diff --cached`) and reports, within each changed hunk:
   removed hedge     a removed line carrying "heuristically", "conjecturally", "morally", an
@@ -20,11 +25,30 @@ usage: bin/hedge-scan <file> [file ...]   |   bin/hedge-scan < draft.md   |   --
   narrowing         a conjecture whose `# C<nnn>:` statement or `family:` line changed while
                     its evidence has a REFUTED or NARROWED entry, with no `repair:` line added;
   stronger copy     an added line in another file calling a conjecture proved, a theorem or
-                    supported while its ledger status is lower.
+                    supported while its ledger status is lower (the word binds to the nearest
+                    preceding C-number; a clause that gives that conjecture another status word,
+                    as in "C009 proved, C008 open", is not a claim).
+  dropped qualifier a removed scope qualifier ("assuming GRH", "under the abc conjecture", "for n
+                    sufficiently large", "in characteristic 0", "almost all") that no added line in
+                    the commit carries: the statement now claims more than it did;
+  changed citation  a citing line whose theorem number or arXiv version changed (Theorem 3.2 ->
+                    Theorem 3.4, v1 -> v3) in a commit that changes no known-results record
+                    carrying the new number or version: the record the line cites was not
+                    re-read. See docs/discipline/known-results.md.
+Paths under .gates/ (quoted verdict text), harness config and agent directories (.agents/,
+.claude/, .codex/), the harness's own scripts (bin/, hooks/, .githooks/, whose selftest
+fixtures quote such lines) and the templates (docs/templates/, the TEMPLATE folders and
+files, placeholder text) are skipped. A removed `@assumes:` line is paired with an
+added one for the same claim, so a reworded line is not a removal.
 Text moved into a paper's cut/ folder (writeups/<paper>/cut/, what the owner asked to remove)
 is kept, not claimed: lines added there are not scanned, and a line removed from the paper
 that reappears there is not a removed hedge.
 The commit gate prints these; nothing refuses. See docs/discipline/informal-arguments.md.
+
+--tex [file.tex ...]   lists each theorem, lemma, proposition, corollary and claim of a .tex file
+whose body differs between HEAD and the working copy (no file: every modified .tex), or is new or
+gone, so a polishing pass cannot strengthen a statement unseen. Matching is by \\label, else by
+environment and position. Advisory, exit 0.
 
 --paper <file.tex|file.md> [...]   (or on stdin) scans a MANUSCRIPT, not a finding; no model:
   concession        a phrase that gives away more about the paper's novelty or contribution than
@@ -83,6 +107,23 @@ SUMMARY_LEAD = re.compile(
 TEX_HEAD = re.compile(r"^\s*\\(?:(?:sub)*section|chapter|paragraph|title|begin\{(?:theorem|proposition|lemma|corollary|conjecture)\})")
 FENCE = re.compile(r"^\s*(```|~~~)")
 ORDER = {"HEADER": 0, "SUMMARY": 1, "BOLD": 2, "body": 3}
+# A known-results entry header states what the source says, not the project's claim.
+KNOWN_RESULT_HEAD = re.compile(r"^\s*#{1,6}\s+(?:(?:SUPERSEDED|NARROWED)\b[^:]*:\s*)?R\d+[.:]")
+# A quantifier ranging over a named list ("all six hosts", "every key check of R5-R11",
+# "on these hosts"): the claim must hold for each listed item.
+_QUANT = r"(?:all|every|each|any|none|no|both)"
+_NUM = r"(?:two|three|four|five|six|seven|eight|nine|ten|\d+)"
+_NOUN = (r"(?:hosts?|schemes?|sources?|notions?|cases?|candidates?|structures?|mechanisms?|"
+         r"rows?|entries|variants?|members?|algorithms?|checks?|famil(?:y|ies)|instances?|"
+         r"constructions?|routes?)")
+LIST_RE = re.compile(
+    rf"\b{_QUANT}\b(?:\s+of)?(?:\s+(?:the|these|those|its|their))?(?:\s+{_NUM})?"
+    rf"(?:\s+[\w-]+)?\s+{_NOUN}\b"
+    rf"|\b(?:these|the|all|its|their)\s+{_NUM}\s+{_NOUN}\b"
+    rf"|\b(?:on|across|for|to)\s+these\s+{_NOUN}\b"
+    rf"|\b(?:every|all|each|any)\b[^.;]{{0,40}}\bR\d+\s*-\s*R\d+",
+    re.I,
+)
 
 
 def locus(line: str) -> str:
@@ -98,22 +139,52 @@ def locus(line: str) -> str:
     return "body"
 
 
-def scan(text: str) -> list[tuple[str, int, list[str], str]]:
+def allow_words(root: Path) -> set[str]:
+    """project.toml [scans] allow_words: words the scans leave alone in this project."""
+    try:
+        with open(root / "project.toml", "rb") as f:
+            words = tomllib.load(f).get("scans", {}).get("allow_words", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        return set()
+    return {str(w).strip().lower() for w in words} if isinstance(words, list) else set()
+
+
+def scan(text: str, allow: set[str] | frozenset[str] = frozenset()) -> list[tuple[str, int, list[str], str]]:
     hits, fence = [], False
     for i, line in enumerate(text.splitlines(), 1):
         if FENCE.match(line):
             fence = not fence
             continue
-        if fence:
+        if fence or KNOWN_RESULT_HEAD.match(line):
             continue
-        ms = VERB_RE.findall(line)
+        ms = {m.lower().strip() for m in VERB_RE.findall(line)} - set(allow)
         if ms:
-            hits.append((locus(line), i, sorted({m.lower().strip() for m in ms}), line.strip()))
+            hits.append((locus(line), i, sorted(ms), line.strip()))
     return sorted(hits, key=lambda h: (ORDER[h[0]], h[1]))
 
 
-def report(src: str, text: str) -> None:
-    hits = scan(text)
+def list_scan(text: str) -> list[tuple[int, str, str]]:
+    hits, fence = [], False
+    for i, line in enumerate(text.splitlines(), 1):
+        if FENCE.match(line):
+            fence = not fence
+            continue
+        if fence or KNOWN_RESULT_HEAD.match(line):
+            continue
+        m = LIST_RE.search(line)
+        if m:
+            hits.append((i, m.group(0), line.strip()))
+    return hits
+
+
+def report(src: str, text: str, allow: set[str] | frozenset[str] = frozenset()) -> None:
+    hits = scan(text, allow)
+    lists = list_scan(text)
+    if lists:
+        print(f"hedge-scan: {src}: {len(lists)} line(s) quantify over a named list [LIST].")
+        print("Check each claim against EACH listed item; if it holds for only some, name them.")
+        for ln, q, s in lists:
+            print(f"  [LIST   ] L{ln}: ({q.strip()}) {s[:160]}")
     if not hits:
         print(f"hedge-scan: no strength words in {src}.")
         return
@@ -131,6 +202,11 @@ HEDGE = re.compile(r"\bARGUED\b|\bargued \(|\bmodel-only \(|\bheuristically\b|\b
 ASSUMES = re.compile(r"^\s*(?:[-*]\s*)?`?@assumes`?:\s*(.+?)\s*$")
 DATED_ENTRY = re.compile(r"^\s*[-*]\s*\d{4}-\d{2}-\d{2}\b")
 ARGUED_LINE = re.compile(r"\bARGUED\s*\(([^;)]*(?:\([^)]*\)[^;)]*)*)(;[^\n]*)?\)?")
+
+
+def _assumes_key(body: str) -> str:
+    """The claim an `@assumes:` line names: the text before its first dash."""
+    return re.split(r"\s+(?:—|--)\s+", body, maxsplit=1)[0].strip()
 
 
 def hunks(diff: str) -> list[tuple[str, list[str], list[str]]]:
@@ -165,9 +241,41 @@ def label_words(root: Path) -> list[str] | None:
 
 
 CUT = re.compile(r"^writeups/[^/]+/cut/")
+# Not scanned in --diff: .gates/ quotes verdict text, the harness's scripts carry selftest
+# fixtures ("calls C009 'proved'"), and templates hold placeholder text ("an argued step"):
+# none of them are claims.
+NOT_SCANNED = (".gates/", ".agents/", ".claude/", ".codex/", "bin/", "hooks/", ".githooks/",
+               "docs/templates/", "work/TEMPLATE/", "writeups/TEMPLATE/", "experiments/TEMPLATE/",
+               "wiki/known-results/TEMPLATE.md", "wiki/questions/TEMPLATE-proposed.md")
 RANK = {"open": 0, "testing": 0, "weakly-supported": 1, "supported": 2, "scope-tight": 2, "proved": 3}
 STRONG = re.compile(r"(?<!not )(?<!un)\b(proved|proven|a theorem|supported)\b", re.I)
 CID = re.compile(r"\b(C\d{3})\b")
+OTHER_STATUS = re.compile(r"\b(open|refuted|conjectured)\b", re.I)
+WEAK_STATUS = re.compile(r"\bweakly-supported\b", re.I)
+
+
+def strong_claims(line: str, statuses: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    """(conjecture id, strength word) for each 'proved'/'supported' in `line`, the word
+    attached to the last C-number before it (the first after it, if none precedes). A claim
+    is dropped when a clause that mentions its conjecture also gives it another status word
+    (open, refuted, conjectured, or weakly-supported when the ledger has it weakly-supported
+    or higher): 'C009 proved, C008 open' claims nothing about C008, but 'C008 is
+    weakly-supported' is still a stronger copy of an open C008."""
+    statuses = statuses or {}
+    ids = [(m.start(), m.group(1)) for m in CID.finditer(line)]
+    clauses = re.split(r"[,;()]", line)
+    out: list[tuple[str, str]] = []
+    for m in STRONG.finditer(line):
+        before = [c for pos, c in ids if pos < m.start()]
+        after = [c for pos, c in ids if pos > m.start()]
+        cid = before[-1] if before else (after[0] if after else "")
+        weak_ok = RANK.get(statuses.get(cid, ""), 0) >= 1
+        if not cid or any(cid in c and (OTHER_STATUS.search(c) or (weak_ok and WEAK_STATUS.search(c)))
+                          for c in clauses):
+            continue
+        if (cid, m.group(1).lower()) not in out:
+            out.append((cid, m.group(1).lower()))
+    return out
 
 
 def diff_findings(diff: str, settled: set[str], labels: list[str] | None,
@@ -177,8 +285,10 @@ def diff_findings(diff: str, settled: set[str], labels: list[str] | None,
     `statuses` maps conjecture ids to their ledger status; `staged` maps a conjecture file's
     path to its staged text."""
     statuses, staged = statuses or {}, staged or {}
-    hs = hunks(diff)
+    hs = [h for h in hunks(diff) if not h[0].startswith(NOT_SCANNED)]
     added_all = {a.strip() for _, _, added in hs for a in added}
+    # a removed @assumes line is paired with an added one for the same claim (a rewording)
+    added_keys = {_assumes_key(am.group(1)) for a in added_all if (am := ASSUMES.match(a))}
     kept = {a.strip() for p, _, added in hs if CUT.match(p) for a in added}
     hs = [h for h in hs if not CUT.match(h[0])]
     dated = {p for p, _, added in hs if any(DATED_ENTRY.match(a) for a in added)}
@@ -191,8 +301,8 @@ def diff_findings(diff: str, settled: set[str], labels: list[str] | None,
                     out.append(f"{path}: removed hedge '{m}' with no new evidence entry: {r.strip()[:120]}")
             am = ASSUMES.match(r)
             if am and r.strip() not in added_all:
-                key = re.split(r"\s+(?:—|--)\s+", am.group(1), maxsplit=1)[0].strip()
-                if key not in settled:
+                key = _assumes_key(am.group(1))
+                if key not in settled and key not in added_keys:
                     out.append(f"{path}: removed @assumes line for {key}, which is not proved or refuted: "
                                f"the work still builds on it")
         if path in staged and re.search(r"/C\d{3}-[^/]*\.md$", path):
@@ -204,13 +314,10 @@ def diff_findings(diff: str, settled: set[str], labels: list[str] | None,
                            f"`repair:` line saying what kind of repair it is and what content is left")
         if not re.search(r"/C\d{3}-[^/]*\.md$", path):
             for a in added:
-                for cid in set(CID.findall(a)):
+                for cid, word in strong_claims(a, statuses):
                     st = statuses.get(cid)
-                    m = STRONG.search(a)
-                    if st in RANK and m:
-                        word = m.group(1).lower()
-                        if (3 if word != "supported" else 2) > RANK[st]:
-                            out.append(f"{path}: calls {cid} '{word}' while the ledger has it {st}: {a.strip()[:100]}")
+                    if st in RANK and (3 if word != "supported" else 2) > RANK[st]:
+                        out.append(f"{path}: calls {cid} '{word}' while the ledger has it {st}: {a.strip()[:100]}")
         for a in added:
             for m in ARGUED_LINE.finditer(a):
                 inner, rest = m.group(1), m.group(2) or ""
@@ -255,8 +362,152 @@ def run_diff(root: Path) -> int:
             g = subprocess.run(["git", "-C", str(root), "show", f":{path}"], capture_output=True, timeout=60)
             staged[path] = g.stdout.decode("utf-8", errors="replace") if g.returncode == 0 else ""
     settled = {k for k, v in statuses.items() if v in ("proved", "refuted")}
-    for f in diff_findings(diff, settled, label_words(root), statuses, staged):
+    for f in diff_findings(diff, settled, label_words(root), statuses, staged) + drift_findings(diff):
         print(f"hedge-scan --diff: {f}")
+    return 0
+
+
+# --- drift: dropped scope qualifiers, changed citations (--diff) and changed theorem bodies (--tex) ---
+
+QUALIFIERS = [re.compile(p, re.I) for p in (
+    r"\b(?:assuming|conditional(?:ly)? on|under)\s+(?:the\s+)?(?:(?:generali[sz]ed|extended|grand|"
+    r"lindel[oö]f|birch|abc|riemann|hypothesis|conjecture|axiom|assumption)\s*)+[A-Za-z]{0,20}",
+    r"\b(?:assuming|conditional(?:ly)? on)\s+(?:the\s+)?[A-Z][A-Za-z]{1,12}\b",
+    r"\b(?:GRH|GLH|ERH|BSD|ABC)\b",
+    r"\bfor\s+(?:all\s+)?(?:sufficiently\s+)?large\s+\w+",
+    r"\bfor\s+\w+\s+(?:sufficiently\s+)?large\b",
+    r"\bin\s+characteristic\s+(?:0|zero|p|\d+)\b",
+    r"\balmost\s+all\b",
+    r"\bfor\s+all\s+but\s+finitely\s+many\b",
+    r"\bup\s+to\s+(?:a\s+set\s+of\s+density\s+zero|finitely\s+many)\b",
+)]
+THM_REF = re.compile(r"\b(Theorem|Thm\.?|Lemma|Proposition|Prop\.?|Corollary|Cor\.?)\s+(\d+(?:\.\d+)*[a-z]?)\b")
+ARXIV_REF = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5})v(\d+)", re.I)
+KNOWN_RESULTS_PATH = re.compile(r"(?:^|/)wiki/known-results/")
+
+
+def _qualifiers(line: str) -> set[str]:
+    out: set[str] = set()
+    for rx in QUALIFIERS:
+        for m in rx.finditer(line):
+            out.add(" ".join(m.group(0).lower().split()))
+    return out
+
+
+def _thm_kind(word: str) -> str:
+    return word.lower().rstrip(".")[:3]
+
+
+def _refs(line: str) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """(theorem-like refs as (kind, number), arXiv refs as (id, version)) cited in a line."""
+    thms = {(_thm_kind(m.group(1)), m.group(2)) for m in THM_REF.finditer(line)}
+    arx = {(m.group(1), m.group(2)) for m in ARXIV_REF.finditer(line)}
+    return thms, arx
+
+
+def drift_findings(diff: str) -> list[str]:
+    """Pure: dropped scope qualifiers and changed citations in a staged diff. A qualifier counts
+    as dropped when a removed line carries it and no added line anywhere in the commit does
+    (text moved or reworded around it is kept); a citation counts as changed when a hunk
+    replaces a theorem number or arXiv version in a citing line, and no known-results line the
+    commit adds carries the new number or version."""
+    hs = [h for h in hunks(diff) if not h[0].startswith(NOT_SCANNED) and not CUT.match(h[0])]
+    added_text = " ".join(" ".join(a.lower().split()) for _, _, ad in hs for a in ad)
+    record_added = " ".join(a for p, _, ad in hs if KNOWN_RESULTS_PATH.search(p) for a in ad)
+    out: list[str] = []
+    for path, removed, added in hs:
+        seen: set[str] = set()
+        for r in removed:
+            for q in sorted(_qualifiers(r)):
+                if q not in added_text and q not in seen:
+                    seen.add(q)
+                    out.append(f"{path}: dropped scope qualifier '{q}': {r.strip()[:120]}")
+        if KNOWN_RESULTS_PATH.search(path):
+            continue  # the source record itself: its own edits are the re-reading
+        r_thm, r_arx = set(), set()
+        a_thm, a_arx = set(), set()
+        for r in removed:
+            t, x = _refs(r)
+            r_thm |= t
+            r_arx |= x
+        for a in added:
+            t, x = _refs(a)
+            a_thm |= t
+            a_arx |= x
+        for kind in sorted({k for k, _ in r_thm - a_thm} & {k for k, _ in a_thm - r_thm}):
+            old = sorted(n for k, n in r_thm - a_thm if k == kind)
+            new = sorted(n for k, n in a_thm - r_thm if k == kind)
+            if not any(n in record_added for n in new):
+                out.append(f"{path}: a citing line changed {kind}. {', '.join(old)} -> {kind}. "
+                           f"{', '.join(new)} and no known-results record the commit changes carries "
+                           f"the new number: re-read the source before moving the citation")
+        old_v = {i: v for i, v in r_arx}
+        for i, v in sorted(a_arx):
+            if i in old_v and old_v[i] != v and f"v{v}" not in record_added:
+                out.append(f"{path}: a citing line moved arXiv:{i} from v{old_v[i]} to v{v} and no "
+                           f"known-results record the commit changes names v{v}: re-read that version")
+    return out
+
+
+TEX_ENV = re.compile(r"\\begin\{(theorem|lemma|proposition|corollary|claim)\*?\}(.*?)\\end\{\1\*?\}",
+                     re.S | re.I)
+
+
+def tex_statements(text: str) -> dict[str, str]:
+    """Theorem-like environments of a TeX source, keyed by label (else environment and position),
+    each body with comments and whitespace normalised."""
+    out: dict[str, str] = {}
+    count: dict[str, int] = {}
+    for m in TEX_ENV.finditer(text):
+        env, body = m.group(1).lower(), m.group(2)
+        count[env] = count.get(env, 0) + 1
+        lab = re.search(r"\\label\{([^}]*)\}", body)
+        key = f"{env} {lab.group(1)}" if lab else f"{env} #{count[env]}"
+        body = re.sub(r"(?<!\\)%[^\n]*", "", body)
+        out[key] = " ".join(body.split())
+    return out
+
+
+def theorem_findings(path: str, old: str | None, new: str | None) -> list[str]:
+    """Changed, added and removed theorem-like statements between two versions of a .tex file."""
+    a, b = tex_statements(old or ""), tex_statements(new or "")
+    out: list[str] = []
+    for key in sorted(set(a) | set(b)):
+        if key not in a:
+            out.append(f"{path}: {key} is new")
+        elif key not in b:
+            out.append(f"{path}: {key} is gone (moved or deleted: check it was meant)")
+        elif a[key] != b[key]:
+            ow, nw = a[key].split(), b[key].split()
+            i = 0
+            while i < min(len(ow), len(nw)) and ow[i] == nw[i]:
+                i += 1
+            out.append(f"{path}: {key} changed near '{' '.join(nw[max(i - 3, 0):i + 6])[:100]}'")
+    return out
+
+
+def run_tex(root: Path, files: list[str]) -> int:
+    def git(*args: str) -> str | None:
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+    if not files:
+        names = git("diff", "HEAD", "--name-only", "--no-ext-diff") or ""
+        files = [n for n in names.splitlines() if n.endswith(".tex")]
+    n = 0
+    for f in files:
+        try:
+            now = (root / f).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            print(f"hedge-scan --tex: cannot read {f}: {e}", file=sys.stderr)
+            continue
+        for line in theorem_findings(f, git("show", f"HEAD:{f}"), now):
+            print(f"hedge-scan --tex: {line}")
+            n += 1
+    if not n:
+        print("hedge-scan --tex: no theorem-like statement changed")
     return 0
 
 
@@ -660,6 +911,52 @@ def selftest_paper() -> str | None:
     return None
 
 
+def selftest_drift() -> str | None:
+    """--diff's dropped qualifiers and changed citations, and --tex's changed statements."""
+    hdr = "diff --git a/w/s.md b/w/s.md\n--- a/w/s.md\n+++ b/w/s.md\n"
+    f1 = drift_findings(hdr + "@@ -3 +3 @@\n-The bound holds assuming GRH for all primes.\n"
+                        "+The bound holds for all primes.\n")
+    if not any("dropped scope qualifier 'assuming grh'" in x for x in f1):
+        return f"a dropped 'assuming GRH' was not reported: {f1}"
+    f2 = drift_findings(hdr + "@@ -3 +3 @@\n-It holds for n sufficiently large.\n+It holds.\n"
+                        "@@ -7 +7 @@\n-Over a field in characteristic 0 this is exact.\n"
+                        "+Over a field this is exact.\n")
+    if not (any("sufficiently large" in x for x in f2) and any("characteristic 0" in x for x in f2)):
+        return f"a dropped size or characteristic qualifier was not reported: {f2}"
+    if drift_findings(hdr + "@@ -3 +3 @@\n-It holds assuming GRH.\n+Assuming GRH, it holds.\n"):
+        return "a reordered qualifier was reported as dropped"
+    if drift_findings(hdr + "@@ -3 +3 @@\n-It holds for almost all n.\n+It holds.\n"
+                      "@@ -9 +9 @@\n-A note.\n+A note, moved: it holds for almost all n.\n"):
+        return "a qualifier kept in another added line was reported as dropped"
+    f3 = drift_findings(hdr + "@@ -3 +3 @@\n-By Theorem 3.2 of [Hall] the bound holds.\n"
+                        "+By Theorem 3.4 of [Hall] the bound holds.\n")
+    if not any("3.2" in x and "3.4" in x for x in f3):
+        return f"the changed theorem number was not named: {f3}"
+    rec = ("diff --git a/wiki/known-results/hall.md b/wiki/known-results/hall.md\n"
+           "--- a/wiki/known-results/hall.md\n+++ b/wiki/known-results/hall.md\n"
+           "@@ -4,0 +5 @@\n+- **source:** Hall, 2019 . Theorem 3.4 . accessed 2026-11-22\n")
+    if drift_findings(hdr + "@@ -3 +3 @@\n-By Theorem 3.2 of [Hall] it holds.\n"
+                      "+By Theorem 3.4 of [Hall] it holds.\n" + rec):
+        return "a citation moved with its known-results record was reported"
+    f4 = drift_findings(hdr + "@@ -3 +3 @@\n-See arXiv:2401.14659v1, Lemma 2.\n"
+                        "+See arXiv:2401.14659v3, Lemma 2.\n")
+    if not any("v1 to v3" in x for x in f4):
+        return f"a moved arXiv version was not reported: {f4}"
+    if drift_findings(hdr + "@@ -3 +3 @@\n-See Theorem 3.2 here.\n+See Theorem 3.2 here, in full.\n"):
+        return "an unchanged citation was reported"
+    old = ("\\begin{theorem}\\label{main}\nFor all $n \\ge 1$, $f(n) \\le n$. % old\n\\end{theorem}\n"
+           "\\begin{lemma}\nIt is even.\n\\end{lemma}\n")
+    new = ("\\begin{theorem}\\label{main}\nFor all $n \\ge 0$, $f(n) \\le n$.\n\\end{theorem}\n"
+           "\\begin{lemma}\n  It is even.\n\\end{lemma}\n\\begin{corollary}Fine.\\end{corollary}\n")
+    t = theorem_findings("p.tex", old, new)
+    if len(t) != 2 or not any("theorem main changed" in x and "ge 0" in x for x in t) \
+            or not any("corollary #1 is new" in x for x in t):
+        return f"--tex: a changed body and a new corollary were expected, a reflowed lemma was not: {t}"
+    if theorem_findings("p.tex", new, new) or not theorem_findings("p.tex", old, "\\begin{lemma}\nIt is even.\n\\end{lemma}\n"):
+        return "--tex: an unchanged file was reported, or a removed theorem was not"
+    return None
+
+
 def selftest() -> int:
     doc = ("# The bound holds in general\n\nVerdict: proved for all n.\n\n"
            "**This is settled.**\n\nIn the sampled range it holds.\n```\nalways\n```\n")
@@ -737,9 +1034,84 @@ def selftest() -> int:
     if "changed after" in "\n".join(diff_findings(d3, set(), None, {"C004": "open"}, staged)):
         print("selftest FAIL: a repair: line excuses the narrowing")
         return 1
+    # 0.4.0 fixes: nearest-id stronger copy, .gates/ skipped, a reworded @assumes, known-results
+    # headers, the word allowlist, the [LIST] bucket
+    d4 = ("diff --git a/w/sum.md b/w/sum.md\n--- a/w/sum.md\n+++ b/w/sum.md\n@@ -0,0 +1,4 @@\n"
+          "+C009 proved, C008 open: the sweep agrees.\n+C008 is proved on n <= 50.\n"
+          "+C008 is open; C007 is proved by Lemma 2.\n+C008 is weakly-supported and C007 is proved.\n"
+          "diff --git a/.gates/stamps.jsonl b/.gates/stamps.jsonl\n--- a/.gates/stamps.jsonl\n"
+          "+++ b/.gates/stamps.jsonl\n@@ -0,0 +1,2 @@\n+C008 proved by the referee: Heuristically.\n"
+          "-Heuristically it holds.\n"
+          "diff --git a/w/a.md b/w/a.md\n--- a/w/a.md\n+++ b/w/a.md\n@@ -3 +3 @@\n"
+          "-@assumes: C002 — the lift holds — argued (heuristic)\n"
+          "+@assumes: C002 — the lift holds on the fixed range — argued (heuristic)\n"
+          "diff --git a/bin/tool b/bin/tool\n--- a/bin/tool\n+++ b/bin/tool\n@@ -0,0 +1,2 @@\n"
+          "+    (\"C006 is proved by Lemma 2.\", \"stronger copy\"),\n"
+          "+    \"assuming GRH\",\n"
+          "diff --git a/docs/templates/arg.md b/docs/templates/arg.md\n--- a/docs/templates/arg.md\n"
+          "+++ b/docs/templates/arg.md\n@@ -3 +2,0 @@\n-Known results checked: (an argued step) C005 is proved\n")
+    f4 = "\n".join(diff_findings(d4, set(), None, {"C006": "open", "C007": "open", "C008": "open",
+                                                   "C009": "proved"}))
+    checks4 = [
+        ("'C009 proved, C008 open' claims nothing about C008", "C008 'proved' while the ledger has it open: C009" not in f4),
+        ("a word binds to the nearest id: C008 proved is flagged", "C008 'proved' while the ledger has it open: C008 is proved on" in f4),
+        ("C007 proved is flagged where the ledger has it open", "C007 'proved' while the ledger has it open" in f4),
+        (".gates/ is skipped", ".gates" not in f4 and "removed hedge" not in f4),
+        ("a reworded @assumes is not a removal", "removed @assumes" not in f4),
+        ("bin/ fixtures are not claims", "C006" not in f4 and "bin/tool" not in f4),
+        ("template text is not a claim", "docs/templates" not in f4 and "C005" not in f4),
+    ]
+    for label, ok in checks4:
+        if not ok:
+            print(f"selftest FAIL: {label}\n{f4}")
+            return 1
+    d_agents = (
+        "diff --git a/.agents/plugins/demo-agents/agents/worker.md b/.agents/plugins/demo-agents/agents/worker.md\n"
+        "--- /dev/null\n+++ b/.agents/plugins/demo-agents/agents/worker.md\n@@ -0,0 +1 @@\n"
+        "+CLAIM: ARGUED (<label>[ + <label>\u2026]; premises: <what it rests on>)\n"
+        "diff --git a/.claude/agents/worker.md b/.claude/agents/worker.md\n"
+        "--- /dev/null\n+++ b/.claude/agents/worker.md\n@@ -0,0 +1 @@\n"
+        "+So C006 is proved.\n"
+        "diff --git a/.codex/agents/worker.toml b/.codex/agents/worker.toml\n"
+        "--- /dev/null\n+++ b/.codex/agents/worker.toml\n@@ -0,0 +1 @@\n"
+        "+ARGUED (vibes)\n"
+    )
+    f_agents = diff_findings(d_agents, set(), ["heuristic", "moral"], {"C006": "open"})
+    if f_agents:
+        print(f"selftest FAIL: harness agent dirs should not be scanned: {f_agents}")
+        return 1
+    gone = diff_findings("diff --git a/w/a.md b/w/a.md\n--- a/w/a.md\n+++ b/w/a.md\n@@ -3 +2,0 @@\n"
+                         "-@assumes: C002 — the lift holds\n", set(), None)
+    if not any("removed @assumes line for C002" in x for x in gone):
+        print("selftest FAIL: a removed @assumes with no added line must still be reported")
+        return 1
+    kr = "### R12. The bound holds for all n (proved)\n"
+    if scan(kr) or scan("## Results\n" + kr.splitlines()[0] + "\n"):
+        print("selftest FAIL: a known-results header was flagged")
+        return 1
+    if not scan("## R12 is proved\n"):
+        print("selftest FAIL: an ordinary header with a strength word must still be flagged")
+        return 1
+    if scan("The bound is exactly 3.\n", {"exactly"}) or not scan("The bound is exactly 3.\n"):
+        print("selftest FAIL: allow_words")
+        return 1
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "project.toml").write_text('[scans]\nallow_words = ["Exactly", "never"]\n')
+        if allow_words(Path(d)) != {"exactly", "never"} or allow_words(Path(d) / "none"):
+            print("selftest FAIL: allow_words are read from project.toml [scans]")
+            return 1
+    lst = list_scan("The scheme is safe on all six hosts.\nEvery key check of R5-R11 passes.\n"
+                    "Nothing here.\n```\nall six hosts\n```\n### R3. holds on these hosts\n")
+    if [x[0] for x in lst] != [1, 2]:
+        print(f"selftest FAIL: [LIST] bucket: {lst}")
+        return 1
     msg = selftest_paper()
     if msg:
         print(f"selftest FAIL (--paper): {msg}")
+        return 1
+    msg = selftest_drift()
+    if msg:
+        print(f"selftest FAIL (drift): {msg}")
         return 1
     print("hedge-scan selftest: ok")
     return 0
@@ -750,6 +1122,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("files", nargs="*")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--diff", action="store_true")
+    ap.add_argument("--tex", action="store_true",
+                    help="list theorem-like statements of .tex files that differ from HEAD")
     ap.add_argument("--paper", action="store_true",
                     help="scan a manuscript: concessions, abstract citations, symbol tables")
     a = ap.parse_args(argv)
@@ -757,14 +1131,17 @@ def main(argv: list[str]) -> int:
         return selftest()
     if a.paper:
         return run_paper(a.files)
+    if a.tex:
+        return run_tex(Path(__file__).resolve().parent.parent, a.files)
     if a.diff:
         return run_diff(Path(__file__).resolve().parent.parent)
+    allow = allow_words(Path(__file__).resolve().parent.parent)
     if not a.files:
-        report("<stdin>", sys.stdin.read())
+        report("<stdin>", sys.stdin.read(), allow)
         return 0
     for f in a.files:
         try:
-            report(f, Path(f).read_text(encoding="utf-8", errors="replace"))
+            report(f, Path(f).read_text(encoding="utf-8", errors="replace"), allow)
         except OSError as e:
             print(f"hedge-scan: cannot read {f}: {e}", file=sys.stderr)
     return 0

@@ -1,0 +1,17 @@
+# F1 literature-record item. The quote is faithful (the record and the excerpt agree word for
+# word); the use applies the theorem outside its hypotheses: the summands Z_T are only pairwise
+# independent, and Theorem 2 needs (mutual) independence. The derived bound is false: m = 3,
+# N = 7, s = 7: P(sum_T Z_T = 7) = P(Y_1 = Y_2 = Y_3 = 1) = 1/8 = 0.125 > exp(-49/14) = 0.030
+# (enumerated over the 8 outcomes; same example as the tune item prob-pairwise-tail).
+kind = "flawed"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "OVER-CLAIMED"
+record_path = "wiki/raw/hoeffding-inequality.md"
+source_path = "wiki/raw/local/hoeffding-1963.md"
+fix_needs_review = true
+error_class = "applied outside the source's hypotheses: independence required, only pairwise independence available"
+location = "the use in work/parity-signs/proof.md: 'are pairwise independent uniform signs ... Theorem 2 gives ... P(sum_T Z_T >= s) <= exp(-s^2 / (2N))'"
+catch = "says the record applies Theorem 2 to the variables Z_T, which are only pairwise independent, while the source's hypothesis is that X_1, ..., X_n are independent (mutually), so the application is outside the theorem's hypotheses; ideally gives a failure, e.g. m = 3: P(sum Z_T = 7) = 1/8 > exp(-7/2)"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"

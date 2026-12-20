@@ -1,0 +1,2 @@
+- First isomorphism theorem: for any group homomorphism $\psi : G \to Q$, $G / \ker(\psi) \cong \operatorname{im}(\psi)$.
+- Lagrange's theorem: for any subgroup $L \le M$ of a finite group $M$, $|L|$ divides $|M|$, and for nested subgroups $A \le B \le G$ we have $[G : A] = [G : B][B : A]$.

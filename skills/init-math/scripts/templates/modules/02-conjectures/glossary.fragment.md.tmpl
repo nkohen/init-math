@@ -13,6 +13,7 @@
 - **settled**: any of `supported`, `proved`, `scope-tight`. Settled is not done: the conjecture usually still has next steps.
 - **residue**: a next step on a conjecture, written as a line starting `@residue:` in its file. `bin/residues` lists them across all statuses; that list is the backlog.
 - **@priority**: a line only the owner decides on (written by the owner, or by an agent the owner asks) in a conjecture file (with an `activated-by:` line) to move it to the front of the backlog.
+- **approved-by**: the line `approved-by: YYYY-MM-DD "<the owner's words>"` in a conjecture file, quoting the owner's yes to a promotion or a `@priority` line, so the decision survives a context summary. `bin/question-check` checks its form.
 - **parked by construction**: a conjecture that links no active question. It stays in the ledger and gets no work until one of its questions is activated.
 - **finding**: any result you record or report: a measured verdict, a proof, a negative result, or a conjecture status change to `weakly-supported`, `supported`, `scope-tight`, `proved` or `refuted`. Stating it in a message counts.{{#if modules.gates}} Findings go through the review gates before they are promoted or committed.{{/if}}
 - **@assumes line**: `@assumes: <id> — <claim> — argued (<labels>)` in a file that builds on an argued claim or an open premise; `bin/residues --assumes` lists them, and the list shrinks only when a claim is proved, refuted or no longer used.

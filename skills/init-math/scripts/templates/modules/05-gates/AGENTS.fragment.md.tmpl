@@ -10,7 +10,7 @@
 - Cheapest gate first, one at a time per document; apply each gate's fixes before the next.
 {{/if}}
 {{#if view.coordinator}}
-- Scale review to the claim: one computed fact gets one recheck, an argued claim one claim-auditor pass, any gate three reviews.
+- Scale review to the claim: one computed fact gets one recheck, an argued claim one claim-auditor pass, any gate {{review.limit}} reviews.
 {{/if}}
 {{#if view.shared}}
 - An argument that convinces but is not a proof is an **argued claim**: labelled, evidence and never a result. Write it with [docs/templates/informal-argument.md](docs/templates/informal-argument.md).

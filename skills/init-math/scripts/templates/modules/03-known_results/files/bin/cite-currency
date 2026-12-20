@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""cite-currency: has a pinned source of a known-results entry been corrected since?
+
+OPT-IN, and the one script of this project that uses the network. By default it only lists the
+pins it found and sends nothing. With --online it contacts export.arxiv.org (a pinned arXiv id)
+and api.crossref.org (a pinned DOI), one request per pin, and nothing else: only the id or DOI
+leaves the machine. With --responses DIR it reads saved responses instead and never touches the
+network (the selftest does this).
+
+For each live entry (`### R<n>.`, not SUPERSEDED or NARROWED) of wiki/known-results/*.md it reads
+the `version:` line:
+  arXiv:NNNN.NNNNNvK   asks arXiv for the latest version and the comment field; reports a later
+                       version than the pin, a comment that says withdrawn, error, gap, flaw,
+                       mistake, erratum, corrected or the like, and a pin with no version (v1 is
+                       then assumed, say so in the entry);
+  doi:10.xxxx/yyyy     asks Crossref for `updated-by` (a correction, erratum, retraction or
+                       withdrawal notice) and reports each one.
+A report is a lead, not a verdict: open the later version or the notice, read the statement the
+entry quotes, and add a dated note to the entry (never rewrite it; known-results.md).
+Responses DIR holds `arxiv-<id>.xml` (the Atom reply of export.arxiv.org/api/query?id_list=<id>,
+the "/" of an old-style id written "_") and `crossref-<doi>.json` (api.crossref.org/works/<doi>,
+the "/" of the DOI written "_").
+
+Exit 1 if anything is reported, else 0. A pin that could not be fetched is listed, not reported.
+
+selftest: yes
+usage: bin/cite-currency   |   --online   |   --responses DIR   |   --selftest
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import json
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ATOM = "{http://www.w3.org/2005/Atom}"
+ARX = "{http://arxiv.org/schemas/atom}"
+ALARM = re.compile(r"withdr[ae]w|retract|\berror|\bgap\b|\bflaw|mistake|incorrect|erratum|corrigendum|"
+                   r"\bfalse\b|corrected|\bfixed\b|superseded|\bbug\b", re.I)
+ARXIV_PIN = re.compile(r"arxiv[:\s/]*((?:[a-z-]+(?:\.[A-Z]{2})?/\d{7})|(?:\d{4}\.\d{4,5}))(?:v(\d+))?", re.I)
+DOI_PIN = re.compile(r"(?:doi:\s*|doi\.org/)(10\.\d{4,9}/[^\s,;)>\]]+)", re.I)
+EPRINT_PIN = re.compile(
+    r"(?:eprint\.iacr\.org/|(?:\biacr\s+)?\beprint[:\s]+)(\d{4}/\d{3,6})"
+    r"(?:(?:/|\s*\()(\d{8}|\d{4}-\d{2}-\d{2}))?\)?",
+    re.I,
+)
+WAIT = 3.0  # seconds between requests to arXiv, which asks for this
+
+
+def entries(text: str) -> list[tuple[str, str]]:
+    """(id, version line) for each live `### R<n>.` entry of a known-results file."""
+    out: list[tuple[str, str]] = []
+    cur, live = "", False
+    for line in text.splitlines():
+        h = re.match(r"^#{2,4}\s+((?:SUPERSEDED|NARROWED)\b[^:]*:\s*)?(R\d+)[.:]", line)
+        if h:
+            cur, live = h.group(2), not h.group(1)
+        elif re.match(r"^#{1,6}\s", line):
+            live = False
+        elif live:
+            f = re.match(r"^\s*[-*]\s*\*\*version:\*\*\s*(.*)$", line)
+            if f:
+                out.append((cur, f.group(1).strip()))
+    return out
+
+
+def _norm_date(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    s = raw.strip()
+    if re.fullmatch(r"\d{8}", s):
+        return f"{s[:4]}-{s[4:6]}-{s[6:]}"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    return None
+
+
+def pins(root: Path) -> list[tuple[str, str, str, str | None]]:
+    """(file, entry id, kind, key, pinned version) for each arXiv id, DOI, or IACR ePrint
+    pinned in a `version:` line; kind is 'arxiv', 'doi', or 'eprint'."""
+    out = []
+    d = root / "wiki" / "known-results"
+    for p in sorted(d.glob("*.md")) if d.is_dir() else []:
+        if p.name in ("_index.md", "TEMPLATE.md"):
+            continue
+        for rid, val in entries(p.read_text(encoding="utf-8", errors="replace")):
+            for m in ARXIV_PIN.finditer(val):
+                out.append((f"wiki/known-results/{p.name}", rid, "arxiv", m.group(1), m.group(2)))
+            for m in DOI_PIN.finditer(val):
+                out.append((f"wiki/known-results/{p.name}", rid, "doi", m.group(1).rstrip("."), None))
+            for m in EPRINT_PIN.finditer(val):
+                out.append((f"wiki/known-results/{p.name}", rid, "eprint", m.group(1),
+                            _norm_date(m.group(2))))
+    return out
+
+
+def slug(key: str) -> str:
+    return key.replace("/", "_")
+
+
+class Source:
+    """Where responses come from: a directory of saved ones, or the network (--online)."""
+
+    def __init__(self, responses: Path | None, online: bool):
+        self.responses, self.online, self.last = responses, online, 0.0
+
+    def get(self, kind: str, key: str) -> str | None:
+        if self.responses is not None:
+            fname = (f"arxiv-{slug(key)}.xml" if kind == "arxiv"
+                     else f"eprint-{slug(key)}.html" if kind == "eprint"
+                     else f"crossref-{slug(key)}.json")
+            p = self.responses / fname
+            try:
+                return p.read_text(encoding="utf-8")
+            except OSError:
+                return None
+        if not self.online:
+            return None
+        if kind == "arxiv":
+            url = "https://export.arxiv.org/api/query?id_list=" + urllib.parse.quote(key)
+            time.sleep(max(0.0, WAIT - (time.monotonic() - self.last)))
+        elif kind == "eprint":
+            url = "https://eprint.iacr.org/" + key
+        else:
+            url = "https://api.crossref.org/works/" + urllib.parse.quote(key)
+        req = urllib.request.Request(url, headers={"User-Agent": "cite-currency/1 (a project check script)"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+        finally:
+            self.last = time.monotonic()
+
+
+def arxiv_facts(xml: str) -> tuple[int | None, str, str]:
+    """(latest version, comment, start of the abstract) from an arXiv Atom reply."""
+    try:
+        e = ET.fromstring(xml).find(ATOM + "entry")
+    except ET.ParseError:
+        return None, "", ""
+    if e is None:
+        return None, "", ""
+    m = re.search(r"v(\d+)\s*$", (e.findtext(ATOM + "id") or "").strip())
+    return (int(m.group(1)) if m else None, (e.findtext(ARX + "comment") or "").strip(),
+            " ".join((e.findtext(ATOM + "summary") or "").split())[:300])
+
+
+def crossref_notices(js: str) -> list[str]:
+    try:
+        msg = json.loads(js).get("message", {})
+    except (ValueError, AttributeError):
+        return []
+    out = []
+    for u in msg.get("updated-by") or []:
+        out.append(f"{u.get('type') or u.get('label') or 'update'}: doi:{u.get('DOI', '?')}")
+    return out
+
+
+def eprint_facts(html: str) -> tuple[str | None, str]:
+    """(latest revision date YYYY-MM-DD, alarm note snippet) from an IACR ePrint page."""
+    dates: list[str] = []
+    for pat in (
+        r'(?i)(?:last modified|revised|updated)\D{0,30}(\d{4}-\d{2}-\d{2})',
+        r'(?i)<meta[^>]+name=["\']citation_date["\'][^>]+content=["\'](\d{4}[-/]\d{2}[-/]\d{2})["\']',
+        r'\b(\d{4}-\d{2}-\d{2})\b',
+    ):
+        for m in re.finditer(pat, html):
+            d = m.group(1).replace("/", "-")
+            if d not in dates:
+                dates.append(d)
+        if dates and pat.startswith("(?i)(?:last"):
+            break
+    latest = max(dates) if dates else None
+    plain = re.sub(r"<[^>]+>", " ", html)
+    note = ""
+    for sent in re.split(r"(?<=[.!?])\s+|\n", " ".join(plain.split())):
+        if ALARM.search(sent):
+            note = sent.strip()[:160]
+            break
+    return latest, note
+
+
+def check(root: Path, src: Source) -> tuple[list[str], list[str]]:
+    """(reports, could-not-check) for the pins under `root`."""
+    reports: list[str] = []
+    missed: list[str] = []
+    for path, rid, kind, key, ver in pins(root):
+        where = f"{path} {rid}"
+        body = src.get(kind, key)
+        if body is None:
+            missed.append(f"{where}: {kind} {key}: no response")
+            continue
+        if kind == "arxiv":
+            latest, comment, abstract = arxiv_facts(body)
+            if latest is None:
+                missed.append(f"{where}: arXiv:{key}: reply not understood")
+                continue
+            if ver is None:
+                reports.append(f"{where}: arXiv:{key} is pinned with no version; the latest is v{latest}. "
+                               "Record the version you read.")
+            elif latest > int(ver):
+                reports.append(f"{where}: pinned arXiv:{key}v{ver}; v{latest} exists. Read what changed "
+                               "before the entry is quoted.")
+            for what, text in (("comment", comment), ("abstract", abstract)):
+                if ALARM.search(text):
+                    reports.append(f"{where}: arXiv:{key} {what} says: {text[:160]}")
+        elif kind == "eprint":
+            latest, note = eprint_facts(body)
+            if latest is None:
+                missed.append(f"{where}: ePrint:{key}: reply not understood")
+                continue
+            if ver is None:
+                reports.append(f"{where}: ePrint:{key} is pinned with no revision date; the latest is "
+                               f"{latest}. Record the revision you read.")
+            elif latest > ver:
+                reports.append(f"{where}: pinned ePrint:{key} ({ver}); updated {latest} exists. "
+                               "Read what changed before the entry is quoted.")
+            if note:
+                reports.append(f"{where}: ePrint:{key} notice says: {note}")
+        else:
+            for n in crossref_notices(body):
+                reports.append(f"{where}: doi:{key} has a published notice ({n}). Read it against the "
+                               "statement the entry quotes.")
+    return reports, missed
+
+
+def selftest() -> int:
+    bad = 0
+
+    def expect(label: str, ok: bool, detail: object = "") -> None:
+        nonlocal bad
+        if not ok:
+            bad += 1
+            print(f"SELFTEST FAIL {label}: {detail}")
+
+    def atom(version: int, comment: str = "", summary: str = "We prove X.") -> str:
+        c = f"<arxiv:comment>{comment}</arxiv:comment>" if comment else ""
+        return ('<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom" '
+                'xmlns:arxiv="http://arxiv.org/schemas/atom"><entry>'
+                f"<id>http://arxiv.org/abs/2401.14659v{version}</id><summary>{summary}</summary>{c}"
+                "</entry></feed>")
+
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        kr = root / "wiki" / "known-results"
+        kr.mkdir(parents=True)
+        resp = root / "responses"
+        resp.mkdir()
+        expect("no known-results entries", check(root, Source(resp, False)) == ([], []))
+        (kr / "a.md").write_text(
+            "## Results\n\n### R1. A\n- **version:** arXiv:2401.14659v1\n\n"
+            "### R2. B\n- **version:** doi:10.1000/abc.def\n\n"
+            "### R3. C\n- **version:** arXiv:2401.14659\n\n"
+            "### NARROWED 2026-01-01: R4. D\n- **version:** arXiv:2001.00001v1\n\n"
+            "### R5. E\n- **version:** arXiv:math/0501001v2\n")
+        expect("pins read", [(p[1], p[2], p[3], p[4]) for p in pins(root)] == [
+            ("R1", "arxiv", "2401.14659", "1"), ("R2", "doi", "10.1000/abc.def", None),
+            ("R3", "arxiv", "2401.14659", None), ("R5", "arxiv", "math/0501001", "2")], pins(root))
+        (resp / "arxiv-2401.14659.xml").write_text(atom(3, "v3: Lemma 4.2 is false; corrected"))
+        (resp / "crossref-10.1000_abc.def.json").write_text(json.dumps(
+            {"message": {"DOI": "10.1000/abc.def", "updated-by": [{"type": "correction", "DOI": "10.1000/abc.def.c1"}]}}))
+        (resp / "arxiv-math_0501001.xml").write_text(atom(2).replace("2401.14659", "math/0501001"))
+        reports, missed = check(root, Source(resp, False))
+        text = "\n".join(reports)
+        expect("later version reported", "R1: pinned arXiv:2401.14659v1; v3 exists" in text, text)
+        expect("comment reported", "Lemma 4.2 is false" in text, text)
+        expect("a pin without a version", "R3: arXiv:2401.14659 is pinned with no version" in text, text)
+        expect("a Crossref correction", "doi:10.1000/abc.def has a published notice (correction" in text, text)
+        expect("a current pin is quiet", "R5" not in text, text)
+        expect("a retired entry is skipped", "R4" not in text and not missed, (text, missed))
+        (resp / "arxiv-2401.14659.xml").write_text(atom(1, summary="This paper has been withdrawn by the author."))
+        (resp / "crossref-10.1000_abc.def.json").unlink()
+        reports, missed = check(root, Source(resp, False))
+        text = "\n".join(reports)
+        expect("a withdrawn abstract", "withdrawn" in text and "R1: pinned" not in text, text)
+        expect("a missing response is listed, not reported", len(missed) == 1 and "R2" in missed[0], missed)
+        expect("no network without --online or responses", Source(None, False).get("arxiv", "2401.14659") is None)
+        expect("garbled reply", arxiv_facts("<not xml")[0] is None)
+        # IACR ePrint support (offline --responses fixture)
+        (kr / "eprint.md").write_text(
+            "## Results\n\n### R1. ZK\n- **version:** ePrint 2024/123 (2024-01-15)\n\n"
+            "### R2. Unpinned\n- **version:** https://eprint.iacr.org/2024/456\n")
+        (resp / "eprint-2024_123.html").write_text(
+            "<html><body>Last modified: 2024-06-01. Author note: corrected proof of Lemma 3.</body></html>")
+        (resp / "eprint-2024_456.html").write_text(
+            "<html><head><meta name='citation_date' content='2024-02-10'></head><body>Clean.</body></html>")
+        ereps, emiss = check(root, Source(resp, False))
+        etext = "\n".join(ereps)
+        expect("ePrint updated revision reported", "pinned ePrint:2024/123 (2024-01-15); updated 2024-06-01 exists" in etext, (etext, emiss))
+        expect("ePrint alarm notice reported", "ePrint:2024/123 notice says: Author note: corrected proof" in etext, etext)
+        expect("ePrint without date reported", "ePrint:2024/456 is pinned with no revision date; the latest is 2024-02-10" in etext, etext)
+    print(f"cite-currency selftest: {'ok' if not bad else f'{bad} failed'}")
+    return 1 if bad else 0
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__)
+        return 0
+    if "--selftest" in argv:
+        return selftest()
+    responses = None
+    if "--responses" in argv:
+        i = argv.index("--responses")
+        if i + 1 >= len(argv):
+            print("cite-currency: --responses needs a directory", file=sys.stderr)
+            return 2
+        responses = Path(argv[i + 1])
+    online = "--online" in argv
+    found = pins(ROOT)
+    if responses is None and not online:
+        print("cite-currency is opt-in: it contacts export.arxiv.org and api.crossref.org, sending "
+              "only the pinned ids and DOIs.\n"
+              f"{len(found)} pinned id(s) or DOI(s) in wiki/known-results/. Run `bin/cite-currency "
+              "--online` to check them; nothing was sent.")
+        return 0
+    reports, missed = check(ROOT, Source(responses, online))
+    for r in reports:
+        print(r)
+    for m in missed:
+        print(f"(not checked) {m}")
+    print(f"cite-currency: {len(reports)} to look at, {len(missed)} not checked, {len(found)} pin(s)")
+    return 1 if reports else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

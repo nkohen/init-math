@@ -47,7 +47,7 @@ def friction_rows(root: str) -> int:
 
 
 def main(ev):
-    if os.environ.get("HOOKS_QUIET") == "1" or ev.raw.get("stop_hook_active"):
+    if ev.event != "Stop" or os.environ.get("HOOKS_QUIET") == "1" or ev.raw.get("stop_hook_active"):
         return
     every = period(ev.root)
     if every <= 0:

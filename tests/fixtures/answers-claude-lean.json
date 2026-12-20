@@ -11,6 +11,7 @@
   "stack": {
     "tools": ["PARI/GP", "Python"],
     "run_cmd": "gp -q {driver}",
+    "computer_algebra": true,
     "research_commands": ["gp", "python3"],
     "failure_signatures": [
       {"label": "pari-stack", "regex": "the PARI stack overflows"},

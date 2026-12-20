@@ -75,9 +75,11 @@ def main(ev):
     _payload.stop_continue(
         ev, HOOK, f"{since}:{year}-W{week:02d}",
         f"A program review is due. {when} At the end of your reply, offer {who} one in a "
-        "sentence (the program-review skill: is the work, taken together, moving toward their "
-        "goals in notes/program-goals.md, and do the active questions still match the "
-        "direction?). Do not start it unless they say yes; it needs them present. If they "
+        "sentence that says what it does and what it needs, not as a bare name (the "
+        "program-review skill: is the work, taken together, moving toward their goals in "
+        "notes/program-goals.md, and do the active questions still match the direction? It "
+        "needs them present, and their goals written, or written during it). Inactivity "
+        "alone is no reason to propose parking a question. Do not start it unless they say yes; it needs them present. If they "
         "decline, append `## <today> — offer declined` to notes/program-reviews.md, so the "
         "next offer waits a full interval. This reminder will not repeat this week.")
 

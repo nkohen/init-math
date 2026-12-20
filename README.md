@@ -13,14 +13,15 @@ that turns recurring friction into fixes. The project is plain files, and it is 
 does not need init-math after the interview, though a newer init-math can upgrade it.
 [docs/MODULES.md](docs/MODULES.md) describes every part.
 
-> Status: v1 (version 0.3.0; [what changed](docs/RELEASE-NOTES.md)). Expect rough edges;
+> Status: v1 (version 0.4.0; [what changed](docs/RELEASE-NOTES.md)). Expect rough edges;
 > please report what got in your way.
 
 ## Install
 
-You need a Mac, Linux, or Windows 10 or 11 computer, and a paid plan for the agent program:
-Claude (Pro or Max, for Claude Code) or ChatGPT (for Codex). Agents use far more than chat
-does; Max is recommended.
+You need a Mac, Linux, or Windows 10 or 11 computer (Windows uses WSL), and an account or
+plan for your agent program: Claude (Pro or Max, for Claude Code), ChatGPT (for Codex),
+or Google Antigravity (`agy` CLI, App, or IDE; WSL `agy` only on Windows). Agents use far
+more than chat does; Max (on Claude) is recommended.
 
 1. **Install the agent program** (skip if you have it). Paste one line into Terminal (Mac:
    Cmd+Space, type Terminal; Linux) or PowerShell (Windows: Start menu, type PowerShell):
@@ -29,9 +30,10 @@ does; Max is recommended.
    |---|---|---|
    | Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | `irm https://claude.ai/install.ps1 \| iex` |
    | Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `irm https://chatgpt.com/codex/install.ps1 \| iex` |
+   | Google Antigravity | Install `agy` / Antigravity from <https://antigravity.google> | Use `agy` inside WSL (`setup-windows.ps1 -Harness antigravity`) |
 
-2. **Start it and paste one sentence.** In a new Terminal or PowerShell window, type `claude`
-   or `codex`, log in, and paste the sentence below. (If it says `command not found`, open a
+2. **Start it and paste one sentence.** In a new Terminal or PowerShell window, type `claude`,
+   `codex`, or `agy` (or open Antigravity), log in, and paste the sentence below. (If it says `command not found`, open a
    new window and try again. On Windows, if Claude Code asks for Git for Windows, install it
    from <https://git-scm.com/downloads/win> with the default choices.)
 
@@ -54,13 +56,16 @@ setup-windows.ps1`); `bash setup.sh --help` lists the options, including `--ssh`
 
 In the folder that should hold your projects (on Windows, inside Ubuntu), start the agent
 and type `/init-math:init-math` (Codex: `Use the init-math:init-math skill to set up a
-research project.`). The interview creates the project folder, then tells you how to open
+research project.`; Antigravity: `Use the init-math skill to set up a research project.`).
+The interview creates the project folder, then tells you how to open
 it. **Always start the agent in the project's own folder**: elsewhere it works without the
 project's rules and reviewers, and nothing tells you so.
 
-What you type and the files the agents read go to Anthropic (Claude Code) or OpenAI
-(Codex), as in any chat with them. The project is a local git repository: nothing is pushed
-or published.
+What you type and the files the agents read go to Anthropic (Claude Code), OpenAI
+(Codex), or Google (Antigravity), as in any chat with them; if you explicitly start an
+Antigravity `/swarm` session targeting a third-party model, that worker's prompts go to the
+corresponding provider configured in Antigravity. The project is a local git repository:
+nothing is pushed or published.
 
 ## Feedback
 

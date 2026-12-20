@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Stamp one reviewer reply, show current gate state, and print the concise next step.
+
+selftest: yes
+
+Usage:
+  bin/gate-step <gate> <path> --from-agent <agent-id> [gate-stamp options...]
+  bin/gate-step <gate> <path> <verdict-file|-> [gate-stamp options...]
+  bin/gate-step <gate> <path> <VERDICT> (<verdict-file|-> | --from-agent <id>) [...]
+  bin/gate-step --root DIR ...
+  bin/gate-step --selftest
+
+Runs bin/gate-stamp (extracting the reply and verdict word when omitted) and
+bin/gate-state <path>, then prints:
+  * on pass: current gate state and any held minor points;
+  * on fail: numbered OBJECTIONS: and the next command (`bin/brief-scaffold --fix <path>`,
+    or the configured overrule gate only when permitted — never dismissing a cross-model review).
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import importlib.machinery
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def _sibling_or_bin(root: Path, name: str) -> Path:
+    for cand in (Path(__file__).resolve().parent / name, root / "bin" / name):
+        if cand.is_file():
+            return cand
+    raise SystemExit(f"gate-step: bin/{name} not found")
+
+
+def _load_stamp(root: Path):
+    src = _sibling_or_bin(root, "gate-stamp")
+    loader = importlib.machinery.SourceFileLoader("_gate_stamp", str(src))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _detect_verdict(gs, root: Path, gate: str, reply: str) -> str:
+    v_map = gs.verdicts(root)
+    if gate not in v_map:
+        return "UNKNOWN"
+    passing = v_map[gate]
+    fails = gs.failing(root).get(gate, [])
+    words = list(passing) + [w for w in fails if w not in passing]
+    if not reply or gs.abstention(reply, words):
+        return passing[0]
+    named = gs.verdict_line_words(reply, words)
+    if named:
+        return named[0]
+    upper = reply.upper()
+    hits: list[tuple[int, str]] = []
+    for w in words:
+        for m in re.finditer(rf"(?<![\w-]){re.escape(w)}(?![\w-])", upper):
+            hits.append((m.start(), w))
+    if hits:
+        hits.sort()
+        return hits[-1][1]
+    return passing[0]
+
+
+def extract_objections(gs, reply: str, gate: str) -> list[str]:
+    """Numbered or flagged issues from a failing reviewer reply."""
+    items = gs.top_items(reply, gate=gate)
+    flagged = [
+        gs.ITEM.sub("", " ".join(ln.strip() for ln in lines)).strip()
+        for num, flag, lines, _ in items
+        if num or flag
+    ]
+    if flagged:
+        return [x for x in flagged if x]
+    out: list[str] = []
+    in_holds = False
+    for line in reply.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if gate == "red-team" and re.match(r"^\W*attack surface", s, re.I):
+            break
+        clean = re.sub(r"[#*_]", "", s)
+        if gs.HEAD.match(line) or gs.FLAG_HEAD.match(s):
+            in_holds = bool(gs.HOLD_HEAD.match(clean))
+            continue
+        if in_holds:
+            continue
+        if gs.TOP_ITEM.match(line) or gs.UNBULLETED_ISSUE.match(line):
+            item = gs.ITEM.sub("", s).strip()
+            if item:
+                out.append(item)
+    if out:
+        return out
+    body = [
+        ln.strip() for ln in reply.splitlines()
+        if ln.strip()
+        and not re.match(r"^\s*(?:\*\*|__)?(?:Reviewed|Verdict)(?:\*\*|__)?\s*:", ln, re.I)
+    ]
+    return body[:5]
+
+
+def run_step(argv: list[str]) -> int:
+    root = Path(__file__).resolve().parent.parent
+    gs_probe = _load_stamp(root)
+    value_opts = set(gs_probe.VALUE_OPTIONS)
+
+    opts: list[tuple[str, str]] = []
+    pos: list[str] = []
+    agent: str | None = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in value_opts:
+            if i + 1 >= len(argv):
+                print(f"gate-step: {a} needs a value", file=sys.stderr)
+                return 2
+            val = argv[i + 1]
+            if a == "--root":
+                root = Path(val).resolve()
+            elif a == "--from-agent":
+                agent = val
+            else:
+                opts.append((a, val))
+            i += 2
+            continue
+        if a.startswith("-"):
+            # A lone `-` is stdin; any other `-flag` is unexpected.
+            if a == "-":
+                pos.append(a)
+                i += 1
+                continue
+            print(f"gate-step: unknown option {a}", file=sys.stderr)
+            return 2
+        pos.append(a)
+        i += 1
+
+    if agent is not None:
+        if len(pos) == 2:
+            gate, path = pos
+            explicit_verdict = None
+        elif len(pos) == 3:
+            gate, path, explicit_verdict = pos
+        else:
+            print("usage: bin/gate-step <gate> <path> [--from-agent <id> | <verdict-file>]",
+                  file=sys.stderr)
+            return 2
+        excerpt_arg = None
+    else:
+        if len(pos) == 3:
+            gate, path, excerpt_arg = pos
+            explicit_verdict = None
+        elif len(pos) == 4:
+            gate, path, explicit_verdict, excerpt_arg = pos
+        else:
+            print("usage: bin/gate-step <gate> <path> [--from-agent <id> | <verdict-file>]",
+                  file=sys.stderr)
+            return 2
+
+    gs = _load_stamp(root)
+    rel = gs.rel_path(root, path) if gate in gs.verdicts(root) else path
+
+    reply_text = ""
+    stdin_data: str | None = None
+    if agent is not None:
+        log = gs.find_agent(root, agent)
+        if log is not None:
+            got = gs.read_agent(log)
+            if not got["error"] and not got.get("refusal") and got["reply"].strip():
+                reply_text = got["reply"]
+    elif excerpt_arg == "-":
+        reply_text = sys.stdin.read()
+        stdin_data = reply_text
+    elif excerpt_arg is not None:
+        try:
+            reply_text = Path(excerpt_arg).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            reply_text = ""
+
+    verdict = explicit_verdict.upper() if explicit_verdict else _detect_verdict(gs, root, gate, reply_text)
+
+    stamp_bin = _sibling_or_bin(root, "gate-stamp")
+    state_bin = _sibling_or_bin(root, "gate-state")
+
+    cmd_stamp = [sys.executable, str(stamp_bin), "--root", str(root), gate, path, verdict]
+    if agent is not None:
+        cmd_stamp += ["--from-agent", agent]
+    else:
+        cmd_stamp.append(str(excerpt_arg))
+    for k, v in opts:
+        cmd_stamp += [k, v]
+
+    r_stamp = subprocess.run(cmd_stamp, input=stdin_data, capture_output=True, text=True, cwd=root, timeout=60)
+    if r_stamp.stdout:
+        print(r_stamp.stdout, end="")
+    if r_stamp.stderr:
+        print(r_stamp.stderr, end="", file=sys.stderr)
+    if r_stamp.returncode != 0:
+        return r_stamp.returncode
+
+    r_state = subprocess.run([sys.executable, str(state_bin), "--root", str(root), rel],
+                             capture_output=True, text=True, cwd=root, timeout=60)
+    if r_state.stdout:
+        print(r_state.stdout, end="")
+    if r_state.stderr:
+        print(r_state.stderr, end="", file=sys.stderr)
+
+    stamps = gs.read_rows(root / ".gates" / "stamps.jsonl")
+    dispatches = gs.read_rows(root / ".gates" / "dispatches.jsonl")
+    _, last_stamp = gs._latest_matching(
+        stamps, lambda r: r.get("gate") == gate and r.get("path") == rel,
+    )
+    v_map = gs.verdicts(root)
+    passed = bool(last_stamp and gs.row_passed(last_stamp, v_map))
+    if not reply_text and last_stamp:
+        reply_text = str(last_stamp.get("excerpt") or "")
+
+    print()
+    if passed:
+        notes = []
+        if last_stamp and last_stamp.get("minors_only"):
+            notes.append("minors_only")
+        if last_stamp and last_stamp.get("kind") == "last-look":
+            notes.append("last-look")
+        tag = f" ({', '.join(notes)})" if notes else ""
+        print(f"NEXT: {gate} passed on {rel}{tag}.")
+        held = gs.held_minors(root, rel)
+        if held:
+            total = sum(len(items) for _, items in held)
+            print(f"Held minors ({total}):")
+            for hrow, items in held:
+                for item in items:
+                    print(f"  - [{hrow.get('gate')}] {item}")
+            print("Apply held minors with the next substantive revision (no separate review round).")
+        else:
+            print("Held minors: none")
+        return 0
+
+    objections = extract_objections(gs, reply_text, gate)
+    print("OBJECTIONS:")
+    if objections:
+        for idx, obj in enumerate(objections, 1):
+            print(f"  {idx}. {obj}")
+    else:
+        print("  1. (no structured list found; inspect stamped excerpt)")
+
+    if last_stamp and last_stamp.get("kind", "review") == "review":
+        since = gs.cycle_start(root, rel)
+        cnt = gs.review_counts(stamps, rel, since).get(gate, 0)
+        lim = gs.review_limit(root)
+        if cnt >= lim:
+            print(f"Review limit reached ({cnt}/{lim} in this cycle): record at supported strength or escalate.")
+
+    over = gs.load_cfg(root).get("gates", {}).get("overrules") or {}
+    overrulers = [c for c, of in over.items() if of == gate and c in v_map]
+    if overrulers and last_stamp is not None:
+        ov = overrulers[0]
+        rfam = gs._infer_family(last_stamp, dispatches, gate, over)
+        if rfam and rfam != "claude":
+            print(
+                f"NEXT: cross-model ({rfam}) {gate} {last_stamp.get('verdict', 'NEEDS-WORK')} "
+                f"cannot be dismissed by same-family {ov}. Run `bin/brief-scaffold --fix {rel}`, "
+                f"dispatch `red-team`, or escalate under Rule 9."
+            )
+        else:
+            print(
+                f"NEXT: run `bin/brief-scaffold --fix {rel}` to fix, or if all objections appear "
+                f"minor/overblown dispatch same-family `{ov}`."
+            )
+    else:
+        print(
+            f"NEXT: run `bin/brief-scaffold --fix {rel}` to fix and re-dispatch `{gate}` "
+            f"(or escalate under Rule 9)."
+        )
+    return 0
+
+
+def selftest() -> int:
+    import os
+    me = Path(__file__).resolve()
+    fails: list[str] = []
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / "project.toml").write_text(
+            '[gates.verdicts]\nclaim-auditor = ["SOUND"]\nproof-referee = ["CLEAN", "CLEAN-MINOR"]\n'
+            'adjudicator = ["NO-MAJOR"]\n'
+            '[gates.failing]\nclaim-auditor = ["OVER-CLAIMED"]\nproof-referee = ["NEEDS-WORK"]\n'
+            'adjudicator = ["MAJOR-STANDS"]\n'
+            '[gates.overrules]\nadjudicator = "proof-referee"\n'
+        )
+        (root / "work").mkdir()
+        rel = "work/p.md"
+        (root / rel).write_text("Theorem 1. X.\n")
+        gs = _load_stamp(root)
+        blob = gs.blob_of(root, rel)
+        (root / ".gates").mkdir()
+
+        def add_dispatch(gate: str, model: str = "", scope: str = "", ts: str = "2026-01-01T00:00:00"):
+            row = {"id": f"d-{gate}-{len((root / '.gates' / 'dispatches.jsonl').read_text()) if (root / '.gates' / 'dispatches.jsonl').exists() else 0}",
+                   "gate": gate, "path": rel, "blob": blob, "ts": ts}
+            if model:
+                row["model"] = model
+            if scope:
+                row["scope"] = scope
+            with (root / ".gates" / "dispatches.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+
+        env = {**os.environ, "GATE_STAMP_TRANSCRIPTS": str(root / "no-tr")}
+
+        def call(*args, stdin=None, extra_env=None):
+            r = subprocess.run(
+                [sys.executable, str(me), "--root", str(root), *args],
+                input=stdin, capture_output=True, text=True, cwd=root, timeout=60,
+                env=extra_env or env,
+            )
+            return r.returncode, r.stdout + r.stderr
+
+        # 1. Passing stamp via verdict-file (auto-detected verdict) + scope passthrough
+        add_dispatch("claim-auditor", model="claude-opus-5-5")
+        vfile = root / "ca.txt"
+        vfile.write_text("Reviewed: work/p.md\nVerdict: SOUND\nAll claims verified against sources.\n")
+        rc, out = call("claim-auditor", rel, str(vfile), "--scope", "r1-diff:l1-3")
+        if rc != 0 or "claim-auditor passed on work/p.md" not in out or "Held minors: none" not in out \
+                or "passing on current content: claim-auditor" not in out:
+            fails.append(f"passing verdict-file failed: {rc}\n{out}")
+
+        # 2. Passing CLEAN-MINOR -> held minors printed
+        add_dispatch("proof-referee", model="claude-sonnet-5-5")
+        vfile.write_text("Reviewed: work/p.md\nVerdict: CLEAN-MINOR\n1. l.1 — clarify domain — minor\n")
+        rc, out = call("proof-referee", rel, str(vfile))
+        if rc != 0 or "Held minors (1):" not in out or "clarify domain" not in out:
+            fails.append(f"CLEAN-MINOR held minors failed: {rc}\n{out}")
+
+        # 3. Same-family proof-referee NEEDS-WORK -> numbered OBJECTIONS + brief-scaffold --fix or adjudicator
+        add_dispatch("proof-referee", model="claude-sonnet-5-5", ts="2026-01-01T00:01:00")
+        vfile.write_text(
+            "Reviewed: work/p.md\nVerdict: NEEDS-WORK\n\nFlagged:\n"
+            "1. [5] work/p.md:1 — step 2 missing hypothesis — major\n"
+            "2. [2] work/p.md:1 — undefined symbol k — minor\n"
+        )
+        rc, out = call("proof-referee", rel, str(vfile), "--model", "claude-sonnet-5-5")
+        if rc != 0 or "OBJECTIONS:" not in out or "1. [5] work/p.md:1" not in out \
+                or "2. [2] work/p.md:1" not in out or "bin/brief-scaffold --fix work/p.md" not in out \
+                or "adjudicator" not in out:
+            fails.append(f"same-family fail next-step failed: {rc}\n{out}")
+
+        # 4. Cross-model proof-referee NEEDS-WORK -> must NOT suggest dismissing via adjudicator
+        add_dispatch("proof-referee", model="gemini-4-neon-high", ts="2026-01-01T00:02:00")
+        rc, out = call("proof-referee", rel, str(vfile), "--model", "gemini-4-neon-high")
+        if rc != 0 or "cross-model (gemini)" not in out or "cannot be dismissed" not in out \
+                or "bin/brief-scaffold --fix work/p.md" not in out or "red-team" not in out:
+            fails.append(f"cross-model fail next-step failed: {rc}\n{out}")
+
+        # 5. --from-agent transcript extraction (dispatch newer than previous failing stamp)
+        tdir = root / "tr" / "sess" / "subagents"
+        tdir.mkdir(parents=True)
+        (tdir / "agent-pr9.meta.json").write_text(json.dumps({"agentType": "proof-referee"}))
+        (tdir / "agent-pr9.jsonl").write_text(json.dumps({
+            "type": "assistant",
+            "message": {"model": "claude-sonnet-5-5", "content": [{"type": "text",
+                        "text": "Reviewed: work/p.md\nVerdict: CLEAN\nAll steps re-derived in full."}]},
+        }) + "\n")
+        add_dispatch("proof-referee", model="claude-sonnet-5-5", ts="2099-01-01T00:00:00")
+        rc, out = call("proof-referee", rel, "--from-agent", "pr9",
+                       extra_env={**os.environ, "GATE_STAMP_TRANSCRIPTS": str(root / "tr")})
+        if rc != 0 or "proof-referee passed on work/p.md" not in out:
+            fails.append(f"--from-agent failed: {rc}\n{out}")
+
+        # 6. Stdin (`-`) passthrough
+        (root / "work/q.md").write_text("Lemma 2. Y.\n")
+        qblob = gs.blob_of(root, "work/q.md")
+        with (root / ".gates" / "dispatches.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": "dq1", "gate": "claim-auditor", "path": "work/q.md",
+                                 "blob": qblob, "ts": "2026-01-01T00:00:00"}) + "\n")
+        rc, out = call("claim-auditor", "work/q.md", "-",
+                       stdin="Reviewed: work/q.md\nVerdict: SOUND\nAll claims checked against sources.\n")
+        if rc != 0 or "claim-auditor passed on work/q.md" not in out:
+            fails.append(f"stdin failed: {rc}\n{out}")
+
+    for f in fails:
+        print("FAIL", f)
+    print("gate-step selftest:", "FAIL" if fails else "ok")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    if argv[0] == "--selftest":
+        return selftest()
+    return run_step(argv)
+
+
+if __name__ == "__main__":
+    if sys.version_info < (3, 11):
+        sys.exit("gate-step needs Python >= 3.11")
+    sys.exit(main(sys.argv[1:]))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,8 @@ class QuestionBankTests(unittest.TestCase):
         """The three optional choices (one active question, run limits, exposition slots)."""
         text = (SKILL / "questions.md").read_text()
         for key in ("seeds.active_question", "experiments.limits", "exposition.prior_work",
-                    "exposition.model_text", "seeds.problem_names", "codex.network"):
+                    "exposition.model_text", "seeds.problem_names", "codex.network",
+                    "stack.computer_algebra"):
             with self.subTest(key):
                 self.assertIn(f"`{key}`", text)
         self.assertIn("project.toml", text.split("### Run limits", 1)[1].split("##", 1)[0])
@@ -59,6 +61,23 @@ class QuestionBankTests(unittest.TestCase):
         self.assertIs(validate(stored)["codex"]["network"], True)
         stored["codex"] = {"network": False}
         self.assertIs(validate(stored)["codex"]["network"], False)
+
+    def test_review_limit_question(self):
+        """T2 (0.4.0): the review limit is set at the interview (default 3), read back, and
+        written to project.toml [review] limit; a default stays unset in the stored answers."""
+        text = (SKILL / "questions.md").read_text()
+        row = next(ln for ln in text.splitlines() if ln.startswith("| `review.limit` |"))
+        self.assertIn("project.toml", row)
+        self.assertIn("review-limit", text.split("## 5. Read-back", 1)[1].split("##", 1)[0])
+        from renderer.answers import AnswersError, stored_answers, validate
+        a = json.loads((FIX / "answers-codex-theory.json").read_text())
+        self.assertEqual(validate(a)["review"], {"limit": 3})
+        self.assertNotIn("review", stored_answers(a, validate(a)))
+        for bad in (0, -1, 2.5, True, "3"):
+            with self.subTest(bad=bad), self.assertRaises(AnswersError):
+                validate({**a, "review": {"limit": bad}})
+        b = {**a, "review": {"limit": 5}}
+        self.assertEqual(stored_answers(b, validate(b))["review"], {"limit": 5})
 
     def test_skill_frontmatter(self):
         text = (SKILL / "SKILL.md").read_text()
@@ -105,6 +124,41 @@ class QuestionBankTests(unittest.TestCase):
         self.assertEqual(stack(failure_signatures=[]), [])   # explicit [] -> none
         own = stack(failure_signatures=[{"label": "nc", "regex": "did not converge"}])
         self.assertEqual([s["label"] for s in own], ["nc"])  # explicit list replaces
+
+
+class ComputerAlgebraTests(unittest.TestCase):
+    """C12: the interview offers a computer-algebra tool; the contract key defaults to off."""
+
+    def _ans(self, **stack):
+        return {"project": {"name": "X", "owner": "Y", "field": "Z", "research_kinds": ["experiment"]},
+                "harness": "claude",
+                "seeds": {"questions": [{"sentence": "Is it?", "answer_shapes": ["yes"]}]},
+                "stack": stack}
+
+    def test_default_is_off_and_is_a_boolean(self):
+        from renderer.answers import AnswersError, validate
+        self.assertIs(validate(self._ans())["stack"]["computer_algebra"], False)
+        self.assertIs(validate(self._ans(computer_algebra=True))["stack"]["computer_algebra"], True)
+        with self.assertRaises(AnswersError):
+            validate(self._ans(computer_algebra="yes"))
+
+    def test_default_follows_the_named_tools(self):
+        """Left out (answers stored before the question), it is on when a named tool is a
+        computer-algebra system, as the interview would have set it; an explicit false stays."""
+        from renderer.answers import validate
+        on = validate(self._ans(tools=["PARI/GP", "Python"]))["stack"]["computer_algebra"]
+        self.assertIs(on, True)
+        self.assertIs(validate(self._ans(tools=["Python"]))["stack"]["computer_algebra"], False)
+        self.assertIs(validate(self._ans(tools=["Macaulay2"], computer_algebra=False))
+                      ["stack"]["computer_algebra"], False)
+
+    def test_the_offer_is_in_the_question_bank(self):
+        text = (SKILL / "questions.md").read_text()
+        section = text.split("### Computable parts", 1)[1].split("\n## ", 1)[0]
+        for phrase in ("parts a computer could settle", "`false`", "you do not install it"):
+            with self.subTest(phrase):
+                self.assertIn(phrase, section)
+        self.assertIn("Computable parts", (SKILL / "SKILL.md").read_text())
 
 
 class DriverNameTests(unittest.TestCase):
@@ -370,6 +424,21 @@ class AnswersDiagnosticsTests(unittest.TestCase):
             out = json.loads(r.stdout)
             self.assertTrue(out["warnings"])
             self.assertIn("proof_assistant is none", out["modules_off_why"].get("lean", ""))
+
+    def test_antigravity_and_dual_check_answers_and_version(self):
+        for fx, want_hs in (("answers-antigravity-theory.json", ["antigravity"]),
+                            ("answers-dual-claude-antigravity.json", ["claude", "antigravity"])):
+            with self.subTest(fx):
+                r = run("--check-answers", str(FIX / fx))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                out = json.loads(r.stdout)
+                self.assertEqual(out["harnesses"], want_hs)
+        from renderer import stamp
+        tmp_ag = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp_ag, ignore_errors=True)
+        (tmp_ag / ".antigravity-plugin").mkdir()
+        (tmp_ag / ".antigravity-plugin/plugin.json").write_text('{"version": "0.9.9"}')
+        self.assertEqual(stamp.plugin_version(tmp_ag), "0.9.9")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,64 @@
+---
+name: construct
+description: Construction-mode loop (`C14`) — scorer freeze, parallel candidate shape screening, parameterized scaling, CEGIS repair with repair caps, component ablation, and red-team attack. Load when `[field_profile] construction = true` or building an object meeting explicit criteria.
+---
+
+# Construct
+
+Use this alongside [attack](../attack/SKILL.md), [docs/discipline/attempt-loop.md](../../../docs/discipline/attempt-loop.md), [docs/discipline/moves.md](../../../docs/discipline/moves.md), and [docs/discipline/tiers.md](../../../docs/discipline/tiers.md){{#if modules.experiments}}; experiment runs follow [docs/discipline/experiment-doctrine.md](../../../docs/discipline/experiment-doctrine.md){{/if}}{{#if modules.gates}}; adversarial checks follow [docs/discipline/gate-chain.md](../../../docs/discipline/gate-chain.md){{/if}}.
+
+## Stage 0 — Freeze and attack the scorer, reproduce baseline
+
+1. **Attack the scorer before trusting it.** Verify `Definition fidelity:` (every family, quantifier, range, strict/non-strict boundary, and symmetry matches the claim), check exact vs. interval/conservative arithmetic, and run at least one degenerate input (empty, zero, or trivial known-broken object) to confirm the checker fails where it should (`Checker attacked:`).
+2. **Reproduce the best-known baseline** (trivial construction, literature bound, or previous record) as `known_answer_check` (`{case, expected, got, source}`).
+{{#if modules.experiments}}3. **Freeze hashes with a smoke run.** Run `bin/exp-run <slug> --smoke` to record `driver_sha256` and `checker_hashes` in `manifest.json`. `bin/exp-run` refuses `--full`/`--deep` if any `checker*`/`scorer*`/`verify*` file changes without a fresh smoke run (`KAC_OK=1` is logged only for explicit overrides).
+{{/if}}
+
+## Stage 1 — Parallel candidate shape enumeration & smoke screening
+
+1. Read `bin/attempts --obstructions <target>` and `bin/attempts --moves` (especially `enumerate-shapes-from-necessary-conditions`, `impossibility-as-assumptions`, `impose-equality-in-bound`, `change-representation`, and `toy-model`).
+2. Enumerate candidate shape families and explicit subgoals in `work/<slug>/shapes.md` as a
+   compact stepping-stone table (`ID | Shape / Subgoal | Needs (deps) | State | Key property / witness`)
+   with states `unscreened | smoke-pass | proved | refuted(<witness>)`, keeping **at least two
+   distinct shape families** alive until concretely broken. Keep a companion **Failed-objection
+   table** (`Shape / Subgoal | Failure mode | Objection / Witness | Revived if`) in the same
+   file alongside `bin/attempts` so parallel branches never repeat a ruled-out objection.
+3. **Coordinator pre-allocates IDs before dispatching.** On main, allocate one record per candidate shape:
+   `bin/attempts new <target> "<shape approach>" --shape <tag> --moves <ids>`
+   Only the coordinator runs `bin/attempts`; workers work in isolated directories and return `TRIED:` / `CLAIM:` lines for the coordinator to file.
+{{#if harness.has.antigravity}}- **Antigravity (`/swarm` and `invoke_subagent`):** inside an owner-initiated `/swarm` session, pre-allocate `L<nnn>` IDs on main first, then spawn `swarm(action="add", name="shape-<k>", workspace="share", brief="...")` instructing each worker to read `.agents/plugins/{{project.slug}}-agents/agents/worker.md`, write only inside `experiments/<target>-<Lnnn>/` (or its assigned `work/<slug>/<Lnnn>/` subdir), run smoke-tier checks only, and report back to `@coordinator`. Merge surviving artifacts onto main before `swarm(action="kill")`, and run `bin/attempts` only on main. Outside `/swarm`, dispatch `invoke_subagent` on disjoint `experiments/<target>-<Lnnn>/` subdirs.
+{{/if}}{{#if harness.has.claude}}- **Claude:** dispatch parallel `Agent` workers on disjoint `experiments/<target>-<Lnnn>/` subdirs (smoke-tier checks only), then file each return on the coordinator with `bin/attempts log <Lnnn> "<summary>" --from-return -`.
+{{/if}}{{#if harness.has.codex}}- **Codex:** dispatch parallel `spawn_agent` workers on disjoint `experiments/<target>-<Lnnn>/` subdirs (smoke-tier checks only), then file each return on the coordinator with `bin/attempts log <Lnnn> "<summary>" --from-return -`.
+{{/if}}
+
+## Stage 2 — Scale winners & parameterize by `n`
+
+- Promote only smoke-passing shapes (with passing `known_answer_check` and frozen scorer) to generators parameterized by `n` (or problem scale).
+- When two or more surviving candidate drafts/shapes pass screening, compare them side by side (in one comparative check{{#if modules.gates}} or fresh `red-team` pass reading the surviving drafts together{{/if}}) before scaling, to catch shared blind spots, scorer loopholes, or hidden assumptions.
+- Run coordinator-owned {{#if modules.experiments}}`bin/exp-run <slug> --full`{{else}}full-scale{{/if}} sweeps. When a family branches during scaling, allocate child records with `--parent <Lnnn> --shape <tag>`.
+
+## Stage 3 — Parallel broken-shape evolution / CEGIS
+
+- When an attack or counterexample breaks the current construction, classify the failure mode before branching, then record the witness (`bin/attempts log <Lnnn> "<what broke>" --refuted-by "<witness>"`) and a row in `work/<slug>/shapes.md`'s Failed-objection table:
+  - **`local`**: an implementation, edge-case, or constant bug inside an otherwise sound shape → patch with `--repair` on that branch;
+  - **`dependency`**: an assumed subgoal or lemma in `Needs (deps)` failed → mark dependent rows blocked in `shapes.md` and resolve or replace the shared dependency before re-briefing siblings;
+  - **`structural`**: the shape family itself violates a necessary condition or global obstruction → pivot via `change-representation` or close with `set-aside` rather than patching.
+- Fan out parallel branches (pre-allocating child IDs with `--parent <Lnnn> --shape <tag>` when branching):
+  - `--repair` (`repair-by-removing-hypothesis`: remove what the attack relies on, not just the symptom);
+  - `change-representation` (vary an implicit encoding choice);
+  - `prove-and-refute-in-parallel` (push the repaired family alongside an impossibility probe on the remaining gap).
+- File each repair with `bin/attempts log <Lnnn> "<fix>" --repair`.
+- **Respect `REPAIR CAP`:** when a line reaches `[attempts] repair_limit` (default `4`) consecutive `--repair` entries without an intervening `--refinement` or status change, `bin/attempts` prints a soft `REPAIR CAP` warning. Stop patching: switch representation (`change-representation`), run the stall audit in [attack](../attack/SKILL.md), or set the line aside (`--excludes` / `--fails`).
+
+## Stage 4 — Component ablation & extracted pattern
+
+- Ablate each retained gadget or structural constraint one at a time on the winning construction.
+- Require a concrete `breaks-at:` witness per retained gadget (what fails when that gadget is removed or weakened); drop any gadget without one.
+- Extract the human-readable structural pattern (closed form, recurrence, invariant, or explicit recipe) alongside the code/certificate, and rewrite any supporting lemma or construction recipe as a self-contained statement with explicit hypotheses and dependencies before durable promotion.
+
+## Stage 5 — Fresh cross-family red-team attack on winner and scorer
+
+- Dispatch a fresh {{#if modules.gates}}`red-team` (on another strong model family when supported; see [docs/discipline/gate-chain.md](../../../docs/discipline/gate-chain.md)){{else}}skeptical reviewer (fresh context, cross-family where available){{/if}} to attack **both**:
+  1. the ablated winner (boundary `n`, symmetries, relaxed hypotheses, hidden assumptions) and any self-contained supporting lemmas in isolation before promoting them to durable records{{#if modules.known_results}} (such as `wiki/known-results/`){{/if}}—never promote unverified text lifted from review or critique prose, and
+  2. the scorer/checker (`Definition fidelity:` line mapping and `Checker attacked:` degenerate/exactness checks).
+- If the attack breaks the construction, log `--refuted-by "<witness>"` and return to Stage 3; if it survives, close with `bin/attempts succeed <Lnnn> --recorded-at <path> --contributed <moves>`.

@@ -8,3 +8,11 @@
 - **cite out**: replace a re-derivation with a citation. Done only for the owner's own prior work, which the intended reader is assumed to know.
 - **prior work**: results the owner published or wrote before this project, listed in `docs/discipline/exposition.md`.
 - **statement inventory**: `bin/statement-inventory <manuscript>`, a table of a paper's numbered statements (where each is stated and proved, what it uses and cites) with the references that point nowhere and the proofs that use each other in a circle; the first step of the `manuscript-audit` skill, and a working file, never part of the paper.
+- **writing pipeline**: the stages a write-up that carries proofs goes through before release: proof maps, a referee's check of each map, a spine {{owner}} approves, the writer, the structure-editor, the simplifier, a second structure pass and the fidelity check (`docs/discipline/exposition.md`).
+- **proof map**: the `digester`'s analysis of one proof (statement, key idea, step table marking each step load-bearing or routine, where the difficulty is, coverage of the source), from which the spine and the prose are written; kept in `writeups/<paper-slug>/maps/`.
+- **spine**: the approved plan of a write-up (`writeups/<paper-slug>/spine.md`): the reader and what they lack, each section's question, the minimal path marked `main` or `aside`, proof styles, figures and a budget in words of prose.
+- **style guide**: `docs/discipline/style-guide.md`, the specific rules of reader-facing writing, which grow from {{owner}}'s notes on drafts and win over the general rules.
+- **companion reference**: the dense record that goes with a reader-facing book or paper (status grids, argued claims, the record map, the review record), so that the book carries only the results and the narrative.
+- **words of prose**: a write-up's length without displayed mathematics, figures, tables and technical notes (`bin/prose-words`); the unit of a spine's budget.
+- **record map**: a table from each theorem of a write-up to the record it comes from, with that record's status, reviews and lines of attack, and who proposed the step; drafted by `bin/record-map`, confirmed by {{owner}}.
+- **AI-use statement**: the paragraph in a write-up saying what AI did in the work, drafted from the record by `bin/record-map` and written in only once {{owner}} confirms it.

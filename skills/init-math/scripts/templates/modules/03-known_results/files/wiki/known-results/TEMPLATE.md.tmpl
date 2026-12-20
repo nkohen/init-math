@@ -8,6 +8,11 @@ ids: <catalog identifiers, if any (e.g. an OEIS A-number, an LMFDB label); else 
 
 ## Results
 
+Results are the entries with polarity `stated`: what an author states in a source you have
+read. A lemma a worker claimed, or one a reviewer rejected, is recorded here only with its own
+polarity (`claimed` or `rejected`, never `read: firsthand`), so the project does not rebuild on
+it; nothing enters this file from a reviewer's report text.
+
 Entries are added to, not rewritten. When a later dated note finds a result wrong,
 superseded or narrower, prefix its heading with `SUPERSEDED <date>:` or `NARROWED <date>:`
 and keep the original wording.
@@ -19,6 +24,9 @@ and keep the original wording.
   calls our problem <its name>", or "the source's <name> is a different problem from ours:
   <the condition that differs>">
 - **source:** <authors, title, year> · <theorem / section / page> · accessed <YYYY-MM-DD>
+- **version:** <the version you read: `arXiv:NNNN.NNNNNvK`, `doi:10.xxxx/yyyy`, an edition (`2nd ed.`), or a catalog page's access date; `none` for a talk>
+- **source-kind:** published | preprint | notes | talk   (a refereed paper or book; an arXiv or ePrint version; lecture notes, a thesis or a survey; a talk or slides)
+- **polarity:** stated | claimed | rejected   (stated: an author states it in the source above; claimed: a worker or search agent asserted it, no source read; rejected: a reviewer found it false or unproved)
 - **read:** firsthand | corroborated (<A>; <B>) | checked (<how>)   (did you read the statement in the source itself, in two independent restatements, or verify it yourself? A result known only from a summary stays under Seeds to verify.)
 {{#if modules.conjectures}}
 - **bearing:** `settles:` or `suggests:` followed by a link to the conjecture file

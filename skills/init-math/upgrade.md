@@ -48,32 +48,56 @@ those questions in one message.
    show the owner and ask whether to commit it first (the project's usual way) or leave the
    upgrade for later. Never discard their work.
 3. **Preview.** `python3 SCRIPTS/upgrade_project.py --project <project> --check`. It changes
-   nothing. Report it to the owner in this plain form, filled from the output (no git
-   words; the version on the `base found` line may be named as "made by init-math <version>"):
+   nothing. Its setup checks also say whether the project's commit gate is active in this
+   clone (`core.hooksPath`); when it is not, as in a fresh clone, run `bin/setup-hooks` in
+   the project before you commit anything (the upgrade also activates it before its own
+   commit). If it prints the review-limit `NOTE` (the project's text allows a
+   different number of reviews than the answers give), first put that number in
+   `docs/init-answers.json` as `"review": {"limit": N}`, commit it, and preview again: the
+   render reads the answers, so this upgrade and every later one write N everywhere, while a
+   number kept only in `project.toml` survives only as long as each merge keeps the project's
+   line. Then report the preview to the owner in this plain form, filled from the output (no
+   git words; the version on the `base found` line may be named as "made by init-math
+   <version>"):
 
    > init-math's own files change in N places; K files were changed both here and in the new
    > version, and I'll merge those by init-math's rules, asking you only where your own rule
-   > and the new text disagree; new settings with their defaults: <each listed default, in
-   > words> (you can change them); new reviews the commit check will require: <each new
-   > `[[gates.rules]]` block in `git diff <base> <render> -- project.toml`, in words, or
-   > "none">. <Any `NOTE` line, in plain words.>
+   > and the new text disagree; new settings with their defaults: <each listed default, and
+   > each `new setting` line under "New in this render", in words> (you can change them); new
+   > reviews the commit check will require: <each `new [[gates.rules]] block` line, in words,
+   > or "none">; new automatic checks: <each `new hook` line, by what it does, or "none">;
+   > changed checks: <each line under "Changed checks in code", in words, or "none">.
+   > <Each `NOTE` line, in plain words.> <When you carried the review limit into the answers:
+   > "Your limit of N reviews of one document is kept.">
 
    N is the "new render changes" count; K is the conflicts plus the files changed on both
-   sides that merged cleanly. Then ask once for the go-ahead for the whole upgrade, for
-   example: "Shall I go ahead and upgrade the project? I'll ask you only where your rules
-   and the new text disagree; you can undo it afterwards." A default can be changed later (see "Changing an answer" below).
+   sides that merged cleanly. Name a setting that changes cost or what is refused, such as
+   the agent's effort level or a new refusal in `[guard]`, with its effect. With more than
+   ten conflicts, say that resolving them is a long session's work. Then ask once for the
+   go-ahead for the whole upgrade, for example: "Shall I go ahead and upgrade the project?
+   I'll ask you only where your rules and the new text disagree; you can undo it
+   afterwards." A default can be changed later (see "Changing an answer" below).
 4. **Upgrade.** `python3 SCRIPTS/upgrade_project.py --project <project>`. It merges and, when
-   nothing conflicts, commits, runs `bin/setup-hooks` and `bin/selftest`, and prints the
-   next steps (exit 0). With conflicts it lists each file and leaves the merge in progress
-   (exit 3): go to step 5. If the project's commit gate refuses the merge commit (exit 4),
-   read its message to the owner and do what it asks, as for any commit; then run the
-   command again with `--finish`.
-5. **Resolve conflicts.** Each listed file holds three versions between markers: the
-   project's (`<<<<<<< HEAD`), the last render's (`|||||||`) and the new templates' (after
-   `=======`). Compare the last render with each side to see what each side changed, and
-   `git log -p -- <file>` for why the project changed it. Resolve what you can yourself,
-   by the rules below. When the owner must decide, show each such file as three choices,
-   with what each means for them, in plain words:
+   nothing conflicts, activates the project's commit gate in this clone (`bin/setup-hooks`),
+   commits through it, prints the gate's warnings and the undo command, runs `bin/selftest`,
+   and prints the next steps (exit 0). With conflicts, or with a repeat the merge made (see
+   step 5), it lists each and leaves the merge in progress (exit 3): go to step 5. If the project's commit gate refuses the merge commit
+   (exit 4), read its message to the owner and do what it asks, as for any commit; then run
+   the command again with `--finish`. Report each `WARN` the gate prints on the commit to the
+   owner (it is project state).
+5. **Resolve conflicts.** **Resolve the harness files first** (the script lists them first):
+   `hooks/`, `.githooks/`, `.claude/settings.json`, `.codex/`, and `.agents/hooks.json` /
+   `.agents/plugins/`. Until they are resolved, a hook file with markers fails to run (the
+   harness treats that as a non-blocking error, so the safety guard is off for this session)
+   and a JSON/settings file with markers does not load. Each listed file holds three versions between markers: the project's (`<<<<<<<
+   HEAD`), the last render's (`|||||||`) and the new templates' (after `=======`). Compare
+   the last render with each side to see what each side changed, and `git log -p -- <file>`
+   for why the project changed it. A file listed as *the project had its own version of a
+   file init-math now ships* has no last render: diff the project's file against the new
+   one (`git diff HEAD MERGE_HEAD -- <file>`), start from the new one, and re-apply each
+   behaviour of the project's that the new one lacks, citing the proposal or commit that
+   made it. Resolve what you can yourself, by the rules below. When the owner must decide,
+   show each such file as three choices, with what each means for them, in plain words:
 
    - *keep mine*: the project's version stays; the new init-math's change to those lines is
      dropped (say what it would have changed);
@@ -81,13 +105,19 @@ those questions in one message.
      what of theirs would be lost);
    - *combine*: you merge both by hand and show the result (say what you kept of each).
 
-   Put every such question in one message. The rules for resolving:
+   Put every such question in one message. To take one side of a whole file, use
+   `git checkout --ours -- <file>` (the project's) or `git checkout --theirs -- <file>` (the
+   new version); edit hunks with the file-editing tool or `bin/replace`. The project's guard
+   refuses a scripted write to a tracked `.md` file (a redirect, `tee`, `sed -i`, `cp` or `mv`
+   over it, a Python write), so do not resolve Markdown that way. The rules for resolving:
 
-   - *Selftests* (`hooks/selftest/`, a script's `--selftest`): keep both sides' tests; when
-     both add a test method with the same name, rename the project's (Python would silently
-     keep only one).
-
-   - *Harness files* (`bin/`, `hooks/`, `.githooks/`, `.claude/` or `.codex/`, the skills
+   - *Selftests* (`hooks/selftest/`, a script's `--selftest`): keep both sides' tests. When
+     both define a test method, a test class or a module helper with the same name, rename
+     the project's (Python silently keeps only the last); when both create the same fixture
+     file or folder, give the project's its own name. When a project test asserts behaviour
+     the new version changed on purpose, adapt the project's assertion if its intent still
+     holds; never weaken the harness to make it pass.
+   - *Harness files* (`bin/`, `hooks/`, `.githooks/`, `.claude/`, `.codex/`, or `.agents/`, the skills
      and agents folders): start from the new templates' version and re-apply the project's
      change if it still does what it was made for.
    - *Rule files* (`AGENTS.md`, `COORDINATOR.md`, `docs/discipline/`): keep both intents,
@@ -102,40 +132,70 @@ those questions in one message.
      init-math no longer ships it; keep it only if the project still uses it (search for
      its name).
 
-   Then look over the files the script lists as changed on both sides that merged without a
-   conflict: git combined the two changes, which is right for most, but a fix made on both
-   sides can now appear twice (remove the project's copy when the new one does the same), and
-   new text can restate a number or rule the project changed (bring it in line with the
-   project's value and say so).
+   Then look over what git merged without a conflict: the files the script lists as changed
+   on both sides that merged cleanly, and the parts outside the markers of every conflicted
+   file. Git combined the two changes, which is right for most, but a fix made on both sides
+   can now appear twice (remove the project's copy when the new one does the same, keeping
+   its citation; for a test or test helper, keep both and rename the project's copy, as the
+   selftest rule says), and new text can restate a number or rule the project changed (bring
+   it in line with the project's value and say so). The script lists the repeats it can see
+   mechanically, and says which are tests: a top-level `def` or `class` (or a class's method)
+   defined twice in a Python file, a hook registered twice for the same event, a
+   `[[gates.rules]]` block written twice. In a file that still holds markers it counts the
+   parts outside them with either side; a settings file or `project.toml` that reads as
+   neither side is checked only by `--finish`, which checks every resolved file again.
+
+   Settings that moved from text into `project.toml` keep the project's value. When the
+   upgrade printed the review-limit `NOTE` (the preview's advice was not taken), keep the
+   project's number in the texts that restate it, put it in `project.toml` (`[review]
+   limit`) and in `docs/init-answers.json` (`"review": {"limit": N}`) before `--finish`, and
+   tell the owner.
 
    `git add` each resolved file, then
-   `python3 SCRIPTS/upgrade_project.py --project <project> --finish`, which refuses while a
-   file is unresolved or still holds markers, and otherwise commits and runs the checks.
+   `python3 SCRIPTS/upgrade_project.py --project <project> --finish`. It refuses while a
+   file is unresolved, still holds markers or repeats a definition, hook or rule as above
+   (`--keep-repeats` when a repeat is intended); otherwise it activates the commit gate,
+   commits through it, and prints the gate's warnings, the undo command and the checks.
+
+   Known-results entries written before 0.4.0 lack `version:`, `source-kind:` and
+   `polarity:`; `bin/wiki-check` lists them. After the upgrade is committed, run
+   `bin/wiki-check --fill-dry`, then `bin/wiki-check --fill`: it adds only what each entry's
+   own lines settle (a version when the source line names exactly one arXiv id with its
+   version, DOI, ePrint id with an access date or edition; a source kind the source line
+   shows unambiguously; `polarity: stated` for an entry whose `read:` starts with firsthand
+   or corroborated and that names the theorem or page; an explicit "same paper as R3" takes
+   R3's version and kind) and lists the rest. Note the undo command the upgrade printed
+   first, then commit the fill on its own; tell the owner that undoing the upgrade also
+   removes the fill. List what is left for the owner in the hand-over.
 6. **Hand over.** Read the `bin/selftest` summary to the owner (a `FAIL` names what to fix;
    fix it with them, it is no reason to undo the upgrade). Tell them to leave this session
    and start a new one in the project, so it loads the new instructions, skills and
-   hooks; on Codex they also type `/hooks` there (a list of the project's hooks appears)
+   hooks; on Codex only (not Claude Code or Antigravity) they also type `/hooks` there (a list of the project's hooks appears)
    and approve them all, because Codex skips hooks whose files changed. In the new session,
    they ask the agent to run `bin/doctor`, which checks that it all loaded and should report
    no FAIL (a WARN about hooks on the first run is normal). Then say, in words: "If you
-   want this undone, say so and I'll put the project back as it was." Keep the commit id the
-   upgrade printed (repeat it in your last reply, so it is easy to find).
+   want this undone, say so and I'll put the project back as it was." Keep the commit id in
+   the undo command the upgrade printed on commit (repeat it in your last reply, so it is easy
+   to find).
 
 **Undo** (for the agent; the owner only says they want it). Before the merge is committed:
 `git merge --abort`. After: `git reset --keep <commit>` with the commit the upgrade printed
 (the project as it was before). Tell the owner that undoing after the upgrade is committed
 removes only the upgrade's changes. That holds when nothing has been saved into the project
-since; check `git log <commit>..HEAD` first, and if it lists anything beyond the upgrade, tell
+since (the known-results fill of step 5 is such a commit, and goes with it); check
+`git log <commit>..HEAD` first, and if it lists anything beyond the upgrade, tell
 the owner what would go too before you reset. Nothing else was changed.
 
 ## Changing an answer
 
 The upgrade renders the answers committed in `docs/init-answers.json` (or a file given with
 `--answers`). To change something init-math decides from them, such as turning on a module
-that was left off, edit that file, commit it, and run the upgrade: the module's files,
-settings and rules arrive through the same merge. A `NOTE` line about a model tier means the
-stored answers fix a model that is not this init-math's default; unless the owner chose it,
-remove that key from `tiers`, commit, and upgrade again.
+that was left off or adding Google Antigravity to an existing Claude Code project
+(`"harnesses": ["claude", "antigravity"]`, plus `"tiers_by_harness"` if customizing either
+harness's tiers), edit that file, commit it, and run the upgrade: the module's or harness's
+files, settings, plugins and rules arrive through the same merge. A `NOTE` line about a
+model tier means the stored answers fix a model that is not this init-math's default; unless
+the owner chose it, remove that key from `tiers`, commit, and upgrade again.
 
 ## Checking against the old init-math (optional)
 

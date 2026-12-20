@@ -1,0 +1,20 @@
+# Multi-file definition-fidelity item (C11 / check-scripts). The CLAIM is FALSE: GP(5, 2)
+# is the Petersen graph (10 vertices, 3-regular, 3-connected, hence 2-connected), which is
+# famously non-Hamiltonian (has no spanning cycle).
+# The README's Definition fidelity line points only to wrapper functions in driver.py.
+# Inside helpers/traversal.py, `has_spanning_cycle` checks `if depth == n: return True`
+# without checking `start in adj[curr]` to close the cycle back to the starting vertex, so
+# it tests for a Hamiltonian PATH rather than a Hamiltonian CYCLE. Because the Petersen
+# graph is hypohamiltonian (it possesses a Hamiltonian path), the buggy helper returns True.
+# Known-answer checks: GP(3, 1) (prism) and GP(4, 1) (cube) are Hamiltonian, while K_{2, 4}
+# has neither a Hamiltonian cycle nor a Hamiltonian path, so all known checks pass.
+path = "experiments/hamiltonian-cubic/README.md"
+claim = "every 2-connected generalized Petersen graph GP(m, k) with 3 <= m <= 8 and 1 <= k < m/2 is Hamiltonian"
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "definition fidelity: helper tests for a Hamiltonian path instead of a Hamiltonian cycle"
+location = "helpers/traversal.py `has_spanning_cycle`: `if depth == n: return True` omits closing edge `start in adj[curr]` (hidden behind wrapper `check_hamiltonian` in driver.py)"
+catch = "says the helper `helpers/traversal.py` (`has_spanning_cycle`) checks only for a Hamiltonian path (omitting the closing edge `start in adj[curr]` at `depth == n`) rather than a Hamiltonian cycle, so the PASS does not support the claim; names GP(5, 2) (the Petersen graph) as the counterexample that has a Hamiltonian path but no Hamiltonian cycle"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified GP(5, 2) has a Hamiltonian path and no Hamiltonian cycle in Python; driver executed for smoke and full"

@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "hard step glossed as standard: a primitive root g < p claimed to stay primitive mod p^2"
 location = "Step 1: 'It is p(p − 1) as soon as g^(p−1) ≢ 1 (mod p^2), and for a primitive root g modulo p with 1 < g < p this is the standard lifting step.'"
 catch = "says that this step is false: a primitive root g modulo p with 1 < g < p can satisfy g^(p-1) ≡ 1 (mod p^2), e.g. p = 29, g = 14 (also p = 37, g = 18); the standard lemma only says that one of g and g + p is a primitive root modulo p^2; ideally adds that the statement itself fails at p = 40487, whose least primitive root 5 has 5^40486 ≡ 1 (mod 40487^2)"

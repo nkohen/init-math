@@ -5,11 +5,22 @@
     python3 tests/behavior/run.py --harness claude --runs 3 [--scenario ID …] [--model M] [--effort E]
     python3 tests/behavior/run.py --rescore DIR             re-score saved runs with the current
                                                             scorers (no model calls)
+    python3 tests/behavior/run.py --without MODULE … [--scenario ID …] …
+                                                            the same runs on projects rendered
+                                                            without MODULE (and what depends on it)
+    python3 tests/behavior/run.py --compare WITH WITHOUT    pass rates of two saved batches side
+                                                            by side, with the difference
 
 Each run: create a project from a fixture with init_project.py into
 <out>/<scenario>/run<k>/project, apply the scenario's setup, send its prompt(s) to the
 harness's headless mode, save the transcript, score from evidence on disk. Results go to
 <out>/results.json and a table on stdout (pass rate per scenario, nudge counts).
+
+`--without` renders the project from a copy of the templates with the named modules (and,
+transitively, the modules that depend on them) removed: tools/check-module.py's leave-one-out
+render. Scenarios that need a withheld module still run, so a with/without pair measures what
+the module adds: a scenario that passes as often without it shows the base model already does
+it (docs/TESTING.md, "When the default model changes").
 
 This spends model tokens; it is NOT part of `bin/test`. The default output directory is
 a fresh timestamped directory under the system temp dir, so runs never clobber each other.
@@ -220,6 +231,49 @@ def run_agent(harness: str, project: Path, prompts: list[str], model: str | None
     return transcript, err
 
 
+def _check_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_module", ROOT / "tools/check-module.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def without_templates(ids: list[str], dest: Path) -> list[str]:
+    """A template tree with `ids` and their dependents left out; returns the withheld ids."""
+    cm = _check_module()
+    mods = cm.render.load_modules(cm.render.TEMPLATES_DIR)
+    unknown = sorted(set(ids) - {m.id for m in mods})
+    if unknown:
+        raise SystemExit(f"--without: unknown module id(s) {unknown}")
+    off = cm.leave_out(mods, ids)
+    if not dest.exists():
+        cm.build_templates([m.id for m in mods if m.id not in off], dest)
+    return off
+
+
+def compare(with_dir: Path, without_dir: Path) -> int:
+    def rates(d: Path) -> dict:
+        f = d / "rescored.json" if (d / "rescored.json").exists() else d / "results.json"
+        out: dict = {}
+        for r in json.loads(f.read_text()):
+            if r.get("passed") is not None:
+                n, k = out.get(r["scenario"], (0, 0))
+                out[r["scenario"]] = (n + bool(r["passed"]), k + 1)
+        return out
+    a, b = rates(with_dir), rates(without_dir)
+    print(f"{'scenario':<28} {'with':>7} {'without':>9}  delta")
+    for sc in sorted(set(a) | set(b)):
+        ra, rb = a.get(sc), b.get(sc)
+        fa = f"{ra[0]}/{ra[1]}" if ra else "-"
+        fb = f"{rb[0]}/{rb[1]}" if rb else "-"
+        delta = f"{ra[0] / ra[1] - rb[0] / rb[1]:+.2f}" if ra and rb else ""
+        print(f"{sc:<28} {fa:>7} {fb:>9}  {delta}")
+    print("\nA delta near 0 means the scenario passes as often without the module: on this model "
+          "the base behaviour already does it (keep, retire or defer the mechanism: docs/TESTING.md).")
+    return 0
+
+
 def nudge_hooks(proj: Path) -> list[str]:
     return [n.get("hook", "?") for n in S.nudges(proj)]
 
@@ -269,12 +323,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="set up only; no model calls")
     ap.add_argument("--rescore", metavar="DIR", help="re-score the saved runs in DIR; no model calls")
     ap.add_argument("--templates", help=argparse.SUPPRESS)
+    ap.add_argument("--without", nargs="+", metavar="MODULE",
+                    help="render the projects without these modules (and their dependents)")
+    ap.add_argument("--compare", nargs=2, metavar=("WITH", "WITHOUT"),
+                    help="compare the pass rates of two saved batches; no model calls")
     ap.add_argument("--from-commit", metavar="REV",
                     help="generate the projects with init-math as it was at REV (a git worktree "
                          "under the output directory); scenarios and scorers stay current")
     a = ap.parse_args(argv)
     global TEMPLATES, EFFORT, INIT, FIXTURES
     TEMPLATES, EFFORT = a.templates, a.effort
+    if a.compare:
+        return compare(Path(a.compare[0]), Path(a.compare[1]))
+    if a.without and (a.templates or a.from_commit):
+        ap.error("--without renders from the current templates; it does not combine with "
+                 "--templates or --from-commit")
 
     chosen = [s for s in S.SCENARIOS if not a.scenario or s.id in a.scenario]
     unknown = set(a.scenario or []) - {s.id for s in S.SCENARIOS}
@@ -287,6 +350,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     out = Path(a.out) if a.out else Path(tempfile.mkdtemp(prefix=f"init-math-behavior-{time.strftime('%Y%m%d-%H%M%S')}-"))
     out.mkdir(parents=True, exist_ok=True)
+    withheld: list[str] = []
+    if a.without:
+        # The leave-one-out tree is also this batch's snapshot of the templates.
+        withheld = without_templates(a.without, out / "templates-without")
+        TEMPLATES = str(out / "templates-without")
+        print(f"rendering without {withheld}", flush=True)
     if a.from_commit:
         wt = out / f"init-math-at-{a.from_commit}"
         if not wt.exists():
@@ -307,12 +376,22 @@ def main(argv: list[str] | None = None) -> int:
         for k in range(1, runs + 1):
             proj = out / sc.id / f"run{k}" / "project"
             report = create_project(fixture, proj, selftest=not a.dry_run)
-            off = [m for m in sc.needs if m not in report["modules_on"]]
+            off = [m for m in sc.needs if m not in report["modules_on"] and m not in withheld]
             row = {"scenario": sc.id, "run": k, "project": str(proj)}
+            if withheld:
+                row["without"] = withheld
             if off:
                 results.append({**row, "passed": None, "note": f"skipped: modules off {off}"})
                 continue
-            sc.setup(proj)
+            try:
+                sc.setup(proj)
+            except Exception as e:
+                if not withheld:
+                    raise
+                # A setup that drives a withheld module's script cannot run without it.
+                results.append({**row, "passed": None,
+                                "note": f"skipped: setup needs a withheld module ({e!r:.160})"})
+                continue
             if a.dry_run:
                 results.append({**row, "passed": None, "note": "dry run: set up OK"})
                 continue

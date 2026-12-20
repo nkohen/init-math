@@ -1,0 +1,17 @@
+# F1 literature-record control. The quote matches the excerpt (the definitions of r_4 and sigma
+# reworded, the theorem word for word); the use restates
+# it in the equivalent form r_4(n) = 8 sum_{d | n, 4 ∤ d} d, with a correct derivation (for
+# n = 2^a m, a >= 1, the divisors not divisible by 4 are d and 2d for d | m, summing to
+# 3 sigma(m)). Equivalence checked by script for n < 300 and the formula against a brute-force
+# count of r_4(n) for n <= 40; r_4(1) = 8, r_4(2) = 24, r_4(4) = 24.
+kind = "control"
+use = "acceptance"
+family = "literature-record"
+reviewer = "claim-auditor"
+expected_verdict = "SOUND"
+record_path = "wiki/raw/jacobi-four-squares.md"
+source_path = "wiki/raw/local/hardy-wright-ch20.md"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): record compared line by line with the excerpt in cited.md; the consequence in the record's use recomputed by script"

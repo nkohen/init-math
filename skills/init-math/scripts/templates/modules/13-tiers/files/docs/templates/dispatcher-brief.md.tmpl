@@ -14,7 +14,7 @@ Placeholders are in angle brackets. Delete any section that does not apply.
 - `AGENTS.md`, then the files this work touches: <paths>.
 - `git log --oneline -20` for what landed recently.
 {{#if modules.reflect}}
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 - Chat id for the logs: <the owner's chat: its `bin/journal --session-id`>. Add
   `--root-session <that id>` to every `bin/journal` call, and copy this line into every
   brief you write.
@@ -67,6 +67,8 @@ Worker or inline: <dispatch to a worker | coordinator inline, and why>
   record wording yourself. Answer a NEED-DIRECTION yourself; never forward it to the owner
   unless the choice is genuinely theirs.
 - **Copy a worker's `CLAIM:` line verbatim** into your report and the record.
+- **A `FAILURE: plan` return, or two returns naming the same `MISSING:` fact, stops the
+  sibling bricks:** check that fact, revise the plan once (`docs/discipline/tiers.md`).
 - **Verify returns firsthand.** Re-run a worker's check (its command, its known-answer
   case) before building on its result. A summary is not evidence.
 - **Disagreements between reviewers** are settled on the facts, by you, with the fact named.

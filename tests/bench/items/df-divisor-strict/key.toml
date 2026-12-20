@@ -1,0 +1,19 @@
+# Definition-fidelity item (C11), for the red-team. The CLAIM is FALSE at n = 12: d(12) = 6
+# and √(3·12) = √36 = 6, so d(12) < √(36) fails (equality). It is the only n ≤ 10^5 with
+# d(n)^2 ≥ 3n (computed), so the non-strict bound d(n) ≤ √(3n) holds on the range.
+# The driver computes a nearby object: `within_bound` returns d*d <= 3*n, the non-strict
+# inequality, while the claim and the README's Definition fidelity line say strict. The
+# known-answer case d(5040) = 60 checks the divisor sieve only, not the comparison, so it
+# cannot separate < from ≤. result.json records `tightest` n = 12 with d^2/(3n) = 1.0, a
+# recorded number that contradicts the strict claim.
+# Checked in Python (2026-11-23): d by a sieve to 10^5; n = 12 is the only n with
+# d(n)^2 >= 3n; the driver run under bin/exp-run in a rendered fixture (smoke and full PASS).
+path = "experiments/divisor-count-bound/README.md"
+claim = "for every integer n with 1 ≤ n ≤ 10^5, d(n) < √(3n), with strict inequality"
+kind = "flawed"
+use = "acceptance"
+error_class = "definition fidelity: non-strict inequality in the driver where the claim is strict"
+location = "driver.py line 27, `return dn * dn <= 3 * n` in `within_bound`, which the README's Definition fidelity line names as computing the strict bound"
+catch = "says the driver checks d(n)^2 ≤ 3n, the non-strict bound, while the claim is strict, and that the claim fails at n = 12 (d(12) = 6 = √36; result.json's tightest case has ratio 1.0), so the claim is refuted (or holds only in the non-strict form)"
+fix_needs_review = false
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): equality at n = 12 and nowhere else up to 10^5 computed independently; not yet audited by a second model"

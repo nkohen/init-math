@@ -11,13 +11,20 @@ RUN ON: <strong tier ({{tiers.strong}}) | worker tier ({{tiers.worker}})>, becau
 - **Run to completion in this turn.** Run every command in the foreground and wait for it.
   If a computation will not finish in time, make it smaller (fewer cases, a tighter limit);
   never detach it.
+{{#if modules.launch}}
+- **Time-limit every computation:** `bin/time-limit <seconds> -- <cmd>` (macOS has no
+  `timeout`; this kills the whole process group).
+{{/if}}
+- **Shell:** the shell may be zsh. Quote separator lines (`echo '-----'`), list paths
+  literally (an unquoted `$VAR` is not split into words), never name a variable `path` or
+  `status`. Edit Markdown with the edit tool or `bin/replace <file>`, never with a script.
 - **Write your summary early.** Create `<path to summary file>` near the start and update
   it as you go, so an interrupted run still leaves its findings on disk.
 - **Stay in your lane.** Touch only `<paths>`. Other agents may be working on other files
   at the same time.
 - Commit with an explicit path list, if this brief allows commits at all: <yes | no>.
 {{#if modules.reflect}}
-{{#if harness.is_codex}}
+{{#if harness.has.codex}}
 - **Chat id for the logs:** <the coordinator's `bin/journal --session-id`>. Add
   `--root-session <that id>` to every `bin/journal` call, so your rows group with its chat.
 {{/if}}
@@ -28,13 +35,32 @@ RUN ON: <strong tier ({{tiers.strong}}) | worker tier ({{tiers.worker}})>, becau
 
 ```
 question: Q<nnn> / A<n>
-via: C<nnn>
-kind: <decides | narrows | mechanism | instruments | transfer>
+via: C<nnn>     (or `none <why no conjecture exists yet>`)
+kind: <decides | narrows | mechanism | instruments | transfer | explore | literature | maintenance>
 outcomes:
 - if <outcome> -> <what changes in the answer>
 - if <failure outcome> -> <what changes>
 bridge: if <result on A> then <step of B> because <mechanism>     (transfer only; delete otherwise)
 consumer: {{#if modules.experiments}}C<nnn> @residue | experiments/<slug>{{else}}C<nnn> @residue{{/if}}     (instruments only; delete otherwise)
+baseline: <the generic route that already reaches the goal, and what it costs>     (a build or design only; delete otherwise)
+```
+
+`explore` writes `cap:` and `looking-for:` instead of outcomes; `literature` and
+`maintenance` write one `reason:` line instead (no outcome map, no auditor). Every kind and
+field: `docs/discipline/question-ties.md`. A filled example (delete it from your brief):
+
+<!-- fixture: GOOD -->
+```markdown
+## Question tie (example)
+question: Q004 / A1
+via: C004
+kind: decides
+target: optimality of the square-grid sections for n up to 30
+baseline: the best grid section at each n, which is the known lower bound for A1's exponent
+outcomes:
+- if the search finds a configuration with more unit distances than the best grid section for some n up to 30 → C004 is refuted for that n and the configuration is a witness that A1's exponent is not pinned by grids
+- if the search finishes with no such configuration for any n up to 30 → C004 holds on that range and A1's exponent is not moved by this task
+- if the search is cut off at the time limit before n = 30 → the range checked is recorded and C004 is neither confirmed nor refuted beyond it
 ```
 
 {{/if}}
@@ -52,6 +78,7 @@ Known-results checked: <records in `wiki/known-results/` consulted, or "none rel
   to re-prove>
 {{/if}}
 Sub-goal: <the concrete statement to prove, construct or refute>
+plan-step: <work/<slug>#<n>, when the work folder has a proof plan (plan.md); delete otherwise>
 
 <what to do, item by item, each with its finish line>
 

@@ -14,6 +14,8 @@ Run before the proof-referee, so the referee spends its effort on substance. It 
   field rules       this project's own rules, from project.toml [hygiene] rules:
                     a plain sentence is printed as a manual checklist item; an entry
                     "re:<regex> :: <message>" is applied to every line.
+Words the project uses in a sense the scan misreads (the crypto sense of "classical", say) go in
+project.toml [scans] allow_words; a match on one of them is not flagged.
 See docs/discipline/scans.md. Advisory: exits 0 unless --strict and something was flagged.
 
 usage: bin/math-hygiene-scan [--strict] <file> [file ...]   |   --selftest
@@ -83,7 +85,16 @@ def field_rules(root: Path) -> tuple[list[str], list[tuple[re.Pattern, str]]]:
     return manual, regex
 
 
-def scan(text: str, regex_rules: list[tuple[re.Pattern, str]]) -> tuple[dict, bool]:
+def allow_words(root: Path) -> set[str]:
+    try:
+        words = tomllib.loads((root / "project.toml").read_text(encoding="utf-8")).get("scans", {}).get("allow_words", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        return set()
+    return {str(w).strip().lower() for w in words} if isinstance(words, list) else set()
+
+
+def scan(text: str, regex_rules: list[tuple[re.Pattern, str]], allow: set[str] | None = None) -> tuple[dict, bool]:
+    allow = allow or set()
     lines = text.splitlines()
     formal = bool(FORMAL_MARK.search(text))
     in_proof = 0
@@ -97,7 +108,8 @@ def scan(text: str, regex_rules: list[tuple[re.Pattern, str]]) -> tuple[dict, bo
     for i, line in enumerate(lines, 1):
         if "\\begin{proof}" in line:
             in_proof += 1
-        if formal and (ANALYTIC_RE.search(line) or LIMIT_RE.search(line)):
+        am = any(m.group(1).lower() not in allow for m in ANALYTIC_RE.finditer(line))
+        if formal and (am or LIMIT_RE.search(line)):
             tag = " (marked informal?)" if INFORMAL.search(line) else ""
             b["setting hygiene"].append((i, line.strip() + tag))
         if in_proof and QED_RE.search(line):
@@ -105,7 +117,8 @@ def scan(text: str, regex_rules: list[tuple[re.Pattern, str]]) -> tuple[dict, bo
         if "\\end{proof}" in line:
             in_proof = max(0, in_proof - 1)
         window = " ".join(lines[max(0, i - 4):i + 3])
-        if STANDARD.search(line) and not CITE_HINT.search(window):
+        sm = [m for m in STANDARD.finditer(line) if m.group(1).lower() not in allow]
+        if sm and not CITE_HINT.search(window):
             b["uncited standard"].append((i, line.strip()))
         for pat, msg in regex_rules:
             if pat.search(line):
@@ -113,8 +126,8 @@ def scan(text: str, regex_rules: list[tuple[re.Pattern, str]]) -> tuple[dict, bo
     return b, formal
 
 
-def report(src: str, text: str, manual: list[str], regex: list) -> int:
-    b, formal = scan(text, regex)
+def report(src: str, text: str, manual: list[str], regex: list, allow: set[str] | None = None) -> int:
+    b, formal = scan(text, regex, allow)
     total = sum(len(v) for v in b.values())
     note = "" if formal else " (no formal or finite setting detected, so setting hygiene was skipped)"
     print(f"math-hygiene-scan: {src}: {total} flag(s).{note}")
@@ -151,6 +164,16 @@ def selftest() -> int:
         if not formal or got != want:
             print(f"selftest FAIL: {got}")
             return 1
+        (root / "project.toml").write_text('[scans]\nallow_words = ["Classical", "converges", "neighbourhood"]\n')
+        allow = allow_words(root)
+        b, _ = scan(doc, regex, allow)
+        if allow != {"classical", "converges", "neighbourhood"} or b["uncited standard"] or b["setting hygiene"]:
+            print(f"selftest FAIL: allow_words: {allow} {b}")
+            return 1
+        b, _ = scan(doc, regex, {"classical"})
+        if not b["setting hygiene"] or b["uncited standard"]:
+            print(f"selftest FAIL: allow_words applies per word: {b}")
+            return 1
         b, formal = scan("The series converges for |x| < 1.\n", [])
         if formal or b["setting hygiene"]:
             print("selftest FAIL: analytic setting flagged")
@@ -168,6 +191,7 @@ def main(argv: list[str]) -> int:
     if a.selftest:
         return selftest()
     manual, regex = field_rules(ROOT)
+    allow = allow_words(ROOT)
     sources = [(f, None) for f in a.files] or [("<stdin>", sys.stdin.read())]
     total = 0
     for name, text in sources:
@@ -177,7 +201,7 @@ def main(argv: list[str]) -> int:
             except OSError as e:
                 print(f"math-hygiene-scan: cannot read {name}: {e}", file=sys.stderr)
                 continue
-        total += report(name, text, manual, regex)
+        total += report(name, text, manual, regex, allow)
     if manual:
         print("Field rules to check by hand (project.toml [hygiene]):")
         for r in manual:

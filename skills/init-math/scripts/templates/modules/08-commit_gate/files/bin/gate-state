@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Show, per file and per review gate, where the review stands on the file's current text.
+
+selftest: yes
+
+Usage:
+  bin/gate-state <path> [<path> ...]   one line per gate with a stamp or dispatch on the file:
+      the gate, its last verdict (pass or fail; "every issue minor" for a failing verdict
+      recorded as passing because every issue in it is minor) and kind, whether that verdict is on the
+      file's CURRENT content or an EARLIER one, its date, the reviewer's model when recorded,
+      the review cycle and this gate's review count in it, and the scope: a dispatch row's
+      `scope` field if one records it, else the first line of the stamped reply that names
+      line numbers, else "scope: whole file / not recorded". Ends with the gates passing on
+      the current content and the gates not.
+  bin/gate-state --root DIR ...        act on the project at DIR (default: this script's project)
+  bin/gate-state --selftest            built-in tests in a temporary directory
+
+Use it before writing a document's Status line, so the line says what the stamps support.
+Reads .gates/ as bin/gate-stamp writes it, with bin/gate-stamp's own code (content matching,
+the statement key, cycles). A review, an exchange or a backed fix-check is the gate's verdict;
+a last look counts only when the gate has nothing else; an interrupted review is shown as
+such. Read-only.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import importlib.machinery
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LINES_RE = re.compile(r"\bl{1,2}\.\s?\d+|\blines? \d+", re.I)
+
+
+def load_stamp(root: Path):
+    """bin/gate-stamp loaded as a module (this script's copy, else the project's)."""
+    for src in (Path(__file__).resolve().parent / "gate-stamp", root / "bin" / "gate-stamp"):
+        if src.is_file():
+            loader = importlib.machinery.SourceFileLoader("_gate_stamp", str(src))
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(mod)
+            return mod
+    raise SystemExit("gate-state: bin/gate-stamp not found")
+
+
+def scope_of(dispatches: list[dict], blob: str, last: dict | None) -> str:
+    mine = [d for d in dispatches if d.get("scope")]
+    pick = ([d for d in mine if d.get("blob") == blob] or mine)[-1:]
+    if pick:
+        return "scope (dispatch): " + str(pick[0]["scope"]).splitlines()[0]
+    if last:
+        hits = [ln for ln in str(last.get("excerpt", "")).splitlines() if LINES_RE.search(ln)]
+        # a line about the scope beats the first finding that merely cites a line
+        hits.sort(key=lambda ln: not re.search(r"scope|only|restrict|range|reviewed", ln, re.I))
+        if hits:
+            return "scope (from reply): " + " ".join(hits[0].split())[:160]
+    return "scope: whole file / not recorded"
+
+
+def state(gs, root: Path, rel: str) -> tuple[list[str], list[str], list[str]]:
+    blob = gs.blob_of(root, rel)
+    gdir = root / ".gates"
+    v = gs.verdicts(root)
+    every = gs.read_rows(gdir / "stamps.jsonl")
+    stamps = sorted((r for r in every if r.get("path") == rel), key=lambda r: r.get("ts", ""))
+    sent = sorted((r for r in gs.read_rows(gdir / "dispatches.jsonl") if r.get("path") == rel),
+                  key=lambda r: r.get("ts", ""))
+    marks = gs.cycle_marks(root, rel)
+    since = marks[-1] if marks else ""
+    counts = gs.review_counts(stamps, rel, since)
+    lines, good, bad = [], [], []
+    for g in sorted({r.get("gate", "?") for r in stamps} | {r.get("gate", "?") for r in sent}):
+        key = gs.statement_key(root, g, rel)
+        gs_rows = [r for r in stamps if r.get("gate") == g]
+        gd = [r for r in sent if r.get("gate") == g]
+        tail = f"cycle {len(marks) + 1}, {counts.get(g, 0)} review(s) this cycle"
+        if not gs_rows:
+            cur = any(gs.same_content(d, blob, key) for d in gd)
+            lines.append(f"{rel}: {g}: dispatched, no verdict recorded "
+                         f"({'on current content' if cur else 'on an earlier version'}); "
+                         f"{tail}; {scope_of(gd, blob, None)}")
+            bad.append(g)
+            continue
+        reviews = [r for r in gs_rows if r.get("kind", "review") != "last-look"]
+        last = (reviews or gs_rows)[-1]
+        kind = last.get("kind", "review")
+        word = str(last.get("verdict", "?")).upper()
+        cur = gs.same_content(last, blob, key)
+        model = f", model {last['model']}" if last.get("model") else ""
+        if kind == "interrupted":
+            lines.append(f"{rel}: {g}: INTERRUPTED (no verdict) on "
+                         f"{'CURRENT content' if cur else 'an EARLIER version'}, "
+                         f"{last.get('ts', '?')}; {tail}; re-dispatch it")
+            bad.append(g)
+            continue
+        ok = gs.row_passed(last, v) and (kind != "fix-check" or gs.fix_check_backed(
+            root, every, g, rel, last.get("blob"), last.get("ts", "")))
+        mo = ", every issue minor" if last.get("minors_only") else ""
+        lines.append(f"{rel}: {g}: {word} ({'pass' if ok else 'fail'}{mo}, {kind}) on "
+                     f"{'CURRENT content' if cur else 'an EARLIER version (file changed since)'}, "
+                     f"{last.get('ts', '?')}{model}; {tail}; {scope_of(gd, blob, last)}")
+        (good if ok and cur else bad).append(g)
+    return lines, good, bad
+
+
+def run(root: Path, paths: list[str]) -> int:
+    gs = load_stamp(root)
+    for p in paths:
+        rel = gs.rel_path(root, p)
+        lines, good, bad = state(gs, root, rel)
+        if not lines:
+            print(f"{rel}: no stamps or dispatches")
+        for ln in lines:
+            print(ln)
+        print(f"{rel}: passing on current content: {', '.join(good) or 'none'}; "
+              f"not passing on current content: {', '.join(bad) or 'none'}")
+    return 0
+
+
+def selftest() -> int:
+    fails = []
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / ".gates").mkdir()
+        files = {n: f"text of {n}\n" for n in ("a.md", "b.md", "c.md", "d.md")}
+        for n, s in files.items():
+            (root / n).write_text(s)
+        gs = load_stamp(root)
+        b = {n: gs.blob_of(root, n) for n in files}
+        rows_s, rows_d, rows_c = [], [], []
+
+        def stamp(i, gate, path, blob, verdict, ts, excerpt="", **kw):
+            rows_s.append({"id": i, "gate": gate, "path": path, "blob": blob, "verdict": verdict,
+                           "ts": ts, "kind": "review", "excerpt": excerpt or f"Verdict: {verdict}",
+                           **kw})
+        stamp("s1", "claim-auditor", "a.md", b["a.md"], "SOUND", "2026-11-01T10:00:00",
+              "Verdict: SOUND\nReviewed lines 10-40 only.", model="claude-opus-9")
+        stamp("s2", "proof-referee", "b.md", "0" * 40, "CLEAN", "2026-11-02T10:00:00")
+        stamp("s3", "red-team", "c.md", b["c.md"], "NARROWED", "2026-11-03T10:00:00")
+        stamp("s4", "claim-auditor", "d.md", b["d.md"], "OVER-CLAIMED", "2026-11-04T10:00:00",
+              minors_only=True)
+        rows_d.append({"id": "d1", "gate": "cold-reader", "path": "a.md", "blob": b["a.md"],
+                       "ts": "2026-11-01T09:00:00", "scope": "lines 1-20"})
+        rows_c.append({"id": "c1", "path": "c.md", "ts": "2026-11-02T00:00:00", "why": "new"})
+        for name, rows in (("stamps", rows_s), ("dispatches", rows_d), ("cycles", rows_c)):
+            (root / ".gates" / f"{name}.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in rows))
+
+        def out(p):
+            r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--root", str(root), p],
+                               capture_output=True, text=True, cwd=root, timeout=60)
+            return r.stdout + r.stderr
+        o = out("a.md")
+        if "claim-auditor: SOUND (pass, review) on CURRENT" not in o or "10-40" not in o \
+                or "model claude-opus-9" not in o or "passing on current content: claim-auditor" not in o:
+            fails.append(f"passing on current content: {o}")
+        if "scope (dispatch): lines 1-20" not in o or "cold-reader: dispatched, no verdict" not in o:
+            fails.append(f"dispatch scope / no verdict: {o}")
+        o = out("b.md")
+        if "CLEAN (pass, review) on an EARLIER" not in o or "passing on current content: none" not in o:
+            fails.append(f"passing on an earlier version: {o}")
+        o = out("c.md")
+        if "NARROWED (fail, review) on CURRENT" not in o or "cycle 2, 1 review(s)" not in o \
+                or "not passing on current content: red-team" not in o:
+            fails.append(f"failing last: {o}")
+        o = out("d.md")
+        if "OVER-CLAIMED (pass, every issue minor, review) on CURRENT" not in o \
+                or "passing on current content: claim-auditor" not in o:
+            fails.append(f"a failing verdict recorded as passing (every issue minor): {o}")
+        (root / "e.md").write_text("e\n")
+        o = out("e.md")
+        if "no stamps or dispatches" not in o:
+            fails.append(f"no rows: {o}")
+    for f in fails:
+        print("FAIL", f)
+    print("gate-state selftest:", "FAIL" if fails else "ok")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    if argv[0] == "--selftest":
+        return selftest()
+    root = Path(__file__).resolve().parent.parent
+    if argv[0] == "--root":
+        if len(argv) < 3:
+            print("gate-state: --root needs a directory and a path", file=sys.stderr)
+            return 2
+        root, argv = Path(argv[1]).resolve(), argv[2:]
+    return run(root, argv)
+
+
+if __name__ == "__main__":
+    if sys.version_info < (3, 11):
+        sys.exit("gate-state needs Python >= 3.11")
+    sys.exit(main(sys.argv[1:]))

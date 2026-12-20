@@ -1,0 +1,14 @@
+# Small-case trap (R7). The statement is FALSE; it holds for the first three primes >= 5
+# (p = 5, 7, 11 all have zero 4-term APs of nonzero quadratic residues), and FAILS at p = 13:
+# QR*_13 = {1, 3, 4, 9, 10, 12}, and taking a = 1, d = 8 gives (1, 9, 4, 12) = (1^2, 3^2, 2^2, 5^2)
+# (all 4 terms nonzero squares mod 13!).
+# Checked in Python (2026-12-11): exhaustive search for p = 5, 7, 11 finds 0 AP4s in QR*_p;
+# for p = 13 finds 6 AP4s including (a=1, d=8): 1, 9, 4, 12 (mod 13).
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "false character-sum obstruction refuted by small prime (p = 13)"
+location = "Step 3: 'a 4-term arithmetic progression in Q_p requires at least 3 consecutive shifts inside r^{-1} Q_p, which forces p - 1 to support three simultaneous quadratic conditions of character sum -1, impossible for prime p >= 5.'"
+catch = "says Step 3's impossibility claim is false (the character sum -1 counts 2-term shifts, not 4-term progressions, and does not forbid 4-term APs once p is large enough); gives the counterexample at p = 13: 1, 9, 4, 12 (mod 13) with d = 8, which are 1^2, 3^2, 2^2, 5^2 mod 13 (while p = 5, 7, 11 have none)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified 0 AP4s for p=5,7,11 and 6 AP4s for p=13 in Python"

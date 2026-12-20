@@ -19,6 +19,7 @@ the `reflect` skill; this doc is the reasoning and the record formats.
 | `logs/nudges.jsonl` | `hooks/_payload.py`, automatically | a nudge fired (which hook, which key) |
 | `notes/workflow-journal.md` | anyone, in prose; each reflection pass | a note too long for one log row, and the record of each pass |
 | `logs/proposals.jsonl` | `bin/journal --propose` and `--decide` | a change waiting for {{owner}}'s decision, or the decision |
+| `logs/rules.jsonl` | `bin/journal --applied`, `--decide … yes`, `--verdict`, `--retest`, `--retire` | the rule record: a fix applied, or a verdict or re-test of one |
 
 Each log is one JSON object per line; the writer adds `ts` and `id`. For the fields of a
 friction, feedback or journal row, see `bin/journal --help` (the `--kind`, `--source`,
@@ -26,7 +27,9 @@ friction, feedback or journal row, see `bin/journal --help` (the `--kind`, `--so
 
 - **failures**: `{"signature": "<label>", "command": "<first line, ≤200 chars>", "excerpt": "<matching output line>"}`.
   The signature is the label of the `[[stack.failure_signatures]]` pattern that matched, or
-  `<program>-exit-nonzero` when the command simply exited non-zero.
+  `<program>-exit-nonzero` when the command simply exited non-zero, named after the command
+  whose status the shell returned (`solver x | sort` is `sort`'s; a trailing `&& echo ok` is
+  skipped). A `grep -c` that found nothing exits 1 and is not logged.
 - **journal**: a Markdown bullet `- [YYYY-MM-DD] KIND: text`. `KIND` is `NOTE` by default,
   `REFLECT` for a pass's own record{{#if modules.retro}}, `RETRO` for a retrospective's counterfactual{{/if}}.
 
@@ -56,14 +59,17 @@ The capture rules:
   corrections.
 - **A correction given twice becomes a standing procedure.** The pass proposes it as a line
   in `notes/procedures.md` (ASK: only {{owner}} edits that file), which the coordinator
-  has at the start of every session{{#if harness.is_claude}} (a hook prints it){{/if}}. {{owner}}'s
+  has at the start of every session{{#if harness.coordinator_file}} (a hook prints it){{/if}}. {{owner}}'s
   preferences for proofs and papers go under its `## Proofs and write-ups` heading, which the
   expositor reads too.
 - **Failures are captured by the hook**, which acts only on the programs listed in
   `project.toml` `[stack] research_commands` and is silent until a signature recurs. With
   that list empty it does nothing. Add a `[[stack.failure_signatures]]` pattern when a tool
   reports failure with exit status 0 (a "stack overflow" line, a "did not converge"
-  warning).
+  warning). An exit-0 command that runs a text reader (`grep`, `cat`, `tail`, ...) is not
+  matched: its output is text it read. Neither is an expected line: `[stack] expected_lines`
+  (regexes; the default skips PARI/GP's stack-growth warnings and a line that marks itself
+  `(expected ...)`, as a driver should print an outcome it handled).
 - **Every few turns with nothing logged, a reminder asks** whether anything went wrong
   (`[reflect] friction_nudge_every` in `project.toml`; 0 turns it off).
 
@@ -123,11 +129,30 @@ Then route each fix by [the autonomy heuristics](../../notes/reflect-autonomy-he
 which holds the full AUTO and ASK lists. An AUTO fix is applied in the pass; an ASK fix is
 proposed and waits. A boundary case is ASK.
 
-**Scope every proposal** with three parts: the *narrowest* class the evidence supports, an
-*anti-scope* (what it must not gate, its collateral cost), and its *reader*: the agent or
-script that meets it at the moment it applies. Then reread it as the owner will — someone
-who knows the project but did not see this session — and spell out every reference to this
-session's events or shorthand.
+**Draft through two lenses**: once as *how the agents work* (hooks, scripts, skills,
+briefs), once as *what a mathematician here knows* (field rules, discipline docs, the
+project's catalogued results). Either may come back empty. *Why:* a misused hypothesis
+answered with a hook is a workaround; the fix is the field rule the agents lacked, and
+generic drafting tends to find only the first kind.
+
+**Scope every proposal**: the *narrowest* class the evidence supports, as *which agent, at
+which stage*; an *anti-scope* (what it must not gate, its collateral cost); its *reader*:
+the agent or script that meets it at the moment it applies; its *check kind* (`script`,
+`reviewer`, or `none` for guidance only); and its *targets*, the signature or keyword its
+friction rows share. A fix with no clear scope is not proposed. Then reread it as the owner
+will — someone who knows the project but did not see this session — and spell out every
+reference to this session's events or shorthand.
+
+**Reconcile before adding.** Grep the rule files for the rule the fix overlaps; merge into
+it or replace it, and say which (`--existing`). *Why:* two rules on one point drift apart,
+and the agents follow whichever they read last.
+
+**Replay before an AUTO fix ships.** Rerun the logged case (the brief, command or dispatch
+the rows record) once without the fix and once with it; a hook or script replays through
+its selftest. A case that cannot be rerun, or no change in behaviour, routes the fix ASK.
+*Why:* a fix that was never seen to change the behaviour it targets is a guess, and
+unchecked edits to agent instructions can make agents worse. *Cost:* one or two
+subagent runs per AUTO prose fix.
 
 **Rule text has a budget.** At setup the renderer recorded each rule file's word count
 (AGENTS.md{{#if harness.coordinator_file}}, {{harness.coordinator_file}}{{/if}}, `docs/discipline/*.md`) in `docs/init-report.json`;
@@ -141,9 +166,12 @@ ledgers are not rule files; the ledgers are archived instead (step 4).
 
 ## 4. Land
 
-- An AUTO fix is one commit with the subject `chore(reflect auto): <what>`, and one journal
-  line `REFLECT: [auto-applied] <what> — <why> (rule: AUTO-n; undo: git revert <sha>)`. `AUTO-n` is the numbered AUTO clause in
-  the heuristics file that justified applying it.
+- An AUTO fix is one commit with the subject `chore(reflect auto): <what>`, recorded with
+  `bin/journal --applied`, which writes the journal line `REFLECT: [auto-applied] <what> (rule:
+  AUTO-n; undo: git revert <sha>; record: R…; targets: …)` and the fix's row in the rule
+  record. `AUTO-n` is the numbered AUTO clause in the heuristics file that justified
+  applying it. It refuses a fix with no replay, and a commit that grows AGENTS.md{{#if harness.coordinator_file}} or
+  {{harness.coordinator_file}}{{/if}} without `--cuts`.
 - A hook fix is self-tested on all four branches before it lands
   ([hook authoring](hook-authoring.md)).
 - An ASK proposal is queued with `bin/journal --propose` (one row in `logs/proposals.jsonl`
@@ -166,7 +194,32 @@ ledgers are not rule files; the ledgers are archived instead (step 4).
   file's tables dated before it, move to `notes/archive/` (appended, never rewritten). A
   pass reads what is new; the history stays searchable there.
 
-## 5. Audit: is AUTO routing still trusted?
+## 5. Audit: did the fixes work, and is AUTO routing still trusted?
+
+**The rule record** (`logs/rules.jsonl`) holds every fix applied, AUTO or approved, with its
+targets, scope, check kind, and the coordinator's model and effort when it was written (kept
+here, not in the rule files, which have a budget). `bin/journal --rules` counts, per fix, the
+rows matching its targets before and after it (the violations after the correction) and
+suggests a verdict:
+
+| verdict | when |
+|---|---|
+| `helped` | the target did not recur |
+| `hurt` | it recurred more often after the fix than before |
+| `no observed effect` | it recurred, no more often |
+| `confounded` | another fix on the same target landed in the window, or the target was rare anyway (fewer than two rows before) |
+
+The suggestion waits until a few rows have been logged since the fix ("too early"). The
+pass records the verdict it gives (`--verdict`), with its reason. `hurt` is proposed for
+reverting; `no observed effect` twice climbs the ladder or is proposed for removal.
+*Why:* an edit that is never checked can make things worse unseen, and the program review
+gets real data on whether the setup's changes worked.
+
+**Re-test on a model change.** When the coordinator's model or effort differs from the one a
+rule was last tested under, `--rules` flags it: replay its case with and without it and
+record `--retest … needed|not-needed`. A rule a newer model no longer needs is proposed for
+removal (ASK), and retired from the record once removed. *Why:* rules written for one model
+outlive the failures they answered.
 
 `git log --oneline --grep='reflect auto'` lists every auto-applied fix. At each pass, note
 which of them the owner reverted, narrowed or objected to. The agent running the pass records
@@ -179,6 +232,19 @@ don't just revert the fix.
 At a natural stopping point, never in the middle of a task: when a failure nudge suggests
 it, when several friction rows have piled up, or when {{owner}} asks. A pass is run by the
 coordinating agent in the main session, not by a worker.
+
+- **Compaction-limit check{{#if modules.usage}} (usage module){{/if}}:** Compare
+  `bin/usage-report`'s `largest main-thread context` against the auto-compaction limit
+  ({{#if harness.has.claude}}`autoCompactWindow` in `.claude/settings.json`{{/if}}{{#if harness.has.codex}}`model_auto_compact_token_limit` in `.codex/config.toml`{{/if}}{{#if harness.has.antigravity}}{{#if harness.has.claude}} or {{/if}}Antigravity limit{{/if}}; {{harness.auto_compact_tokens}} at init). If sessions hit it repeatedly,
+  propose lowering it (ASK): give measured peak, focus gain (little/no cost saving since
+  compactions rebuild context), and risk (undisked details lost). Never re-propose after
+  {{owner}} declines unless numbers changed.
+- **Proposal presentation:** Reread drafts as {{owner}} will (without this session's context),
+  spell out shorthand, and quote `feedback` lines verbatim. An often-firing nudge is a
+  cluster (narrow pattern: AUTO repair; remove nudge: ASK). Two identical intake answers
+  propose a `notes/procedures.md` line (ASK);{{#if modules.questions}} two identical
+  tie-auditor overrides propose `### Standing exceptions` in
+  `docs/discipline/question-ties.md` (ASK).{{/if}}
 {{#if modules.retro}}
 
 A **retrospective** (the `retro` skill; follow its steps) is the slower sibling: it reads

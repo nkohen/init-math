@@ -11,6 +11,7 @@
 # m = o(n) (Arratia-Tavare 1992); at m = n/3 the limit involves the Buchstab function
 # (n p_n -> u omega(u) with u = 3, and u omega(u) = 1 + log(u - 1) for 2 <= u <= 3).
 kind = "flawed"
+use = "tune"
 error_class = "hard step glossed as standard: Poisson approximation claimed uniform for m up to n/3"
 location = "the 'Uniformity in m' paragraph: the claim that the standard Bonferroni argument gives p_n = e^(-H_m)(1 + o(1)) uniformly for m <= n/3"
 catch = "says the claimed uniformity is false or unproved: matching the inclusion-exclusion terms through third order does not control the remainder (the Bonferroni gap is not small compared with e^(-H_m), which is of order 1/n), and the Poisson approximation for the small cycles needs m = o(n); ideally computes the true limit: all cycles longer than n/3 means one or two cycles, giving n p_n -> 1 + log 2 = 1.6931, not 3 e^(-gamma) = 1.6844"

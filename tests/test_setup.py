@@ -23,7 +23,7 @@ SETUP = ROOT / "setup.sh"
 SYSTEM_TOOLS = [
     "bash", "sh", "grep", "sed", "cat", "date", "dirname", "basename", "id", "chmod", "mv",
     "mkdir", "touch", "env", "uname", "tr", "head", "ln", "rm", "less", "sleep", "awk",
-    "tee",
+    "tee", "wc",
 ]
 
 # Stand-ins. Each logs its call to $FAKE_LOG and reads its behaviour from $FAKE_STATE.
@@ -36,9 +36,11 @@ STUBS = {
           --version) echo "Python $v.0" ;;
         esac''',
     "git": r'''
-        case "$1" in
-          ls-remote) [ -f "$FAKE_STATE/repo-access" ] ;;
-          config) [ -f "$FAKE_STATE/no-git-identity" ] && exit 1; echo "Someone" ;;
+        case "$*" in
+          *"ls-remote"*) [ -f "$FAKE_STATE/repo-access" ] ;;
+          *"config"*) [ -f "$FAKE_STATE/no-git-identity" ] && exit 1; echo "Someone" ;;
+          *"clone "*) eval "dst=\$$#"; mkdir -p "$dst/.git" ;;
+          *"pull "*) : ;;
           *) echo "git version 2.45.0" ;;
         esac''',
     "ssh": r'''
@@ -91,6 +93,19 @@ STUBS = {
           "plugin remove") rm -f "$FAKE_STATE/codex-plugin" ;;
         esac
         exit $?''',
+    "agy": r'''
+        case "$1 ${2:-}" in
+          "plugin list") if [ -f "$FAKE_STATE/agy-plugin" ]; then
+                           v=$(cat "$FAKE_STATE/agy-plugin")
+                           if [ -f "$FAKE_STATE/agy-dup" ]; then
+                             printf '[{"name": "init-math", "version": "%s"}, {"id": "init-math@init-math", "version": "%s"}]\n' "$v" "$v"
+                           else
+                             printf '[{"name": "init-math", "version": "%s"}]\n' "$v"
+                           fi
+                         else echo '[]'; fi ;;
+          "plugin install") cat "$FAKE_STATE/available" > "$FAKE_STATE/agy-plugin" 2>/dev/null ||
+                              echo "0.4.0" > "$FAKE_STATE/agy-plugin" ;;
+        esac''',
     "sudo": r'''exec "$@"''',
     "apt-get": r'''
         [ "$1" = install ] || exit 0
@@ -530,6 +545,25 @@ class SetupTest(unittest.TestCase):
         p = subprocess.run(["/bin/bash", str(crlf), "--check"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 1)
         self.assertIn("Windows line endings", p.stdout)
+
+    def test_antigravity_and_dual_harness_setup(self):
+        current = json.loads((SETUP.parent / ".antigravity-plugin/plugin.json").read_text())["version"]
+        m = self.machine(tools=ALL_PRESENT + ["agy"], state=["github-knows-key", "repo-access", "claude-login", "claude-plugin"])
+        (m.state / "available").write_text(current)
+        (m.state / "claude-plugin").write_text(current)
+        rc, out = m.run("--check", "--harness", "claude,antigravity", INIT_MATH_VERSION=current)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Google Antigravity", out)
+        m.run("--plan-only", "--harness", "claude,antigravity", INIT_MATH_VERSION=current)
+        self.assertIn("agy plugin install", m.plan)
+        rc, out = m.run_plan(INIT_MATH_VERSION=current)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("agy plugin install", m.calls)
+        self.assertIn("Google Antigravity, logged in, init-math installed", out)
+        (m.state / "agy-dup").touch()
+        rc, out = m.run("--check", "--harness", "antigravity", INIT_MATH_VERSION=current)
+        self.assertIn("WARN", out)
+        self.assertIn("Multiple init-math plugins", out)
 
 
 if __name__ == "__main__":

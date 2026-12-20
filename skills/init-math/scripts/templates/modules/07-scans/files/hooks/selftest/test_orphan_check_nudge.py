@@ -31,6 +31,16 @@ class OrphanCheckNudge(unittest.TestCase):
         self.assertIn("C002-b", r.stderr)
         self.assertEqual(self.p.run(HOOK, shell("git commit -m x")).returncode, 0)
 
+    def test_command_adds_the_row(self):
+        # a commit whose own here-document adds the missing index row is not nudged
+        cmd = ("cat >> wiki/conjectures/_index.md <<'EOF'\n| C002 | open |\nEOF\n"
+               "git add wiki/conjectures && git commit -m 'C002'")
+        r = self.p.run(HOOK, shell(cmd))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        # naming the slug without touching its index is not enough
+        r = self.p.run(HOOK, shell("git commit -m 'add C002-b'"))
+        self.assertEqual(r.returncode, 2)
+
     def test_bypass(self):
         for extra in ({"ORPHAN_CHECK_OK": "1"}, {"HOOKS_QUIET": "1"}):
             self.assertEqual(self.p.run(HOOK, shell("git commit -m x"), **extra).returncode, 0)

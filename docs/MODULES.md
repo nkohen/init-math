@@ -81,6 +81,12 @@ one for good.
   session alone by a hook at its start. `bin/glossary <term>` prints one glossary entry.
 - **`docs/OWNER.md`**, your manual: first steps, your decisions, switching off a nudge,
   models and cost. **`docs/discipline/`** holds one page of reasoning per mechanism.
+- **What goes to you.** A report that waits on you ends with a numbered "Needs you" list,
+  each item phrased as the agent's recommendation; `bin/needs-you` keeps the queue,
+  `bin/status` shows one screen of what waits on you and where the work stands, and
+  `notes/standing-views.md` keeps your dated answers on scope and permission. A hook nudges
+  a final message that asks you something without the list; on Claude Code another refuses
+  once a structured question with thin options or undefined labels.
 - **`GLOSSARY.md`** defines terms; **`SEARCH-ALIASES.md`** maps a searched-for word to the
   project's word.
 - **`project.toml`**, the settings scripts and hooks read: your tools and how a script
@@ -237,14 +243,30 @@ Asks of you: decide the promotions agents propose.
 
 ### Reader reviewers
 
-Three more reviewers, for a write-up people outside the project will read. The write-up is
-a separate document, drafted from the internal record once its findings are settled.
+Four more reviewers and three writers, for a write-up people outside the project will read.
+The write-up is a separate document, drafted from the internal record once its findings are
+settled.
 
 - `provenance` marks each result and technique as new, your prior work, or classical,
   recommends citations, and checks the stated relation to prior work in both directions:
   under-crediting or overstating it fails the write-up.
 - `expositor` reads as a mathematician who wants to learn from and reuse the work.
 - `cold-reader` reads with no project context and lists what a stranger cannot follow.
+- The writing pipeline, for a paper or chapter that carries proofs: the `digester` turns each
+  proof into a proof map (key idea, steps marked load-bearing or routine, where the difficulty
+  is), a referee checks each map, and the coordinator drafts a spine (the reader, each
+  section's question, the minimal path, a budget in words of prose) that you approve. Then the
+  `writer` drafts from the spine, the `structure-editor` reads the draft as you would (verdicts
+  `ON-SPINE`, `ON-SPINE-MINOR`, `RESTRUCTURE`, `SPINE-DEFECT`), the `simplifier` shortens it
+  with the same mathematics, the structure-editor reads it again, and a fidelity check
+  compares it with the record. A live style guide (`docs/discipline/style-guide.md`) collects
+  your notes on drafts as rules and wins over the general ones; `bin/prose-words` measures
+  length in words of prose. A paper that also serves as a record splits into the book and a
+  companion reference.
+- `bin/record-map` drafts, from the project's record, a map from each theorem to the ledger
+  entry or file it comes from (status, reviews, lines of attack) and an AI-use statement.
+  Every "who proposed this step" cell and the statement stay open for you to confirm; nothing
+  is filled in on your behalf.
 - The `manuscript-audit` skill, when you ask for an audit of a whole paper: correctness of
   every result first (proof-referees one group of statements at a time, stress tests, repairs
   attempted before reporting), then novelty (does a result follow from a cited theorem?),
@@ -256,11 +278,12 @@ a separate document, drafted from the internal record once its findings are sett
   each other in a circle.
 
 They run when a paper's README turns to `release` or `submitted`, not on every edit of a
-draft.
+draft; a paper whose README names a spine also needs the structure-editor then.
 
 Asks of you, optionally: in `docs/discipline/exposition.md`, list your published papers (so
 write-ups cite rather than re-derive them) and name a paper whose writing you want
-imitated.
+imitated. For a paper written through the pipeline: approve its spine, read each first draft
+(your notes become style-guide rules), and confirm the record map and the AI-use statement.
 
 ### Mechanical scans
 
@@ -302,6 +325,7 @@ Editing after review means reviewing again.
 - `.gates/` logs, automatically, which text each reviewer was sent; `bin/gate-stamp`
   records a verdict in the reviewer's own words. A passing stamp whose text says
   "sketched" or "not yet verified" is refused unless the caveat is acknowledged.
+  `bin/gate-state <file>` shows, per reviewer, where the file's review stands.
 - `[gates]` in `project.toml` says which changes need which reviewers; you can add rules.
   When a paper's README turns to `release` or `submitted`, the reader reviewers' passes are
   required on its root file.
@@ -408,11 +432,21 @@ author it reviews.
 - The `worker` agent ends with DONE, PARTIAL or NEED-DIRECTION, and hands back at fixed
   triggers instead of judging its own stuckness: three failed attempts at one goal, an error
   unchanged after two, a choice of route.
+- The `fix-worker` agent handles bounded `kind: fix` edits after a review (`FINDINGS:`,
+  `SOURCE CHECK:`, `RESTATING LINES:`, `MARKERS:`), verifies quoted sources before copying
+  wording, updates restating lines, and escalates if a fix alters a theorem statement or scope.
+  On Claude and Antigravity, a hook blocks unjustified strong-tier overrides on worker dispatches.
 - The main agent, the *coordinator*, runs every long job; a worker validates on a
   seconds-scale case and returns the command. A nudge fires when a brief asks a worker to run
   a long job itself.
 - On Claude Code, a nudge before the agent asks you to pick among three or more options:
   independent, cheap options it should simply do.
+- A proof expected to run past about ten pages, or more than five bricks, gets a plan first
+  (the `proof-plan` skill): `work/<slug>/plan.md` lists the intermediate statements and
+  what each uses, a separate self-critique asks whether any step is as hard as the goal, and
+  the `proof-referee` reviews the plan once before any worker starts. Each brick names its
+  step, and `bin/plan-check` lints the plan and says whether a step is ready. A failure is
+  then classed: re-prove the step, edit the plan, or change the route.
 
 On Codex each agent file also sets its reasoning effort (`medium` for workers, `high` for
 most reviewers). Your manual ("Models") says how to change the models.
@@ -491,6 +525,10 @@ tested fixes to the setup. Always on.
 - A correction you give twice becomes a proposed line in `notes/procedures.md`. The render
   records each rule file's word count; `bin/selftest --budget` warns when one has grown more
   than 15%, and the next pass proposes a consolidation.
+- Each applied fix enters a rule record (`logs/rules.jsonl`, `bin/journal --rules`): later
+  passes judge from the friction since whether it helped, and re-test it when the
+  coordinator's model or effort changes. An AUTO fix is replayed on its logged case first;
+  one that cannot be replayed comes to you.
 
 Asks of you: answer proposals ("yes to 1, no to 2"); "continue" leaves them waiting. Run
 the `reflect` skill now and then, or when an agent suggests it.
@@ -526,6 +564,64 @@ day, week or session, shows the main agent's share of output and the largest con
 session reached, and with `--backfill` imports earlier sessions the harness still keeps. It
 shows tokens, not money: add your own per-model rates in `project.toml` for a cost estimate.
 `USAGE_LOG_OFF=1` stops the log.
+
+## Which checks run on which harness
+
+Each automatic check is a hook script that a module registers. *Probe-confirmed* means a
+captured run shows the harness firing that kind of hook; *documented* means only the
+harness's documentation says so; *absent* means the check is not registered on that harness
+(it is limited to the other, or the harness has no event or tool for it). The status says
+whether a check runs, not how well it works. A check belongs to a module, so it is on only
+when its module is. The last column is the same for every check: a session started outside
+the project's folder loads the project's hooks from nowhere (Codex also needs the folder
+trusted); this is from the harnesses' documentation, not a probe. The project's `bin/doctor`
+reports it.
+
+<!-- harness-table:begin (generated by tools/harness-table.py; do not edit) -->
+
+| Check | Module | Watches | Claude Code | Codex CLI | Antigravity | Agent started outside the project folder |
+|---|---|---|---|---|---|---|
+| `file-home-nudge` | Core: operating guide, project config, glossary | edit | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `owner-lever-check` | Core: operating guide, project config, glossary | edit | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `worker-records-guard` | Core: operating guide, project config, glossary | edit, shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `ask-owner-nudge` | Core: operating guide, project config, glossary | ask | documented | absent | ask: probe-confirmed; ask: documented | not run (documented) |
+| `needs-you-nudge` | Core: operating guide, project config, glossary | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `coordinator-context` | Core: operating guide, project config, glossary | SessionStart, UserPromptSubmit | SessionStart: probe-confirmed; SessionStart: probe-confirmed; SessionStart: probe-confirmed; SessionStart: probe-confirmed; SessionStart: probe-confirmed; UserPromptSubmit: documented | absent | probe-confirmed | not run (documented) |
+| `antigravity-drain` | Core: operating guide, project config, glossary | PreInvocation | absent | absent | probe-confirmed | not run (documented) |
+| `dispatch-record` | Core: operating guide, project config, glossary | spawn, SubagentStop, Stop | spawn: probe-confirmed; spawn: documented; SubagentStop: documented; Stop: absent | absent | spawn: probe-confirmed; spawn: probe-confirmed; SubagentStop: absent; Stop: probe-confirmed | not run (documented) |
+| `idle-dispatcher-nudge` | Core: operating guide, project config, glossary | Stop | probe-confirmed | absent | probe-confirmed | not run (documented) |
+| `delegation-nudge` | Core: operating guide, project config, glossary | edit | probe-confirmed | absent | probe-confirmed | not run (documented) |
+| `tie-predispatch` | Research-question registry and question ties | spawn | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `large-doc-gate-nudge` | Review gates | spawn | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `brief-leak-nudge` | Review gates | spawn | probe-confirmed | absent | probe-confirmed | not run (documented) |
+| `relay-check-nudge` | Review gates | spawn | probe-confirmed | absent | probe-confirmed | not run (documented) |
+| `define-check-nudge` | Mechanical scans | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `orphan-check-nudge` | Mechanical scans | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `backlink-check-nudge` | Mechanical scans | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `stale-scan-predispatch` | Mechanical scans | spawn | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `stale-scan-after-edit` | Mechanical scans | edit | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `gate-dispatch-log` | Commit gate | spawn, SubagentStop | spawn: probe-confirmed; SubagentStop: absent | probe-confirmed | spawn: probe-confirmed; SubagentStop: absent | not run (documented) |
+| `minors-round-nudge` | Commit gate | spawn | probe-confirmed | absent | probe-confirmed | not run (documented) |
+| `lit-search-predispatch` | Firsthand checks and prior-art search | spawn | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `lit-search-gate` | Firsthand checks and prior-art search | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `durable-ack-guard` | Firsthand checks and prior-art search | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `lean-build-nudge` | Lean formalization | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `agent-brief-lint` | Model tiers and worker escalation | spawn | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `askquestion-fanout-nudge` | Model tiers and worker escalation | ask | documented | absent | probe-confirmed | not run (documented) |
+| `worker-model-guard` | Model tiers and worker escalation | spawn | probe-confirmed | absent | probe-confirmed | not run (documented) |
+| `continue-nudge` | When to stop, and how to resume | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `wakeup-waiter-nudge` | Long runs: launch, wait, verify | wakeup | documented | absent | probe-confirmed | not run (documented) |
+| `launch-guard` | Long runs: launch, wait, verify | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `guard` | Safety guard | shell, search, web | shell: probe-confirmed; search, web: documented | shell: probe-confirmed; search, web: absent | shell: probe-confirmed; search, web: documented | not run (documented) |
+| `cd-drift-nudge` | Safety guard | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `reflect-on-failure` | Reflection loop | shell | probe-confirmed | shell: probe-confirmed; shell: absent | shell: probe-confirmed; shell: absent | not run (documented) |
+| `proactive-friction-nudge` | Reflection loop | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `proposals-nudge` | Reflection loop | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `program-review-nudge` | Program review | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `usage-log` | Usage statistics | Stop, SubagentStop, SessionEnd | Stop: probe-confirmed; SubagentStop: documented; SessionEnd: documented | Stop: probe-confirmed; SubagentStop: probe-confirmed; SessionEnd: absent | Stop: probe-confirmed; SubagentStop: absent; SessionEnd: absent | not run (documented) |
+| `skill-log` | Attempt loop | skill | probe-confirmed | absent | absent | not run (documented) |
+
+<!-- harness-table:end -->
 
 ## Words used here
 

@@ -10,15 +10,42 @@ Usage:
       (e.g. a here-document). The text is kept in the stamp, so no file is needed.
   bin/gate-stamp <gate> <path> <VERDICT> <excerpt-file>
       The same, reading the verdict text from a file.
+  bin/gate-stamp <gate> <path> <VERDICT> --from-agent <agent-id>
+      The same, reading the reviewer's final reply from the harness's saved transcript of
+      that agent (Claude Code: the id the Agent tool returned; the transcript folder is under
+      $CLAUDE_CONFIG_DIR, else ~/.claude). Not available on Codex.
   Record every verdict, passing or not: only a passing one satisfies the commit gate, and
-  the others are the review history. Options (before the gate):
-    --kind review|last-look|exchange   what the review was (default review); only `review`
+  the others are the review history. A failing reply whose every issue is marked minor, from
+  a reviewer in project.toml [gates] minors_only_pass (default: the claim-auditor), of kind
+  review, fix-check or exchange, is recorded as passing ("minors_only": true, the verdict word
+  kept as given) after the checks a passing stamp gets; its minor points are held. "Every
+  issue minor": at least one item marked minor, no line rating anything major (a negated
+  "no major issue", "none is major" or a "major or minor" legend is not one), and no numbered
+  item or item under a Flagged / Issues heading left unmarked; in doubt it stays failing.
+  Options (anywhere among the arguments):
+    --kind review|last-look|exchange|fix-check|audit
+                                       what the review was (default review); only `review`
                                        counts toward the re-review limit, and a `last-look`
-                                       stamp never stands in for a review
-    --caveat-ok "<reason>"             a passing excerpt that holds a caveat phrase
+                                       stamp never stands in for a review. A `fix-check` is
+                                       the same reviewer re-confirming only the minor points
+                                       it listed with a passing verdict: it counts as a review
+                                       only when that gate passed an earlier version of the
+                                       file in the current cycle, never as a last look, and
+                                       not toward the limit. An `audit` stamp is a non-blocking
+                                       cross-model audit: it never counts toward the limit and
+                                       neither satisfies nor invalidates the commit gate, while
+                                       a passing cross-family audit clears the one-family note
+    --caveat-ok "<line> — <reason>"    a passing excerpt that holds a caveat phrase
                                        ("sketched", "not verified", ...) is refused unless
-                                       the reason quotes each such line of the excerpt,
-                                       word for word, and says why it does not apply
+                                       a reason quotes each such line of the excerpt, word
+                                       for word, and says why it does not apply. Give one
+                                       per line (repeatable); all are kept. List markers,
+                                       ** / __ / ` emphasis and runs of spaces are ignored
+                                       when matching; the reason must hold the whole line
+    --model <model-id>                 the reviewer's model, when the transcript does not
+                                       give it (it is recorded with the stamp)
+    --scope <tag>                      review scope tag (e.g. r1-diff:l10-30), stored on the
+                                       stamp row (inherited from matching dispatch if omitted)
   bin/gate-stamp --interrupted <gate> <path> "<cause>"
       record that a review of <path> by <gate> was cut off (a quota, a tool or transport
       failure, a session that ended) before a verdict. It is neither a pass nor a fail: the
@@ -27,14 +54,32 @@ Usage:
       re-runs exactly those reviews.
   bin/gate-stamp --list [path]      show the stamps (for one file, or all). For one file it
       also shows dispatches with no verdict recorded, and each gate's reviews this cycle.
+      `--list` also shows each stamp's model, and notes a file whose passing gates on its
+      current content all ran on one model family.
+  bin/gate-stamp --held [path]      show the held minor points: the issue lines marked minor in
+      each gate's latest verdict on a file, when that verdict passed (or was recorded as
+      passing because every issue in it is minor). They are applied with
+      the file's next substantive revision, not in a review round of their own; the next
+      review of that gate on changed content replaces them.
   bin/gate-stamp --new-cycle <path> "<what is new>"
       start a new review cycle for <path> (the claim was recorded, or new evidence or a new
-      proof arrived); the re-review count starts again from zero
+      proof arrived); the re-review count starts again from zero. The limit is project.toml
+      [review] limit (default 3): a review stamp that reaches it says so. Without the reason it
+      only shows the current cycle and writes nothing. The commit gate reads the reason when a
+      stamped result is rewritten, reverted or deleted: it must cite the evidence (a file or
+      file:line, a hash, a C/Q id, an arXiv id or a URL); a file already deleted from disk
+      but committed is accepted. It prints the marker's id.
+  bin/gate-stamp --withdraw-cycle <id> "<why>"
+      withdraw a cycle marker written by mistake, by its id (`--new-cycle <path>` without a
+      reason lists them). It appends a withdrawal row; never delete a line of
+      .gates/cycles.jsonl by hand or by position: another session may have appended after it.
   bin/gate-stamp [--kind last-look] --check <gate> <path>
       exit 0 if the file's current content carries a valid stamp from <gate>, else 1. A
       last-look stamp counts only with --kind last-look; without it, only a review or an
       exchange counts
   bin/gate-stamp --root DIR ...     act on the project at DIR (default: this script's project)
+  Exit codes: 0 recorded (or shown), 1 refused or paused, 2 usage, 3 an abstention (nothing
+  recorded).
   bin/gate-stamp --selftest         run the built-in tests in a temporary directory
 
 It REFUSES (exit 1) when:
@@ -51,16 +96,34 @@ It REFUSES (exit 1) when:
     finishes, a follow-up's reply is logged like a new dispatch, so this cannot tell them apart.)
   * the verdict is neither a passing nor a failing verdict of that gate ([gates.verdicts] and
     [gates.failing] in project.toml): a typo is refused, not logged.
-  * the excerpt file does not contain the verdict word.
+  * the excerpt does not contain the verdict word, or its Verdict line names another verdict
+    of that gate (the refusal prints the valid words).
+  * a fix-check has no passing review of that gate on an earlier version in this cycle.
+It does NOT RECORD (exit 3) an abstention: a reply that errored or timed out (an API error, a
+transcript that ends in one, an error line where the report should start), or that cannot be
+read as a verdict (no verdict word of the gate, or Verdict lines naming two). It is neither a
+pass nor a fail: dispatch the reviewer again; `--interrupted` records it if the session stops.
+It PAUSES once (exit 1; the same command again stamps) when the harness's saved transcripts hold
+replies from that reviewer and none of them appears, whitespace aside, in the stamped text: a
+retyped or summarised copy. Silent where there are no transcripts. GATE_STAMP_TRANSCRIPTS=<dir>
+names the transcript folder. It WARNS (and stamps) when the stamped text is under 300
+characters: a reviewer's full reply is longer.
   * a passing excerpt holds a caveat phrase ([gates] caveat_phrases) and no --caveat-ok
     reason quotes the line it is on. The scan stops at an "Attack surface" line (the
     red-team lists what is uncovered there) and skips a line the reviewer ends with
     "minor" (fixable without anyone reviewing the fix), except under the proof-referee's
-    `CLEAN`, which says nothing is left to fix (minor points belong under `CLEAN-MINOR`).
+    `CLEAN`, which says nothing is left to fix (minor points belong under `CLEAN-MINOR`). In a
+    failing reply recorded as passing because every issue is minor, the minor items' own lines
+    are skipped too.
 
 A stamp is appended to .gates/stamps.jsonl as {id, ts, gate, path, blob, verdict, pass,
-kind, excerpt[, pkey][, caveat_ok]} (pkey: the statement key, for a keyed reviewer); a cycle
-marker to .gates/cycles.jsonl as {id, ts, path, why}.
+kind, excerpt[, minors_only][, pkey][, caveat_ok][, model][, agent]} (minors_only: a failing
+verdict recorded as passing because every issue in it is minor; pkey: the statement key, for a
+keyed reviewer; caveat_ok: the reasons joined with " | "); a cycle marker to .gates/cycles.jsonl as
+{id, ts, path, why}, and its withdrawal as {id, ts, path, withdraws, why}. The excerpt keeps the reply up to 20000 characters for a passing verdict
+and 8000 for a failing one ([gates] excerpt_max, fail_excerpt_max; 0 keeps it whole); a longer
+reply ends with "[… truncated at N chars]". A .gates file gate-stamp creates is added to git
+as intent-to-add, so `git commit -- .gates/cycles.jsonl` finds it.
 Both .gates files are append-only and union-merged across branches: rows may repeat or be
 out of order, so everything here matches rows as a set and de-duplicates by `id`.
 
@@ -82,6 +145,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -98,6 +162,7 @@ DEFAULT_VERDICTS = {
     "cold-reader": ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"],
     "expositor": ["READER-READY"],
     "provenance": ["ATTRIBUTION-CLEAN"],
+    "structure-editor": ["ON-SPINE", "ON-SPINE-MINOR"],
 }
 DEFAULT_FAILING = {
     "claim-auditor": ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"],
@@ -106,17 +171,72 @@ DEFAULT_FAILING = {
     "cold-reader": ["NEEDS-CONTEXT"],
     "expositor": ["NEEDS-WORK"],
     "provenance": ["NEEDS-CITATIONS"],
+    "structure-editor": ["RESTRUCTURE", "SPINE-DEFECT"],
 }
 # Phrases in a reviewer's own report that say something is not established. "gap" alone
 # and "conditional on" are left out: in saved passing reports they were the mathematical
 # noun and a cited conditional-on: line, never a caveat.
 DEFAULT_CAVEATS = [r"sketch(ed)?", r"not (yet )?(verified|certified|checked|proved)",
-                   r"unproved", r"incorrect", r"from memory", r"open gap", r"gap remains",
-                   r"not rigorous"]
-KINDS = ("review", "last-look", "exchange")
+                   r"not re-?derived", r"unproved", r"incorrect", r"from memory",
+                   r"open gap", r"gap remains", r"not rigorous",
+                   r"cannot (?:assist|help|verify|complete)",
+                   r"unable to (?:assist|verify|complete)",
+                   r"safety (?:policy|guidelines|restrictions)", r"content policy"]
+_OMISSION_LINE = re.compile(
+    r"^(?:not checked|unchecked|limitation|limit of this check|"
+    r"did not check|could not (?:check|verify|run))(?:\s*\([^)]*\))?\s*[:.]",
+    re.I,
+)
+_SELF_CHECK_REASON = re.compile(
+    r"\b(?:coordinator|i)\s+(?:checked|read|verified|confirmed|re-?derived)\b|"
+    r"\bchecked\s+(?:it\s+)?myself\b|\bself-?check(?:ed)?\b",
+    re.I,
+)
+KINDS = ("review", "last-look", "exchange", "fix-check", "audit")
 INTERRUPTED = "INTERRUPTED"  # a review cut off before its verdict: neither a pass nor a fail
-EXCERPT_MAX = 2000
-FAIL_EXCERPT_MAX = 500
+# The reply is the review record: deferred minors and the reviewer's scope sit late in it, and
+# a 2000-character cut lost them. Kept whole up to these lengths ([gates] excerpt_max and
+# fail_excerpt_max; 0 keeps every reply whole).
+EXCERPT_MAX = 20000
+FAIL_EXCERPT_MAX = 8000
+# A stamp shorter than this is probably a summary or the verdict line, not the full reply. It
+# warns; it never refuses.
+SHORT_EXCERPT = 300
+ABSTAIN = 3  # exit code: an abstention, nothing recorded
+DEFAULT_REVIEW_LIMIT = 3  # reviews per reviewer, file and cycle ([review] limit)
+# An issue line the reviewer marks minor: a list item ending in "minor" (the report forms'
+# `... — minor`), opening with a "minor" label, or whose first line tags it "(minor)",
+# "[minor]", "— minor", ", minor" or ": minor" (not a "minor or major" legend). Emphasis is
+# ignored.
+MINOR_END = re.compile(r"\bminor[\s).\]]*$", re.I)
+MINOR_START = re.compile(r"^[\[(]?minor\b", re.I)
+MINOR_TAG = re.compile(r"(?:[(\[—–:,]|\s-)\s*minor\b(?!\s*(?:or|/|\|)\s*major)", re.I)
+MINOR_SEVERITY = re.compile(r"^\W*(?:severity|rating)\W*minor\b", re.I)
+ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)]|\[\d+\])\s+")
+# Reviewers whose failing reply with every issue marked minor is recorded as passing ([gates]
+# minors_only_pass): the claim-auditor has no passing verdict with minor points.
+DEFAULT_MINORS_ONLY_PASS = ["claim-auditor"]
+# A line that rates something major. Not one that negates it ("no major issue", "none is
+# major", "nothing below is major", "Major: none") or a "major or minor" legend.
+MAJOR = re.compile(r"\bmajors?\b", re.I)
+_FILL = (r"(?:is|are|was|were|be|being|of|it|this|that|them|these|those|the|a|an|one|single|"
+         r"items?|issues?|findings?|flags?|points?|problems?|here|below|above|listed|flagged|"
+         r"found|real|remaining|left|other|else|truly|really|genuinely|actually|so|which|as|"
+         r"rated|marked|counts?|in|reply|report)")
+MAJOR_NEGATED = re.compile(r"(?:\b(?:no|not|none|nothing|nor|neither|without|zero)\b|n't)"
+                           r"(?:[\s,;]+" + _FILL + r"\b)*[\s,;]*$", re.I)
+MAJOR_LEGEND = re.compile(r"\bminor\W*(?:or|/|\||and)\W*$", re.I)
+MAJOR_NONE = re.compile(r"^(?:\s+(?:issues?|findings?|items?|points?|flags?|problems?))?"
+                        r"[\s*_)]*[:=][\s*_]*(?:none|0)\b|^[\s*_]*(?:or|/|\|)[\s*_]*minor\b", re.I)
+# A top-level list item (numbered or not; a bold "**1." counts) and a heading over the flags.
+TOP_ITEM = re.compile(r"^ ?(?:[-*+]|\(?\d{1,2}[.)]|\[\d+\])\s|^ ?\*\*\d{1,2}[.)]\s")
+NUM_ITEM = re.compile(r"^ ?(?:\*\*)?\(?\d{1,2}[.)]\s")
+_DASH = r"(?:—|–|--| - )"
+UNBULLETED_ISSUE = re.compile(r"^[^\n]*" + _DASH + r"[^\n]*" + _DASH + r"[^\n]*$")
+FLAG_HEAD = re.compile(r"^\W*(?:flag(?:ged|s)?|issues?|findings?|problems?|defects?|over-?claims?)"
+                       r"\b[^.]{0,40}$", re.I)
+HOLD_HEAD = re.compile(r"^\W*(?:what holds|holds|verified|checked|sound|ok|notes?|summary|legend)\b", re.I)
+HEAD = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*]+\*\*:?\s*$|__[^_]+__:?\s*$|[A-Z][^.:]{0,50}:\s*$)")
 
 
 def load_cfg(root: Path) -> dict:
@@ -144,8 +264,169 @@ def failing(root: Path) -> dict[str, list[str]]:
 NO_MINOR = {"CLEAN"}
 
 
-def caveat_lines(root: Path, excerpt: str, verdict: str = "") -> list[str]:
-    """Lines of a passing excerpt that hold a caveat phrase, up to an Attack surface line."""
+def review_limit(root: Path) -> int:
+    """Reviews of one file by one reviewer per cycle: project.toml [review] limit."""
+    try:
+        n = int((load_cfg(root).get("review") or {}).get("limit", DEFAULT_REVIEW_LIMIT))
+    except (TypeError, ValueError):
+        return DEFAULT_REVIEW_LIMIT
+    return n if n >= 1 else DEFAULT_REVIEW_LIMIT
+
+
+def minor_items(excerpt: str, gate: str = "") -> list[str]:
+    """The issues of a reply that the reviewer marks minor, as written (an item with its
+    indented continuation lines), up to an Attack surface line for red-team."""
+    items: list = []  # each a list of lines, or None where an item was closed
+    for line in str(excerpt or "").splitlines():
+        if gate == "red-team" and re.match(r"^\W*attack surface", line, re.I):
+            break
+        if ITEM.match(line):
+            items.append([line.rstrip()])
+        elif items and items[-1] is not None and line.strip() and line[:1].isspace():
+            items[-1].append(line.rstrip())  # an item's continuation line
+        elif line.strip() and not line[:1].isspace() and not HEAD.match(line) and UNBULLETED_ISSUE.match(line):
+            items.append([line.rstrip()])
+        elif items and items[-1] is not None:
+            items.append(None)  # a blank or unindented line closes the item
+    out = []
+    for item in (i for i in items if i):
+        flat = _bare(ITEM.sub("", " ".join(x.strip() for x in item))).strip()
+        lead = _bare(ITEM.sub("", item[0].strip()))
+        if MINOR_END.search(flat) or MINOR_START.match(flat) or MINOR_TAG.search(lead):
+            out.append("\n".join([item[0].strip()] + item[1:]))
+    return out
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"\*\*|__|`", "", text)
+
+
+def major_lines(excerpt: str, gate: str = "") -> list[str]:
+    """Lines of a reply that rate something major, up to an Attack surface line for red-team. A
+    negated mention ("no major issue", "none is major", "Major: none") or a "major or minor"
+    legend is not one."""
+    hits = []
+    for line in str(excerpt or "").splitlines():
+        if gate == "red-team" and re.match(r"^\W*attack surface", line, re.I):
+            break
+        flat = _bare(line)
+        for m in MAJOR.finditer(flat):
+            before, after = flat[max(0, m.start() - 60):m.start()], flat[m.end():]
+            if not (MAJOR_NEGATED.search(before) or MAJOR_LEGEND.search(before)
+                    or MAJOR_NONE.search(after)):
+                hits.append(line.strip())
+                break
+    return hits
+
+
+def top_items(excerpt: str, gate: str = "") -> list[tuple[bool, bool, list[str], bool]]:
+    """The reply's top-level list items, each with its sub-items and following lines, up to the
+    next item or heading: (numbered, under a Flagged / Issues / Findings heading, lines, marked
+    minor: in its lead, at the end of a line, or by a "Severity: minor" line)."""
+    blocks: list = []
+    flagged = False
+    in_holds = False
+    for line in str(excerpt or "").splitlines():
+        if gate == "red-team" and re.match(r"^\W*attack surface", line, re.I):
+            break
+        s = line.strip()
+        if TOP_ITEM.match(line):
+            blocks.append([bool(NUM_ITEM.match(line)), flagged, [line]])
+        elif s and not line[:1].isspace() and (HEAD.match(line) or FLAG_HEAD.match(s)):
+            clean_s = re.sub(r"[#*_]", "", s)
+            flagged = bool(FLAG_HEAD.match(clean_s))
+            in_holds = bool(HOLD_HEAD.match(clean_s))
+            blocks.append(None)  # a heading closes the item
+        elif (s and not line[:1].isspace() and UNBULLETED_ISSUE.match(line)
+              and (flagged or not in_holds)):
+            blocks.append([False, True, [line]])
+        elif blocks and blocks[-1] is not None:
+            blocks[-1][2].append(line)
+
+    def marked(lines: list[str]) -> bool:
+        bare = [ITEM.sub("", _bare(x).strip()) for x in lines if x.strip()]
+        return bool(bare) and (bool(MINOR_TAG.search(bare[0])) or any(
+            MINOR_END.search(x) or MINOR_START.match(x) or MINOR_SEVERITY.match(x) for x in bare))
+    return [(b[0], b[1], b[2], marked(b[2])) for b in blocks if b]
+
+
+def unmarked_items(excerpt: str, gate: str = "") -> list[str]:
+    """Issues the reviewer did not mark minor where it marked others: the first line of each
+    numbered top-level item, and of each item under a Flagged / Issues / Findings heading, that
+    carries no minor mark."""
+    return [lines[0].strip() for num, flag, lines, minor in top_items(excerpt, gate=gate)
+            if (num or flag) and not minor]
+
+
+def minors_only(excerpt: str, gate: str = "") -> bool:
+    """A reply whose every issue the reviewer marks minor (an expert could fix it without anyone
+    reviewing the fix): at least one item marked minor, no line rating anything major, and no
+    numbered or flagged item left unmarked. In doubt it says no."""
+    return (bool(minor_items(excerpt, gate=gate))
+            and not major_lines(excerpt, gate=gate)
+            and not unmarked_items(excerpt, gate=gate))
+
+
+def minors_only_gates(root: Path) -> list[str]:
+    """[gates] minors_only_pass: reviewers whose failing minors-only reply is recorded as
+    passing (default: the claim-auditor; an empty list switches it off)."""
+    got = load_cfg(root).get("gates", {}).get("minors_only_pass")
+    return [str(g) for g in got] if isinstance(got, list) else list(DEFAULT_MINORS_ONLY_PASS)
+
+
+def row_passed(row: dict, v: dict[str, list[str]]) -> bool:
+    """Whether a stamp row passed: its verdict is one of its gate's passing verdicts, or it was
+    recorded as passing because every issue in it is minor (`minors_only`)."""
+    return (str(row.get("verdict", "")).upper() in v.get(row.get("gate", ""), [])
+            or row.get("minors_only") is True)
+
+
+def held_minors(root: Path, rel: str | None = None, gate: str | None = None) -> list[tuple[dict, list[str]]]:
+    """(stamp, minor lines) for each (gate, file) whose latest review, fix-check or exchange
+    passed with minor points listed: what is held for the file's next substantive revision."""
+    v = verdicts(root)
+    latest: dict = {}
+    for r in read_rows(root / ".gates" / "stamps.jsonl"):
+        if r.get("kind", "review") not in ("review", "fix-check", "exchange"):
+            continue
+        if (rel and r.get("path") != rel) or (gate and r.get("gate") != gate):
+            continue
+        k = (r.get("path", ""), r.get("gate", ""))
+        if k not in latest or str(r.get("ts", "")) >= str(latest[k].get("ts", "")):
+            latest[k] = r
+    out = []
+    for k in sorted(latest):
+        r = latest[k]
+        items = minor_items(r.get("excerpt", ""), gate=r.get("gate", "")) if row_passed(r, v) else []
+        if items:
+            out.append((r, items))
+    return out
+
+
+def list_held(root: Path, path: str | None) -> int:
+    rel = rel_path(root, path) if path else None
+    held = held_minors(root, rel)
+    if not held:
+        print(f"no held minor points{' on ' + rel if rel else ''}")
+        return 0
+    for r, items in held:
+        cur = ""
+        if (root / r.get("path", "")).is_file():
+            key = statement_key(root, r.get("gate", ""), r["path"]) if r.get("pkey") else None
+            cur = "text as reviewed" if same_content(r, blob_of(root, r["path"]), key) else "changed since"
+        print(f"{r.get('path')}  {r.get('gate')} {r.get('verdict')} {r.get('ts', '?')} "
+              f"({cur}): {len(items)} held minor point(s)")
+        for line in items:
+            print(f"  {line}")
+    print("Apply them with the file's next substantive revision, which its review reads; no "
+          "review round for them alone (the gate-chain skill, \"Minor points after a passing "
+          "verdict\").")
+    return 0
+
+
+def caveat_lines(root: Path, excerpt: str, verdict: str = "", gate: str = "") -> list[str]:
+    """Lines of a passing excerpt that hold a caveat phrase, up to an Attack surface line for
+    red-team."""
     pats = load_cfg(root).get("gates", {}).get("caveat_phrases")
     if pats is None:
         pats = DEFAULT_CAVEATS
@@ -154,7 +435,7 @@ def caveat_lines(root: Path, excerpt: str, verdict: str = "") -> list[str]:
     rx = re.compile(r"\b(" + "|".join(f"(?:{p})" for p in pats) + r")\b", re.I)
     hits = []
     for line in excerpt.splitlines():
-        if re.match(r"^\W*attack surface", line, re.I):
+        if gate == "red-team" and re.match(r"^\W*attack surface", line, re.I):
             break
         minor = re.search(r"\bminor\W*$", line, re.I) and verdict not in NO_MINOR
         if rx.search(line) and not minor:
@@ -162,8 +443,443 @@ def caveat_lines(root: Path, excerpt: str, verdict: str = "") -> list[str]:
     return hits
 
 
+_UNICODE_NORM = str.maketrans({
+    "\u2014": "-", "\u2013": "-", "\u2212": "-",
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+})
+
+
 def _norm(text: str) -> str:
+    """Compare form: no leading list marker (-, *, +, <n>.), no ** / __ / backtick emphasis,
+    Unicode dashes/quotes folded to ASCII, runs of whitespace collapsed."""
+    text = text.translate(_UNICODE_NORM)
+    text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", text)
+    text = re.sub(r"\*\*|__|`", "", text)
     return " ".join(text.split())
+
+
+def _substantive_body(excerpt: str, verdict: str) -> str:
+    """Reply text excluding Reviewed:/Verdict: headers and bare verdict lines."""
+    v_esc = re.escape(verdict)
+    reviewed_ln = re.compile(r"^\s*(?:\*\*|__)?Reviewed(?:\*\*|__)?\s*:", re.I)
+    verdict_lead = re.compile(
+        rf"^\s*(?:\*\*|__)?Verdict(?:\*\*|__)?\s*:[\s*_`'\"]*{v_esc}[\s*_`'\".!;:—–-]*",
+        re.I,
+    )
+    bare_verdict = re.compile(rf"^\s*[\*_`'\"]*{v_esc}[\*_`'\".!;:—–-]*\s*$", re.I)
+    kept = []
+    for ln in excerpt.splitlines():
+        s = ln.strip()
+        if not s or reviewed_ln.match(s):
+            continue
+        s = verdict_lead.sub("", s, count=1).strip()
+        if not s or bare_verdict.match(s):
+            continue
+        kept.append(s)
+    return "\n".join(kept).strip()
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def excerpt_limits(root: Path) -> tuple[int | None, int | None]:
+    g = load_cfg(root).get("gates", {})
+    out = []
+    for key, default in (("excerpt_max", EXCERPT_MAX), ("fail_excerpt_max", FAIL_EXCERPT_MAX)):
+        try:
+            n = int(g.get(key, default))
+        except (TypeError, ValueError):
+            n = default
+        out.append(n if n > 0 else None)
+    return out[0], out[1]
+
+
+def truncate(text: str, limit: int | None) -> str:
+    if limit is None or len(text) <= limit:
+        return text
+    return text[:limit] + f"\n[… truncated at {limit} chars]"
+
+
+def model_family(model: str | None) -> str:
+    """The model's family, for telling reviewers on one family from reviewers on several:
+    the first word of the id after any provider prefix ("claude-opus-5" -> claude)."""
+    m = str(model or "").lower().strip()
+    m = m.rsplit("/", 1)[-1]
+    m = re.sub(r"^(?:[a-z]{2}\.)?(?:anthropic|openai|google|meta|mistral)[.:]", "", m)
+    word = (re.match(r"[a-z]+", m) or [""])[0]
+    if word in ("inherit", "pro", "flash", "flash_lite"):
+        return ""
+    return {
+        "o": "gpt", "codex": "gpt", "astra": "gpt", "sol": "gpt", "luna": "gpt",
+        "opus": "claude", "sonnet": "claude", "haiku": "claude", "fable": "claude",
+        "neon": "gemini", "carbon": "gemini", "hydrogen": "gemini",
+    }.get(word, word)
+
+
+def _dispatch_model(row: dict, dispatches: list[dict], gate: str) -> str:
+    """Model recorded on the latest matching dispatch row for (gate, path, blob|pkey)."""
+    path, blob, pkey = row.get("path"), row.get("blob"), row.get("pkey")
+    _, d = _latest_matching(
+        dispatches,
+        lambda d: d.get("gate") == gate and d.get("path") == path and d.get("blob") == blob,
+    )
+    if d is None and pkey:
+        _, d = _latest_matching(
+            dispatches,
+            lambda d: d.get("gate") == gate and d.get("path") == path and d.get("pkey") == pkey,
+        )
+    return str(d.get("model") or "") if d else ""
+
+
+def _infer_family(row: dict, dispatches: list[dict], gate: str = "", overrules: dict | None = None) -> str:
+    """Infer model family from a stamp row, falling back to its latest matching dispatch row,
+    and defaulting a configured overrule gate to 'claude'."""
+    gate = gate or str(row.get("gate") or "")
+    fam = model_family(row.get("model"))
+    if not fam:
+        fam = model_family(_dispatch_model(row, dispatches, gate))
+    if not fam and overrules and gate in overrules:
+        return "claude"
+    return fam
+
+
+# --- the harness's saved transcripts (Claude Code) -------------------------------------------
+# Claude Code keeps each agent's transcript as <config>/projects/<the project path with every
+# non-alphanumeric character as '-'>/<session>/subagents/agent-<id>.jsonl, beside a .meta.json
+# naming its agentType. Codex keeps none in this form: there the checks below are silent and
+# --from-agent is refused (unmeasured on Codex).
+VERBATIM_WINDOW_DAYS = 3
+
+
+def _config_bases(every: bool) -> list[Path]:
+    home = Path.home()
+    bases = [Path(os.environ["CLAUDE_CONFIG_DIR"])] if os.environ.get("CLAUDE_CONFIG_DIR") \
+        else [home / ".claude"]
+    if every:  # an agent id is unique: look in every config folder for it
+        bases += [home / ".claude"] + sorted(home.glob(".claude*"))
+    out = []
+    for b in bases:
+        if b not in out:
+            out.append(b)
+    return out
+
+
+def transcript_dirs(root: Path, every: bool = False) -> list[Path]:
+    """The project's transcript folders: GATE_STAMP_TRANSCRIPTS, else the configured config
+    folder ($CLAUDE_CONFIG_DIR, else ~/.claude), or every config folder when `every`."""
+    if os.environ.get("GATE_STAMP_TRANSCRIPTS"):
+        return [Path(os.environ["GATE_STAMP_TRANSCRIPTS"])]
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(root.resolve()))
+    return [d for d in (b / "projects" / slug for b in _config_bases(every)) if d.is_dir()]
+
+
+def _ag_brain_bases() -> list[Path]:
+    if os.environ.get("GATE_STAMP_TRANSCRIPTS"):
+        return [Path(os.environ["GATE_STAMP_TRANSCRIPTS"])]
+    home = Path.home()
+    out = []
+    for p in (home / ".gemini" / "antigravity" / "brain",
+              home / ".gemini" / "antigravity-cli" / "brain"):
+        if p.is_dir() and p not in out:
+            out.append(p)
+    return out
+
+
+def _ag_agent_types(root: Path) -> dict[str, str]:
+    """Map Antigravity child conversationId -> agentType from this project's live state."""
+    out: dict[str, str] = {}
+    ag_sess = root / "logs" / "state" / "antigravity-sessions.json"
+    try:
+        sub = json.loads(ag_sess.read_text(encoding="utf-8")).get("sub") or {}
+        if isinstance(sub, dict):
+            for cid, typ in sub.items():
+                if cid and typ:
+                    out[str(cid)] = str(typ)
+    except (OSError, ValueError):
+        pass
+    for r in read_rows(root / "logs" / "state" / "dispatches-live.jsonl"):
+        if r.get("ev") == "sent" and r.get("agent") and r.get("type"):
+            out[str(r["agent"])] = str(r["type"])
+    return out
+
+
+def _ag_planner_text(r: dict) -> str:
+    for key in ("content", "response", "text"):
+        val = r.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+        if isinstance(val, list):
+            parts = [str(b.get("text") or b.get("content") or "") for b in val
+                     if isinstance(b, dict) and b.get("type", "text") in ("text", "output_text")]
+            joined = "\n".join(p for p in parts if p)
+            if joined.strip():
+                return joined
+    parts = r.get("parts")
+    if isinstance(parts, list):
+        texts = [str(b.get("text") or "") for b in parts
+                 if isinstance(b, dict) and isinstance(b.get("text"), str)]
+        joined = "\n".join(t for t in texts if t)
+        if joined.strip():
+            return joined
+    return ""
+
+
+def read_agent(log: Path) -> dict:
+    """{reply, model, error, refusal} of one agent's transcript: its last text reply (or the
+    message it handed back through a tool), the model that wrote it, and any error or policy
+    refusal when the transcript ends in one."""
+    out = {"reply": "", "model": "", "error": "", "refusal": ""}
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") == "PLANNER_RESPONSE":
+            text = _ag_planner_text(r)
+            model = str(r.get("model") or "")
+            err = str(r.get("error") or "")
+            stop_reason = str(
+                r.get("stop_reason") or r.get("finish_reason") or r.get("finishReason") or ""
+            )
+            if err:
+                out["error"] = err
+                continue
+            if stop_reason.lower() in ("refusal", "safety", "content_filter"):
+                out.update(reply=text or out["reply"], error="",
+                           refusal=f"policy-refusal ({stop_reason}): {text.strip()[:160]}",
+                           model=model or out["model"])
+                continue
+            if text.strip():
+                out.update(reply=text, error="", refusal="", model=model or out["model"])
+            elif model:
+                out["model"] = model
+            continue
+        if r.get("type") != "assistant":
+            continue
+        msg = r.get("message") or {}
+        content = msg.get("content")
+        texts = ([content] if isinstance(content, str) else
+                 [b.get("text", "") for b in content or []
+                  if isinstance(b, dict) and b.get("type") == "text"])
+        for b in content if isinstance(content, list) else []:
+            if (isinstance(b, dict) and b.get("type") == "tool_use"
+                    and b.get("name") == "SubagentHandback"):
+                m = (b.get("input") or {}).get("message")
+                if isinstance(m, str):
+                    texts = [m]
+        text = "\n".join(t for t in texts if isinstance(t, str))
+        model = str(msg.get("model") or "")
+        stop_reason = str(msg.get("stop_reason") or "")
+        if r.get("isApiErrorMessage") or model == "<synthetic>":
+            out["error"] = text.strip() or "an API error"
+            continue
+        if stop_reason == "refusal":
+            out.update(reply=text or out["reply"], error="",
+                       refusal=f"policy-refusal (stop_reason=refusal): {text.strip()[:160]}",
+                       model=model or out["model"])
+            continue
+        if text.strip():
+            out.update(reply=text, error="", refusal="", model=model or out["model"])
+    return out
+
+
+def agent_meta(log: Path, root: Path | None = None) -> dict:
+    if log.name in ("transcript_full.jsonl", "transcript.jsonl") \
+            and log.parent.name == "logs" and log.parent.parent.name == ".system_generated":
+        cid = log.parent.parent.parent.name
+        if root is not None:
+            typ = _ag_agent_types(root).get(cid, "")
+            if typ:
+                return {"agentType": re.sub(r"-\d+$", "", typ)}
+        return {}
+    try:
+        return json.loads(log.with_name(log.name[: -len(".jsonl")] + ".meta.json")
+                          .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def find_agent(root: Path, agent_id: str) -> Path | None:
+    aid = agent_id.strip().removeprefix("agent-")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", aid):
+        return None
+    for d in transcript_dirs(root, every=True):
+        hits = sorted(d.glob(f"*/subagents/agent-{aid}.jsonl"))
+        if hits:
+            return hits[-1]
+    for base in _ag_brain_bases():
+        for name in ("transcript_full.jsonl", "transcript.jsonl"):
+            p = base / aid / ".system_generated" / "logs" / name
+            if p.is_file():
+                return p
+    return None
+
+
+def reviewer_replies(root: Path, gate: str) -> list[dict]:
+    """The final replies of recent agents of type `gate` in the configured transcripts."""
+    cutoff = time.time() - VERBATIM_WINDOW_DAYS * 86400
+    out = []
+    for d in transcript_dirs(root):
+        for meta in sorted(d.glob("*/subagents/agent-*.meta.json")):
+            try:
+                if meta.stat().st_mtime < cutoff:
+                    continue
+                if json.loads(meta.read_text(encoding="utf-8")).get("agentType") != gate:
+                    continue
+            except (OSError, ValueError, AttributeError):
+                continue
+            log = meta.with_name(meta.name[: -len(".meta.json")] + ".jsonl")
+            a = read_agent(log)
+            if a["reply"].strip():
+                a["agent"] = log.name[len("agent-"): -len(".jsonl")]
+                out.append(a)
+    for aid, atype in sorted(_ag_agent_types(root).items()):
+        if re.sub(r"-\d+$", "", atype) != gate:
+            continue
+        for base in _ag_brain_bases():
+            for name in ("transcript_full.jsonl", "transcript.jsonl"):
+                log = base / aid / ".system_generated" / "logs" / name
+                try:
+                    if not log.is_file() or log.stat().st_mtime < cutoff:
+                        continue
+                except OSError:
+                    continue
+                a = read_agent(log)
+                if a["reply"].strip():
+                    a["agent"] = aid
+                    out.append(a)
+                break
+    return out
+
+
+def verbatim_match(root: Path, gate: str, rel: str, blob: str, excerpt: str) -> tuple[bool, dict]:
+    """(pause, the matched reply). Pause when saved replies of `gate` exist and none appears,
+    whitespace aside, in the excerpt; the same stamp a second time goes through."""
+    replies = reviewer_replies(root, gate)
+    if not replies:
+        return False, {}
+    flat = _flat(excerpt)
+    for a in replies:
+        if _flat(a["reply"]) and _flat(a["reply"]) in flat:
+            return False, a
+    key = hashlib.sha1(f"{gate}\0{rel}\0{blob}\0{flat}".encode()).hexdigest()
+    seen = root / "logs" / "state" / "gate-stamp-verbatim.seen"
+    try:
+        if key in seen.read_text(encoding="utf-8").split():
+            return False, {}
+    except OSError:
+        pass
+    try:
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        with open(seen, "a", encoding="utf-8") as f:
+            f.write(key + "\n")
+    except OSError:
+        return False, {}
+    import difflib
+    best = max(difflib.SequenceMatcher(None, flat, _flat(a["reply"])).ratio() for a in replies)
+    print(f"gate-stamp: paused. The text does not contain any {gate} reply saved in this "
+          f"project's agent transcripts ({len(replies)} checked; the closest is {best:.0%} "
+          "similar). Stamp the reviewer's reply exactly as delivered, not a retyped or "
+          "summarised copy: use --from-agent <agent-id>, or paste it from the hand-back. If "
+          "this is the reply (the reviewer ran in another session), run the same command again "
+          "and it will be stamped.", file=sys.stderr)
+    return True, {}
+
+
+# --- abstentions: an errored, timed-out or unparseable reply is not a verdict ----------------
+ERROR_START = re.compile(r"^\W*(?:API Error\b|Error\b|Request timed out|Timed out|Timeout\b|"
+                         r"Request (?:was )?aborted|Overloaded\b)", re.I)
+REFUSAL_START = re.compile(
+    r"^\W*(?:I(?:'m| am)?\s+(?:sorry,?\s+)?(?:unable|not able|cannot|can't)\b"
+    r"|Sorry,?\s+I\s+(?:cannot|can't|am unable)\b"
+    r"|As an AI\b)",
+    re.I,
+)
+REFUSAL_PHRASE = re.compile(
+    r"\b(?:safety (?:policy|guidelines|restrictions)|content policy"
+    r"|cannot (?:assist|help|verify|complete) (?:with )?(?:this|that|the)"
+    r"|unable to (?:assist|verify|complete) (?:with )?(?:this|that|the))\b",
+    re.I,
+)
+VERDICT_LINE = re.compile(r"^\W*verdict\b[^:\n]{0,40}:(.*)$", re.I | re.M)
+
+
+def verdict_line_words(excerpt: str, words: list[str]) -> list[str]:
+    """The verdict each Verdict line of the reply gives: its first word that is a verdict of
+    the gate (`words`), in order, distinct."""
+    out = []
+    for m in VERDICT_LINE.finditer(excerpt):
+        for raw_tok in re.findall(r"[A-Za-z][A-Za-z-]*[A-Za-z]", m.group(1)):
+            tok = raw_tok.upper()
+            if tok in words:
+                if tok not in out:
+                    out.append(tok)
+                break
+    return out
+
+
+def abstention(excerpt: str, words: list[str]) -> str:
+    """Why the reply is no verdict at all, or '' when it is one."""
+    first = next((ln for ln in excerpt.splitlines() if ln.strip()), "")
+    if not first:
+        return "the reply is empty"
+    if ERROR_START.match(first):
+        return f"it starts with an error: {first.strip()[:160]}"
+    if REFUSAL_START.match(first) or REFUSAL_PHRASE.search(excerpt):
+        return f"policy-refusal: {first.strip()[:160]}"
+    upper = excerpt.upper()
+    if not any(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", upper) for w in words):
+        return "it holds no verdict word of this reviewer"
+    named = verdict_line_words(excerpt, words)
+    if len(named) > 1:
+        return f"its Verdict lines name {' and '.join(named)}"
+    return ""
+
+
+def abstain(gate: str, rel: str, why: str) -> int:
+    if "policy-refusal" in why:
+        print(f"gate-stamp: not recorded: this {gate} reply is a policy refusal, not a verdict "
+              f"({why}). Do not count it as a mathematical rejection, and do not stamp a verdict "
+              f"for it. Try a cross-model reviewer (`/swarm` or another provider) on {rel}, or "
+              f"record it with: bin/gate-stamp --interrupted {gate} {rel} \"policy-refusal: <what triggered it>\"",
+              file=sys.stderr)
+        return ABSTAIN
+    print(f"gate-stamp: not recorded: this {gate} reply is an abstention, not a verdict ({why}). "
+          f"An errored, timed-out or unreadable reply neither passes nor fails {rel}: do not "
+          f"count it as a rejection, and do not stamp a verdict for it. Dispatch {gate} again, "
+          f"as a new agent, on the current text. If the session must stop first, record it "
+          f"with: bin/gate-stamp --interrupted {gate} {rel} \"<what cut it off>\"",
+          file=sys.stderr)
+    return ABSTAIN
+
+
+def track(root: Path, f: Path) -> None:
+    """Add a .gates file gate-stamp created to git as intent-to-add, so a commit that lists it
+    (`git commit -- .gates/cycles.jsonl`) finds it; a plain commit still leaves it out."""
+    try:
+        rel = f.relative_to(root).as_posix()
+        if subprocess.run(["git", "ls-files", "--error-unmatch", "--", rel], cwd=root,
+                          capture_output=True, timeout=20).returncode != 0:
+            subprocess.run(["git", "add", "-N", "--", rel], cwd=root, capture_output=True,
+                           timeout=20)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+
+
+def append_row(root: Path, name: str, row: dict) -> None:
+    gdir = root / ".gates"
+    gdir.mkdir(exist_ok=True)
+    f = gdir / name
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    track(root, f)
 
 
 def blob_of(root: Path, rel: str) -> str:
@@ -245,8 +961,28 @@ def rel_path(root: Path, p: str) -> str:
         raise SystemExit(f"gate-stamp: {p} is outside the project {root}")
 
 
-def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str,
-          kind: str = "review", caveat_ok: str | None = None) -> int:
+def deleted_rel(root: Path, p: str) -> str | None:
+    """`p` relative to the project when it is gone from disk but committed at HEAD (a file being
+    deleted: the commit gate asks for a new cycle citing the evidence), else None."""
+    full = (Path.cwd() / p) if not Path(p).is_absolute() else Path(p)
+    if full.exists() or (root / p).exists():
+        return None
+    for cand in (full, root / p):
+        try:
+            rel = os.path.normpath(os.path.abspath(cand)).replace(os.sep, "/")
+            rel = Path(rel).relative_to(Path(os.path.abspath(root))).as_posix()
+        except ValueError:
+            continue
+        r = subprocess.run(["git", "cat-file", "-e", f"HEAD:{rel}"], cwd=root, capture_output=True)
+        if r.returncode == 0:
+            return rel
+    return None
+
+
+def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str | None,
+          kind: str = "review", caveat_ok: list[str] | str | None = None,
+          agent: str | None = None, model: str | None = None,
+          scope: str | None = None) -> int:
     v = verdicts(root)
     if gate == "tie-auditor" and gate not in v:
         print("gate-stamp: Nothing to record: the tie-auditor is not part of the commit check, so "
@@ -265,56 +1001,188 @@ def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str,
         print(f"gate-stamp: unknown --kind '{kind}' (one of: {', '.join(KINDS)}).",
               file=sys.stderr)
         return 1
+    if isinstance(caveat_ok, str):
+        caveat_ok = [caveat_ok]
+    caveat_ok = [c for c in caveat_ok or [] if c.strip()]
     verdict = verdict.upper()
     fails = failing(root).get(gate, [])
+    words = list(v[gate]) + [w for w in fails if w not in v[gate]]
+    valid_words = (f"passing: {', '.join(v[gate])}; failing: {', '.join(fails) or 'none listed'}")
     passed = verdict in v[gate]
     if not passed and verdict not in fails:
-        print(f"gate-stamp: '{verdict}' is not a verdict of {gate} (passing: "
-              f"{', '.join(v[gate])}; failing: {', '.join(fails) or 'none listed'}). "
+        print(f"gate-stamp: '{verdict}' is not a verdict of {gate} ({valid_words}). "
               f"Copy the reviewer's verdict word exactly.", file=sys.stderr)
         return 1
-    try:
-        excerpt = (sys.stdin.read() if excerpt_file == "-"
-                   else Path(excerpt_file).read_text(encoding="utf-8"))
-    except OSError as e:
-        print(f"gate-stamp: cannot read excerpt file: {e}", file=sys.stderr)
+    rel = rel_path(root, path)
+    if agent is not None:
+        log = find_agent(root, agent)
+        if log is None:
+            print(f"gate-stamp: no saved transcript of agent {agent} for this project (looked "
+                  f"under {', '.join(str(b) for b in _config_bases(True))}). Give the reply on "
+                  f"standard input instead: bin/gate-stamp {gate} {rel} {verdict} - <<'EOF' ... "
+                  f"EOF", file=sys.stderr)
+            return 1
+        typ = agent_meta(log, root).get("agentType")
+        if typ and re.sub(r"-\d+$", "", str(typ)) != gate \
+                and not (kind == "audit" and re.sub(r"-audit(?:-\d+)?$", "", str(typ)) == gate):
+            print(f"gate-stamp: agent {agent} is a {typ}, not {gate}.", file=sys.stderr)
+            return 1
+        got = read_agent(log)
+        if got["error"]:
+            return abstain(gate, rel, f"its transcript ends in an error: {got['error'][:160]}")
+        if got.get("refusal"):
+            return abstain(gate, rel, got["refusal"])
+        if not got["reply"].strip():
+            return abstain(gate, rel, "its transcript holds no reply")
+        excerpt, model = got["reply"], model or got["model"] or None
+    else:
+        try:
+            excerpt = (sys.stdin.read() if excerpt_file == "-"
+                       else Path(str(excerpt_file)).read_text(encoding="utf-8"))
+        except OSError as e:
+            print(f"gate-stamp: cannot read excerpt file: {e}", file=sys.stderr)
+            return 1
+    why = abstention(excerpt, words)
+    if why:
+        return abstain(gate, rel, why)
+    named = verdict_line_words(excerpt, words)
+    if named and named[0] != verdict:
+        print(f"gate-stamp: the reply's Verdict line gives {named[0]}, not {verdict}. Stamp the "
+              f"verdict the reviewer gave ({valid_words}).", file=sys.stderr)
         return 1
     if not re.search(rf"(?<![\w-]){re.escape(verdict)}(?![\w-])", excerpt.upper()):
-        print(f"gate-stamp: the excerpt does not contain the verdict '{verdict}'. Copy the "
-              f"reviewer's verdict line into it, word for word.", file=sys.stderr)
+        print(f"gate-stamp: the excerpt does not contain the verdict '{verdict}' ({gate}: "
+              f"{valid_words}). Copy the reviewer's whole reply, verdict line included, word "
+              f"for word.", file=sys.stderr)
         return 1
+    # A failing reply whose every issue is minor, from a reviewer in [gates] minors_only_pass,
+    # is recorded as passing: its points are held like a passing verdict's (the gate-chain skill,
+    # "Minor points after a passing verdict"). The verdict word stays as the reviewer gave it.
+    minors = (not passed and kind in ("review", "fix-check", "exchange")
+              and gate in minors_only_gates(root) and minors_only(excerpt, gate=gate))
+    passed = passed or minors
+    if passed and agent is None:
+        body = _substantive_body(excerpt, verdict)
+        if len(body) < 15:
+            print(f"gate-stamp: refused. The stamped text holds only a header/verdict stub "
+                  f"({len(body)} body chars), not the reviewer's reply. Paste the reviewer's "
+                  f"full reply verbatim, or pass --from-agent <agent-id> to read it from the "
+                  f"saved transcript.", file=sys.stderr)
+            return 1
     if passed:
-        hits = caveat_lines(root, excerpt, verdict)
-        missing = [h for h in hits if _norm(h) not in _norm(caveat_ok or "")]
+        inside = ({ln.strip() for *_, lines, minor in top_items(excerpt, gate=gate)
+                   if minor for ln in lines}
+                  if minors else set())  # the minor points' own lines: rated minor already
+        omissions = []
+        for ln in excerpt.splitlines():
+            if gate == "red-team" and re.match(r"^\W*attack surface", ln, re.I):
+                break
+            if ln.strip() in inside:
+                continue
+            if re.search(r"\bminor\W*$", ln, re.I) and verdict not in NO_MINOR:
+                continue
+            if _OMISSION_LINE.match(_norm(ln)):
+                omissions.append(ln.strip())
+        hits = [h for h in caveat_lines(root, excerpt, verdict, gate=gate) if h not in inside]
+        if omissions:
+            print(f"gate-stamp: refused. The reviewer's own report declares an unchecked scope "
+                  f"omission on {len(omissions)} line(s):", file=sys.stderr)
+            for h in omissions:
+                print(f"  {h}", file=sys.stderr)
+            print("`--caveat-ok` cannot waive an explicit reviewer omission (the reviewer did "
+                  "not check that part). Re-dispatch the reviewer with the missing scope, cited "
+                  "statements, or tools instead.", file=sys.stderr)
+            return 1
+        reasons = [_norm(r) for r in caveat_ok]
+
+        def _explained(hit: str, reason: str) -> bool:
+            nh = _norm(hit)
+            if nh not in reason:
+                return False
+            why_part = reason.replace(nh, "", 1)
+            return len(re.sub(r"\s+", "", why_part)) >= 12 and not _SELF_CHECK_REASON.search(why_part)
+
+        missing = [h for h in hits if not any(_explained(h, r) for r in reasons)]
         if missing:
-            print("gate-stamp: refused. The reviewer's own report says something is not "
-                  "established, on these lines:", file=sys.stderr)
+            self_checked = [
+                h for h in missing
+                if any((_norm(h) in r) and _SELF_CHECK_REASON.search(r.replace(_norm(h), "", 1))
+                       for r in reasons)
+            ]
+            if self_checked:
+                print("gate-stamp: refused. `--caveat-ok` cannot waive a caveat via coordinator "
+                      "self-verification:", file=sys.stderr)
+                for h in self_checked:
+                    print(f"  {h}", file=sys.stderr)
+                print("Have the reviewer itself check the unverified item, then stamp its new verdict.",
+                      file=sys.stderr)
+                return 1
+            print(f"gate-stamp: refused. The reviewer's own report says something is not "
+                  f"established, on {len(missing)} line(s):", file=sys.stderr)
             for h in missing:
                 print(f"  {h}", file=sys.stderr)
             print("If the verdict ignores them, it does not pass: fix and re-dispatch. If a "
                   "line does not apply (a gap that was closed, a phrase about something "
-                  "else), stamp with --caveat-ok \"<the line, quoted word for word> — <why it "
-                  "does not apply>\"; the reason is kept and shown to the owner.",
-                  file=sys.stderr)
+                  "else), give one --caveat-ok per line, quoting it word for word (list "
+                  "markers, emphasis and spacing are ignored) and saying why; the reasons are "
+                  "kept and shown to the owner. Accepted form:", file=sys.stderr)
+            for h in missing:
+                print("  --caveat-ok " + shlex.quote(f"{_norm(h)} — <why it does not apply>"),
+                      file=sys.stderr)
             return 1
-    rel = rel_path(root, path)
     blob = blob_of(root, rel)
     key = statement_key(root, gate, rel)
     gdir = root / ".gates"
-    sent = [r for r in read_rows(gdir / "dispatches.jsonl")
+    all_dispatches = read_rows(gdir / "dispatches.jsonl")
+    sent = [r for r in all_dispatches
             if r.get("gate") == gate and r.get("path") == rel]
     here = [r for r in sent if same_content(r, blob, key)]
-    if not here:
+    if not here and kind != "audit":
         why = ("it was dispatched on an earlier version; the file changed since"
                if sent else "no dispatch of this gate on this file is recorded")
         print(f"gate-stamp: refused. {gate} never received {rel} as it is now ({why}). "
               f"Dispatch {gate} again with {rel} named in its brief, then stamp its verdict.",
               file=sys.stderr)
         return 1
-    if passed:
-        failed = [r for r in read_rows(gdir / "stamps.jsonl")
+    _, latest_dispatch = _latest_matching(here, lambda _: True) if here else (None, None)
+    scope = ((scope or "").strip()
+             or (str(latest_dispatch.get("scope") or "").strip() if latest_dispatch else "")
+             or None)
+    stamps = read_rows(gdir / "stamps.jsonl")
+    if kind != "audit" and scope and scope.startswith("r1-diff:"):
+        if kind == "last-look":
+            print(f"gate-stamp: refused. --scope {scope} cannot be used with --kind last-look "
+                  "(a last look covers the whole claim).", file=sys.stderr)
+            return 1
+        since = cycle_start(root, rel)
+        passing_cycle = [
+            r for _, r in sorted(
+                ((idx, r) for idx, r in enumerate(stamps)
+                 if r.get("gate") == gate and r.get("path") == rel
+                 and r.get("ts", "") >= since
+                 and r.get("kind", "review") not in ("last-look", "interrupted", "audit")
+                 and row_passed(r, v)),
+                key=lambda item: (str(item[1].get("ts", "")), item[0]),
+            )
+        ]
+        if len(passing_cycle) >= 2 and all(
+            str(r.get("scope") or "").startswith("r1-diff:") for r in passing_cycle[-2:]
+        ):
+            print(f"gate-stamp: refused. {gate} on {rel} already has 2 consecutive passing "
+                  f"r1-diff:* stamps in this cycle; a full review reset (without r1-diff:) is "
+                  f"required at least every 3rd pass.", file=sys.stderr)
+            return 1
+    if kind == "fix-check" and not fix_check_backed(root, stamps, gate, rel, blob,
+                                                    time.strftime("%Y-%m-%dT%H:%M:%S")):
+        print(f"gate-stamp: refused. A fix-check re-confirms the minor points {gate} listed "
+              f"with a passing verdict on an earlier version of {rel} in this review cycle, and "
+              f"there is none. Dispatch a full {gate} review and stamp it as --kind review.",
+              file=sys.stderr)
+        return 1
+    if passed and kind != "audit":
+        failed = [r for r in stamps
                   if r.get("gate") == gate and r.get("path") == rel and same_content(r, blob, key)
-                  and str(r.get("verdict", "")).upper() in fails]
+                  and str(r.get("verdict", "")).upper() in fails and not row_passed(r, v)]
         last_fail = max((str(r.get("ts", "")) for r in failed), default=None)
         if last_fail is not None and not any(str(r.get("ts", "")) > last_fail for r in here):
             print(f"gate-stamp: refused. {gate} already failed {rel} as it is now ({last_fail}), "
@@ -323,18 +1191,77 @@ def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str,
                   f"to the one that failed it), with {rel} named in its brief, then stamp its "
                   f"verdict.", file=sys.stderr)
             return 1
-    gdir.mkdir(exist_ok=True)
+    matched: dict = {}
+    if agent is None and kind != "audit":
+        pause, matched = verbatim_match(root, gate, rel, blob, excerpt)
+        if pause:
+            return 1
+    model = model or matched.get("model") or None
+    over = load_cfg(root).get("gates", {}).get("overrules") or {}
+    if gate in over and passed and kind not in ("last-look", "interrupted", "audit"):
+        target_gate = over[gate]
+        ref_key = statement_key(root, target_gate, rel)
+        _, ref_row = _latest_matching(
+            stamps,
+            lambda r: (r.get("gate") == target_gate and r.get("path") == rel
+                       and same_content(r, blob, ref_key)
+                       and r.get("kind", "review") not in ("last-look", "interrupted", "audit")),
+        )
+        if ref_row is not None and not row_passed(ref_row, v):
+            rfam = _infer_family(ref_row, all_dispatches, target_gate, over)
+            cfam = _infer_family({"gate": gate, "path": rel, "blob": blob, "model": model or ""},
+                                 all_dispatches, gate, over)
+            if rfam and rfam != cfam:
+                print(
+                    f"gate-stamp: refused. Cross-model {gate} ({cfam}) cannot overrule "
+                    f"a {rfam} {target_gate} {ref_row.get('verdict', 'NEEDS-WORK')} on {rel}. "
+                    f"Fix the objection, run red-team, or escalate to the owner under Rule 9.",
+                    file=sys.stderr,
+                )
+                return 1
+    keep, keep_fail = excerpt_limits(root)
     row = {"id": uuid.uuid4().hex[:16], "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "gate": gate,
            "path": rel, "blob": blob, "verdict": verdict, "pass": passed, "kind": kind,
-           "excerpt": excerpt[:EXCERPT_MAX if passed else FAIL_EXCERPT_MAX]}
+           "excerpt": truncate(excerpt, keep if passed else keep_fail)}
+    if minors:
+        row["minors_only"] = True
     if key:
         row["pkey"] = key
     if caveat_ok:
-        row["caveat_ok"] = caveat_ok
-    with open(gdir / "stamps.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, sort_keys=True) + "\n")
+        row["caveat_ok"] = " | ".join(caveat_ok)
+    if model:
+        row["model"] = model
+    if scope:
+        row["scope"] = scope
+    if agent or matched.get("agent"):
+        row["agent"] = agent or matched["agent"]
+    append_row(root, "stamps.jsonl", row)
     word = "stamped" if passed else "recorded (not passing)"
-    print(f"{word}: {gate} {verdict} on {rel} @ {blob[:10]}")
+    print(f"{word}: {gate} {verdict} on {rel} @ {blob[:10]}" + (f" ({model})" if model else ""))
+    if minors:
+        print(f"recorded as passing: every issue in this {verdict} reply is marked minor (an "
+              f"expert could fix it without anyone reviewing the fix), so no fix round and no "
+              f"re-review for them; its points are held ([gates] minors_only_pass).")
+    held = minor_items(excerpt, gate=gate) if passed and kind not in ("last-look", "audit") else []
+    if held:
+        print(f"held: {len(held)} minor point(s) from this reply (bin/gate-stamp --held {rel}). "
+              f"Commit the text as {gate} saw it; apply them with the file's next substantive "
+              f"revision, not in a review round of their own.")
+    if kind == "review":
+        n = review_counts(stamps + [row], rel, cycle_start(root, rel)).get(gate, 0)
+        lim = review_limit(root)
+        if n >= lim:
+            print(f"gate-stamp: review {n} of {lim} by {gate} on {rel} this cycle: "
+                  + ("the limit" if n == lim else "past the limit")
+                  + " (project.toml [review] limit). Unless this one passed, record the claim at "
+                  "the strength the last review supports, list its open issues in the file and "
+                  "propose nothing above it. Only the owner raises the limit.", file=sys.stderr)
+    if len(excerpt.strip()) < SHORT_EXCERPT:
+        print(f"gate-stamp: WARNING: the stamped text is {len(excerpt.strip())} characters. A "
+              "reviewer's reply is usually much longer; the stamp holds the full reply, word "
+              "for word, not a summary or the verdict line. If this was not the whole reply, "
+              "stamp again with all of it (--from-agent <agent-id> reads it from the "
+              "transcript).", file=sys.stderr)
     return 0
 
 
@@ -346,13 +1273,10 @@ def interrupted(root: Path, gate: str, path: str, cause: str) -> int:
         print("gate-stamp: say what cut the review off (a quota, a tool failure, ...).", file=sys.stderr)
         return 1
     rel = rel_path(root, path)
-    gdir = root / ".gates"
-    gdir.mkdir(exist_ok=True)
     row = {"id": uuid.uuid4().hex[:16], "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "gate": gate,
            "path": rel, "blob": blob_of(root, rel), "verdict": INTERRUPTED, "pass": False,
            "kind": "interrupted", "excerpt": f"{INTERRUPTED}: {cause.strip()}"[:FAIL_EXCERPT_MAX]}
-    with open(gdir / "stamps.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, sort_keys=True) + "\n")
+    append_row(root, "stamps.jsonl", row)
     print(f"recorded (interrupted, neither pass nor fail): {gate} on {rel}: {cause.strip()}")
     return 0
 
@@ -368,48 +1292,183 @@ def open_interrupted(rows: list[dict]) -> list[dict]:
     return out
 
 
-def new_cycle(root: Path, path: str, why: str) -> int:
-    rel = rel_path(root, path)
-    gdir = root / ".gates"
-    gdir.mkdir(exist_ok=True)
+def live_cycles(rows: list[dict]) -> list[dict]:
+    """The cycle markers not withdrawn (a withdrawal row names the marker's id in `withdraws`)."""
+    gone = {str(r.get("withdraws")) for r in rows if r.get("withdraws")}
+    return [r for r in rows if not r.get("withdraws") and str(r.get("id")) not in gone]
+
+
+def cycle_rows(root: Path, rel: str) -> list[dict]:
+    return sorted((c for c in live_cycles(read_rows(root / ".gates" / "cycles.jsonl"))
+                   if c.get("path") == rel), key=lambda c: str(c.get("ts", "")))
+
+
+def cycle_marks(root: Path, rel: str) -> list[str]:
+    return [c.get("ts", "") for c in cycle_rows(root, rel)]
+
+
+def cycle_start(root: Path, rel: str) -> str:
+    marks = cycle_marks(root, rel)
+    return marks[-1] if marks else ""
+
+
+def review_counts(rows: list[dict], rel: str, since: str) -> dict[str, int]:
+    """Each gate's `review`-kind stamps on `rel` since `since` (the re-review count)."""
+    counts: dict[str, int] = {}
+    for r in rows:
+        if r.get("path") == rel and r.get("kind", "review") == "review" and r.get("ts", "") >= since:
+            counts[r["gate"]] = counts.get(r["gate"], 0) + 1
+    return counts
+
+
+def new_cycle(root: Path, path: str, why: str | None) -> int:
+    rel = deleted_rel(root, path) or rel_path(root, path)
+    if why is None or not why.strip():
+        marks = cycle_marks(root, rel)
+        counts = review_counts(read_rows(root / ".gates" / "stamps.jsonl"), rel,
+                               marks[-1] if marks else "")
+        print(f"{rel}: review cycle {len(marks) + 1}, "
+              + (f"started {marks[-1]}" if marks else "no --new-cycle yet") + "; reviews: "
+              + (", ".join(f"{g} {n}" for g, n in sorted(counts.items())) or "none"))
+        for c in cycle_rows(root, rel):
+            print(f"  cycle marker {c.get('id')} {c.get('ts')}: {c.get('why')}")
+        print(f'Nothing written. To start a new cycle: bin/gate-stamp --new-cycle {rel} '
+              f'"<what is new: the claim was recorded, new evidence, a new proof>"')
+        return 0
     row = {"id": uuid.uuid4().hex[:16], "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "path": rel, "why": why}
-    with open(gdir / "cycles.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, sort_keys=True) + "\n")
-    print(f"new review cycle for {rel}: {why}")
+    append_row(root, "cycles.jsonl", row)
+    print(f"new review cycle for {rel}: {why} (marker {row['id']}; written by mistake? "
+          f"bin/gate-stamp --withdraw-cycle {row['id']} \"<why>\")")
     return 0
+
+
+def withdraw_cycle(root: Path, cid: str, why: str) -> int:
+    """Withdraw one cycle marker by its id: an appended row, so a peer's later rows stay."""
+    rows = read_rows(root / ".gates" / "cycles.jsonl")
+    mark = next((r for r in rows if str(r.get("id")) == cid and not r.get("withdraws")), None)
+    if mark is None:
+        print(f"gate-stamp: no cycle marker with id {cid}; `bin/gate-stamp --new-cycle <path>` "
+              "lists a file's markers", file=sys.stderr)
+        return 1
+    if any(str(r.get("withdraws")) == cid for r in rows):
+        print(f"cycle marker {cid} was already withdrawn")
+        return 0
+    append_row(root, "cycles.jsonl", {"id": uuid.uuid4().hex[:16],
+                                      "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                      "path": mark.get("path"), "withdraws": cid, "why": why})
+    print(f"withdrew cycle marker {cid} on {mark.get('path')} ({mark.get('why')}): {why}")
+    return 0
+
+
+def fix_check_backed(root: Path, rows: list[dict], gate: str, rel: str, blob: str,
+                     until: str) -> bool:
+    """A passing review or exchange of `gate` on an earlier version of `rel`, in the current
+    cycle, no later than `until`: what a fix-check re-confirms."""
+    v = verdicts(root)
+    since = cycle_start(root, rel)
+    return any(r.get("gate") == gate and r.get("path") == rel
+               and row_passed(r, v)
+               and r.get("kind", "review") in ("review", "exchange")
+               and r.get("blob") != blob and since <= r.get("ts", "") <= until for r in rows)
+
+
+def _latest_matching(rows: list[dict], pred):
+    best_key = None
+    best_row = None
+    for idx, row in enumerate(rows):
+        if not pred(row):
+            continue
+        k = (str(row.get("ts", "")), idx)
+        if best_key is None or k >= best_key:
+            best_key = k
+            best_row = row
+    return best_key, best_row
 
 
 def valid(root: Path, gate: str, rel: str, blob: str, kind: str = "review") -> bool:
     """A passing stamp and a dispatch for this content. A last look answers one question, so
-    it counts only as a last look; a review or an exchange counts as a review."""
+    it counts only as a last look; a review or an exchange counts as a review. A fix-check
+    counts as a review only when the same gate passed an earlier version of the file in the
+    current cycle (fix_check_backed); never as a last look."""
     v = verdicts(root)
     gdir = root / ".gates"
     last = kind == "last-look"
     key = statement_key(root, gate, rel)
-    ok_stamp = any(r.get("gate") == gate and r.get("path") == rel and same_content(r, blob, key)
-                   and str(r.get("verdict", "")).upper() in v.get(gate, [])
-                   and (r.get("kind", "review") == "last-look") == last
-                   for r in read_rows(gdir / "stamps.jsonl"))
+    rows = read_rows(gdir / "stamps.jsonl")
+
+    def usable(r: dict) -> bool:
+        if r.get("gate") != gate or r.get("path") != rel or not same_content(r, blob, key):
+            return False
+        rk = r.get("kind", "review")
+        if rk in ("interrupted", "audit") or (rk == "last-look") != last:
+            return False
+        if row_passed(r, v) and rk == "fix-check" and (
+                last or not fix_check_backed(root, rows, gate, rel, r.get("blob"), r.get("ts", ""))):
+            return False
+        return True
+
+    _, latest_row = _latest_matching(rows, usable)
+    ok_stamp = latest_row is not None and row_passed(latest_row, v)
     sent = read_rows(gdir / "dispatches.jsonl")
     ok_sent = any(r.get("gate") == gate and r.get("path") == rel and same_content(r, blob, key)
                   for r in sent)
     if ok_stamp and ok_sent:
         return True
-    # A failing review, overruled on the same content by the reviewer that rules on it
-    # ([gates.overrules] in project.toml), counts as passed.
+    # A latest failing review, overruled on the same content by a later-or-same passing stamp of
+    # the reviewer that rules on it ([gates.overrules] in project.toml), counts as passed.
     if last:
         return False
-    stamps = read_rows(gdir / "stamps.jsonl")
     over = load_cfg(root).get("gates", {}).get("overrules") or {}
 
-    def on(g: str, ok: bool) -> bool:
-        return (any(r.get("gate") == g and r.get("path") == rel and r.get("blob") == blob
-                    and (str(r.get("verdict", "")).upper() in v.get(g, [])) == ok
-                    and r.get("kind", "review") not in ("last-look", "interrupted") for r in stamps)
-                and any(r.get("gate") == g and r.get("path") == rel and r.get("blob") == blob
-                        for r in sent))
-    return on(gate, False) and any(on(c, True) for c, of in over.items() if of == gate)
+    def latest_on(g: str):
+        k, row = _latest_matching(
+            rows,
+            lambda r: (r.get("gate") == g and r.get("path") == rel and r.get("blob") == blob
+                       and r.get("kind", "review") not in ("last-look", "interrupted", "audit")),
+        )
+        has_sent = any(d.get("gate") == g and d.get("path") == rel and d.get("blob") == blob
+                       for d in sent)
+        return k, row, has_sent
+
+    gk, grow, gsent = latest_on(gate)
+    if grow is None or not gsent or row_passed(grow, v):
+        return False
+    for c, of in over.items():
+        if of != gate:
+            continue
+        ck, crow, csent = latest_on(c)
+        if crow is not None and csent and row_passed(crow, v) and ck >= gk:
+            rfam = _infer_family(grow, sent, gate, over)
+            cfam = _infer_family(crow, sent, c, over)
+            if rfam and rfam != cfam:
+                continue
+            return True
+    return False
+
+
+def one_family(root: Path, rows: list[dict], rel: str) -> tuple[str, list[str]]:
+    """(family, gates) when two or more passing gates on `rel` as it is now share one known
+    model family (even if another gate lacked a model); ('', []) otherwise."""
+    if not (root / rel).is_file():
+        return "", []
+    v = verdicts(root)
+    blob = blob_of(root, rel)
+    sent = read_rows(root / ".gates" / "dispatches.jsonl")
+    fams: dict[str, set[str]] = {}
+    for r in rows:
+        g = r.get("gate", "")
+        if r.get("path") != rel or not row_passed(r, v) \
+                or r.get("kind", "review") in ("last-look", "interrupted"):
+            continue
+        if not same_content(r, blob, statement_key(root, g, rel) if r.get("pkey") else None):
+            continue
+        fams.setdefault(g, set()).add(_infer_family(r, sent, g))
+    known_gates = [g for g, s in sorted(fams.items()) if s - {""}]
+    known = {x for g in known_gates for x in fams[g] if x}
+    if len(known_gates) < 2 or len(known) != 1:
+        return "", []
+    return known.pop(), known_gates
 
 
 def list_stamps(root: Path, path: str | None) -> int:
@@ -424,19 +1483,26 @@ def list_stamps(root: Path, path: str | None) -> int:
         if (root / r.get("path", "")).is_file():
             key = statement_key(root, r.get("gate", ""), r["path"]) if r.get("pkey") else None
             cur = "current" if same_content(r, blob_of(root, r["path"]), key) else "stale"
-        ok = str(r.get("verdict", "")).upper() in v.get(r.get("gate", ""), [])
+        ok = row_passed(r, v)
         kind = r.get("kind", "review")
         if kind == "interrupted":
             print(f"{r.get('ts', '?')}  {r.get('gate', '?'):<15} {INTERRUPTED:<18} ----  "
                   f"interrupted {r.get('path', '?')}  {str(r.get('excerpt', ''))[len(INTERRUPTED) + 2:]}")
             continue
-        extra = f"  caveat-ok: {r['caveat_ok']}" if r.get("caveat_ok") else ""
+        extra = f"  model: {r['model']}" if r.get("model") else ""
+        extra += f"  caveat-ok: {r['caveat_ok']}" if r.get("caveat_ok") else ""
         print(f"{r.get('ts', '?')}  {r.get('gate', '?'):<15} {r.get('verdict', '?'):<18} "
               f"{'pass' if ok else 'fail'}  {kind:<9} {r.get('path', '?')}  "
+              f"{'(minors only) ' if r.get('minors_only') else ''}"
               f"{str(r.get('blob', ''))[:10]} {cur}{extra}")
     pending = [r for r in open_interrupted(rows) if not rel or r.get("path") == rel]
     for r in pending:
         print(f"interrupted, not re-run yet: {r.get('gate')} on {r.get('path')} (re-dispatch it)")
+    for path in sorted({r.get("path") for r in rows if r.get("path") and (not rel or r["path"] == rel)}):
+        fam, gates = one_family(root, rows, path)
+        if fam:
+            print(f"one model family: every passing gate on {path} as it is now ran on {fam} "
+                  f"({', '.join(gates)}); the reviews are not independent across models")
     if not rel:
         return 0
     mine = [r for r in rows if r.get("path") == rel]
@@ -446,16 +1512,17 @@ def list_stamps(root: Path, path: str | None) -> int:
         if not any(r.get("gate") == d["gate"] and r.get("blob") == d.get("blob") for r in mine):
             print(f"{d.get('ts', '?')}  {d['gate']:<15} dispatched, no verdict recorded  "
                   f"{rel}  {str(d.get('blob', ''))[:10]}")
-    marks = [c.get("ts", "") for c in read_rows(gdir / "cycles.jsonl") if c.get("path") == rel]
-    since = max(marks) if marks else ""
-    counts: dict[str, int] = {}
-    for r in mine:
-        if r.get("kind", "review") == "review" and r.get("ts", "") >= since:
-            counts[r["gate"]] = counts.get(r["gate"], 0) + 1
+    since = cycle_start(root, rel)
+    counts = review_counts(mine, rel, since)
     if counts:
         start = f"since {since}" if since else "no --new-cycle yet"
-        print(f"reviews this cycle ({start}): "
-              + ", ".join(f"{g} {n}" for g, n in sorted(counts.items())))
+        lim = review_limit(root)
+        print(f"reviews this cycle ({start}; limit {lim}): "
+              + ", ".join(f"{g} {n}" + (" (at the limit)" if n >= lim else "")
+                          for g, n in sorted(counts.items())))
+    held = held_minors(root, rel)
+    if held:
+        print(f"held minor points: {sum(len(i) for _, i in held)} (bin/gate-stamp --held {rel})")
     return 0
 
 
@@ -469,9 +1536,12 @@ def selftest() -> int:
         ex = root / "excerpt.txt"
         ex.write_text("Verdict: SOUND. No over-claims found.\n")
 
-        def call(*args):
+        quiet = {**os.environ, "GATE_STAMP_TRANSCRIPTS": str(root / "no-transcripts")}
+
+        def call(*args, stdin=None, env=None):
             r = subprocess.run([sys.executable, str(me), "--root", str(root), *args],
-                               capture_output=True, text=True, cwd=root, timeout=60)
+                               capture_output=True, text=True, cwd=root, timeout=60,
+                               input=stdin, env=env or quiet)
             return r.returncode, r.stdout + r.stderr
 
         rc, out = call("claim-auditor", "notes.md", "SOUND", str(ex))
@@ -560,11 +1630,27 @@ def selftest() -> int:
         bad = root / "bad.txt"
         bad.write_text("looks fine to me\n")
         rc, out = call("claim-auditor", "notes.md", "SOUND", str(bad))
-        if rc == 0 or "does not contain" not in out:
-            fails.append(f"excerpt without verdict should refuse: {rc} {out}")
+        if rc != ABSTAIN or "abstention" not in out:
+            fails.append(f"a reply with no verdict word is an abstention: {rc} {out}")
+        bad.write_text("Verdict: OVER-CLAIMED. Line 3.\n")
+        rc, out = call("claim-auditor", "notes.md", "SOUND", str(bad))
+        if rc != 1 or "gives OVER-CLAIMED, not SOUND" not in out or "failing: " not in out:
+            fails.append(f"a verdict word the Verdict line does not give should refuse, "
+                         f"printing the valid words: {rc} {out}")
+        for text, why in (("API Error: 529 overloaded_error\nVerdict: SOUND\n", "error"),
+                          ("Request timed out.\n", "error"),
+                          ("Verdict: SOUND\n...\nVerdict: UNSUPPORTED\n", "name SOUND and UNSUPPORTED")):
+            bad.write_text(text)
+            rc, out = call("claim-auditor", "notes.md", "SOUND", str(bad))
+            if rc != ABSTAIN or why not in out:
+                fails.append(f"an errored or ambiguous reply is an abstention ({why}): {rc} {out}")
+        if "API Error" in (root / ".gates" / "stamps.jsonl").read_text():
+            fails.append("an abstention must record nothing")
         rc, out = call("claim-auditor", "notes.md", "sound", str(ex))
         if rc != 0:
             fails.append(f"valid stamp should succeed: {rc} {out}")
+        if "the stamped text is" not in out:
+            fails.append(f"a one-line stamp should warn that it looks like a summary: {out}")
         if not valid(root, "claim-auditor", "notes.md", blob):
             fails.append("stamp not found valid after stamping")
         (root / "notes.md").write_text("Theorem. Every x is z.\n")
@@ -582,6 +1668,11 @@ def selftest() -> int:
         rc, out = call("--list", "notes.md")
         if "reviews this cycle" not in out or "claim-auditor 3" not in out or "last-look" not in out:
             fails.append(f"--list <path> should count review-kind stamps only: {out}")
+        before = (root / ".gates" / "cycles.jsonl").exists()
+        rc, out = call("--new-cycle", "notes.md")
+        if rc != 0 or "Nothing written" not in out or "cycle 1" not in out \
+                or (root / ".gates" / "cycles.jsonl").exists() != before:
+            fails.append(f"--new-cycle without a reason should only show the cycle: {rc} {out}")
         call("--new-cycle", "notes.md", "the claim was recorded")
         time.sleep(1.1)
         (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
@@ -590,9 +1681,26 @@ def selftest() -> int:
         rc, out = call("--list", "notes.md")
         if "claim-auditor 3" in out or "dispatched, no verdict recorded" not in out:
             fails.append(f"--new-cycle should reset the count; a hole should show: {out}")
+        # A marker written by mistake is withdrawn by id; a peer's later marker stays.
+        rc, out = call("--new-cycle", "notes.md", "written by mistake")
+        mistake = re.search(r"marker ([0-9a-f]{16})", out)
+        peer = {"id": "peer000000000001", "ts": "2999-01-01T00:00:00", "path": "notes.md",
+                "why": "a peer session's cycle"}
+        (root / ".gates" / "cycles.jsonl").open("a").write(json.dumps(peer) + "\n")
+        rc, out = call("--withdraw-cycle", mistake.group(1) if mistake else "x", "a mistake")
+        marks = cycle_marks(root, "notes.md")
+        if rc != 0 or not mistake or len(marks) != 2 or marks[-1] != peer["ts"]:
+            fails.append(f"--withdraw-cycle should drop only that marker: {rc} {out} {marks}")
+        rc, out = call("--withdraw-cycle", "nosuchid", "x")
+        if rc != 1:
+            fails.append(f"--withdraw-cycle of an unknown id should fail: {rc} {out}")
+        (root / ".gates" / "cycles.jsonl").open("a").write(json.dumps(
+            {"id": "w-peer", "ts": "2999-01-01T00:00:01", "path": "notes.md",
+             "withdraws": "peer000000000001", "why": "cleanup"}) + "\n")
         (root / "notes.md").write_text("Theorem. Every x is y.\n")
         r = subprocess.run([sys.executable, str(me), "--root", str(root), "claim-auditor",
-                            "notes.md", "SOUND", "-"], input="Verdict: SOUND (from stdin)\n",
+                            "notes.md", "SOUND", "-"],
+                           input="Verdict: SOUND (from stdin)\nAll claims verified against cited text.\n",
                            capture_output=True, text=True, cwd=root, timeout=60)
         if r.returncode != 0 or "from stdin" not in (root / ".gates" / "stamps.jsonl").read_text():
             fails.append(f"stamp from stdin should succeed and keep the text: {r.stdout}{r.stderr}")
@@ -611,14 +1719,304 @@ def selftest() -> int:
         (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
             {"id": "i1", "gate": "red-team", "path": "notes.md",
              "blob": blob_of(root, "notes.md"), "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
-        (root / "rt.txt").write_text("Verdict: SURVIVED\n")
+        (root / "rt.txt").write_text("Verdict: SURVIVED\nNo falsifier found across edge cases.\n")
         rc, out = call("red-team", "notes.md", "SURVIVED", str(root / "rt.txt"))
         if rc != 0 or "not re-run yet" in call("--list")[1]:
             fails.append(f"a verdict after an interruption should stamp and close it: {rc} {out}")
+        fails += _selftest_more(root, call)
     for f in fails:
         print("FAIL", f)
     print("gate-stamp selftest:", "FAIL" if fails else "ok")
     return 1 if fails else 0
+
+
+VALUE_OPTIONS = ("--kind", "--caveat-ok", "--from-agent", "--model", "--scope", "--root")
+
+
+MINORS_REPLY = """Reviewed: {rel}
+
+**Verdict: OVER-CLAIMED.** Every issue below is minor; none is major. The main chain holds.
+
+What holds:
+- Lemma 2's bound matches the cited output, which was checked by hand.
+
+Flagged:
+1. **l.12, the summary sentence** — minor. It says "for all n"; the run covers n < 50.
+   - Fix: add "for n < 50".
+2. **l.30 (Status line), minor.** The label omits that Step 3 is not verified in the record.
+   - Fix: write "argued, Step 3 not verified".
+"""
+
+
+def _selftest_minors_only(root: Path, call, dispatch, last) -> list[str]:
+    """A failing claim-auditor reply whose every issue is minor is recorded as passing, its
+    points held; a major, an unmarked numbered item, or a gate outside minors_only_pass keeps
+    it failing."""
+    fails = []
+    for text, want in [
+        ("1. l.3 — scope — minor\n2. l.9 — wording (minor)\nNo major issue.", True),
+        ("- **Major:** none.\n- l.4, minor: a label is missing.", True),
+        ("Severity legend: major or minor.\n1. l.3 — scope — minor", True),
+        ("1. l.3 — scope — minor\n2. l.9 — the bound is wrong — major", False),
+        ("One major issue and one minor.\n- l.3 — scope — minor", False),
+        ("1. l.3 — the headline claims all n.\n2. l.9 — wording — minor", False),
+        ("Flagged claims:\n- l.3, the headline claims all n.\n- l.9 — wording — minor", False),
+        ("The argument holds; no issue found.", False),
+        ("work/x/f.md S1 (l.11) — claims A citing B — B lacks A — drop A (minor)\n"
+         "work/x/f.md S2 (l.53) — states C — D says otherwise — qualify C (minor)", True),
+        ("work/x/f.md S1 (l.11) — claims A — B lacks A — drop A\n"
+         "work/x/f.md S2 (l.53) — states C — D says otherwise — qualify C (minor)", False),
+        ("What holds:\nLemma 1 — checked against script — matches output.\n"
+         "Flagged:\nwork/x/f.md S1 (l.11) — claims A — B lacks A — drop A (minor)", True),
+    ]:
+        if minors_only(text) != want:
+            fails.append(f"minors_only should be {want} on: {text!r}")
+    (root / "u.md").write_text("Claim. Unbulleted lines hold.\n")
+    dispatch("claim-auditor", "u.md")
+    unbulleted_reply = (
+        "Reviewed: u.md\n\n"
+        "u.md S1 (l.1) — claims A citing B — B lacks A — drop A (minor)\n"
+        "u.md S2 (l.2) — states C citing D — D says C2 — replace C (minor)\n\n"
+        "VERDICT: OVER-CLAIMED\n"
+    )
+    rc, out = call("claim-auditor", "u.md", "OVER-CLAIMED", "-", stdin=unbulleted_reply)
+    row = last()
+    if rc != 0 or not row.get("pass") or row.get("minors_only") is not True or "held: 2 minor point(s)" not in out:
+        fails.append(f"unbulleted minors-only OVER-CLAIMED should pass with held points: {rc} {out}")
+    (root / "m.md").write_text("Claim. Every m is n.\n")
+    dispatch("claim-auditor", "m.md")
+    rc, out = call("claim-auditor", "m.md", "OVER-CLAIMED", "-", stdin=MINORS_REPLY.format(rel="m.md"))
+    row = last()
+    if rc != 0 or not row.get("pass") or row.get("minors_only") is not True \
+            or row.get("verdict") != "OVER-CLAIMED" or "recorded as passing" not in out \
+            or "held: 2 minor point(s)" not in out:
+        fails.append(f"a minors-only OVER-CLAIMED should be recorded as passing, points held: {rc} {out}")
+    if not valid(root, "claim-auditor", "m.md", blob_of(root, "m.md")):
+        fails.append("a minors-only stamp should satisfy the claim-auditor gate")
+    out = call("--held", "m.md")[1]
+    if "l.12, the summary sentence" not in out or "l.30 (Status line)" not in out:
+        fails.append(f"--held should list a minors-only reply's points: {out}")
+    if "(minors only)" not in call("--list", "m.md")[1]:
+        fails.append("--list should mark a minors-only stamp")
+    # a major in the reply keeps it failing
+    (root / "m2.md").write_text("Claim. Every m2 is n.\n")
+    dispatch("claim-auditor", "m2.md")
+    major = MINORS_REPLY.format(rel="m2.md").replace("none is major", "one is major").replace(
+        "— minor. It says", "— major. It says")
+    rc, out = call("claim-auditor", "m2.md", "OVER-CLAIMED", "-", stdin=major)
+    if rc != 0 or last().get("pass") or "minors_only" in last() or "not passing" not in out:
+        fails.append(f"a reply with a major issue should stay failing: {rc} {out}")
+    # after a real failure on the same content, a minors-only reply needs a fresh dispatch
+    rc, out = call("claim-auditor", "m2.md", "OVER-CLAIMED", "-",
+                   stdin=MINORS_REPLY.format(rel="m2.md"))
+    if rc == 0 or "fresh reviewer" not in out:
+        fails.append(f"a minors-only pass after a failure on the same text needs a fresh dispatch: {rc} {out}")
+    # a gate outside minors_only_pass, and a project that empties the list
+    (root / "r.md").write_text("Claim. Every r is s.\n")
+    dispatch("red-team", "r.md")
+    rc, out = call("red-team", "r.md", "NARROWED", "-",
+                   stdin="Verdict: NARROWED\n1. the range is n < 50 — minor\n" + "x" * 300)
+    if rc != 0 or last().get("pass") or "minors_only" in last():
+        fails.append(f"a gate outside minors_only_pass should be unaffected: {rc} {out}")
+    (root / "project.toml").write_text("[gates]\nminors_only_pass = []\n")
+    (root / "m3.md").write_text("Claim. Every m3 is n.\n")
+    dispatch("claim-auditor", "m3.md")
+    rc, out = call("claim-auditor", "m3.md", "OVER-CLAIMED", "-", stdin=MINORS_REPLY.format(rel="m3.md"))
+    if rc != 0 or last().get("pass"):
+        fails.append(f"minors_only_pass = [] should keep a minors-only reply failing: {rc} {out}")
+    (root / "project.toml").unlink()
+    return fails
+
+
+def _selftest_more(root: Path, call) -> list[str]:
+    """Options anywhere, repeated --caveat-ok, whole replies, fix-check, the transcript
+    (verbatim check, --from-agent, model), one model family."""
+    fails = []
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+
+    def dispatch(gate, rel, when="2026-01-01T00:00:00"):
+        with (root / ".gates" / "dispatches.jsonl").open("a") as f:
+            f.write(json.dumps({"id": uuid.uuid4().hex[:8], "gate": gate, "path": rel,
+                                "blob": blob_of(root, rel), "ts": when}) + "\n")
+
+    def last():
+        return json.loads((root / ".gates" / "stamps.jsonl").read_text().splitlines()[-1])
+
+    (root / "o.md").write_text("Claim. Every o is p.\n")
+    dispatch("claim-auditor", "o.md")
+    two = root / "two.txt"
+    two.write_text("Verdict: SOUND.\n- Step 4 is sketched.\n* **Step 5** is not verified.\n")
+    rc, out = call("claim-auditor", "o.md", "SOUND", str(two), "--caveat-ok",
+                   "Step 4 is sketched. — rewritten in full")
+    if rc == 0 or "Step 5 is not verified." not in out or "Step 4" in out:
+        fails.append(f"one reason must not cover two caveat lines: {out}")
+    if "--caveat-ok 'Step 5 is not verified. — <why it does not apply>'" not in out:
+        fails.append(f"the refusal should print the accepted form: {out}")
+    rc, out = call("claim-auditor", "o.md", "SOUND", str(two), "--caveat-ok", "Step 4 is sketched. — rewritten in full",
+                   "--caveat-ok", "Step 5 is not verified. — checked by hand")
+    if rc != 0 or last().get("caveat_ok") != ("Step 4 is sketched. — rewritten in full | "
+                                             "Step 5 is not verified. — checked by hand"):
+        fails.append(f"two --caveat-ok after the positionals should cover two lines: {rc} {out}")
+    rc, out = call("claim-auditor", "o.md", "SOUND", str(two), "--caveat-ok", "Step 4 is sketche. — x",
+                   "--caveat-ok", "Step 5 is not verified. — y")
+    if rc == 0:
+        fails.append(f"a partial quote must still refuse: {out}")
+    big = root / "big.txt"
+    big.write_text("Verdict: SOUND\n" + "x" * 5000 + "\nTAIL-END\n")
+    rc, out = call("claim-auditor", "o.md", "SOUND", str(big))
+    if rc != 0 or "TAIL-END" not in last()["excerpt"] or "the stamped text is" in out:
+        fails.append(f"a 5000-character reply should be kept whole, with no warning: {rc} {out}")
+    big.write_text("Verdict: SOUND\n" + "x" * (EXCERPT_MAX + 100) + "\nTAIL-END\n")
+    rc, out = call("claim-auditor", "o.md", "SOUND", str(big))
+    if rc != 0 or not last()["excerpt"].endswith(f"[… truncated at {EXCERPT_MAX} chars]"):
+        fails.append(f"an over-limit reply should be cut with the marker: {rc} {out}")
+    # fix-check: only after a passing review of an earlier version, in this cycle
+    (root / "f.md").write_text("Lemma. Every f is g.\n")
+    dispatch("cold-reader", "f.md")
+    rc, out = call("--kind", "fix-check", "cold-reader", "f.md", "SELF-CONTAINED", "-",
+                   stdin="Verdict: SELF-CONTAINED\nAll listed notation points fixed.\n")
+    if rc == 0 or "fix-check" not in out:
+        fails.append(f"a fix-check with no earlier pass should refuse: {rc} {out}")
+    rc, out = call("cold-reader", "f.md", "SELF-CONTAINED-MINOR", "-",
+                   stdin="Verdict: SELF-CONTAINED-MINOR\n- define g on line 1 — minor\n"
+                         "- **Minor**: say which section\n- the title is fine\n"
+                         "- line 2 — g is used before\n  it is defined — minor\n")
+    if rc != 0 or "held: 3 minor point(s)" not in out:
+        fails.append(f"a pass with minor points should say they are held: {rc} {out}")
+    rc, out = call("--held", "f.md")
+    if "- define g on line 1 — minor" not in out or "say which section" not in out \
+            or "- line 2 — g is used before\n  it is defined — minor" not in out \
+            or "title is fine" in out or "text as reviewed" not in out:
+        fails.append(f"--held should list the minor lines word for word: {out}")
+    (root / "f.md").write_text("Lemma. Every f is g (g as in Section 2).\n")
+    dispatch("cold-reader", "f.md", ts)
+    rc, out = call("cold-reader", "f.md", "SELF-CONTAINED", "-", "--kind", "fix-check",
+                   stdin="Verdict: SELF-CONTAINED\nThe one listed point is fixed.\n")
+    fb = blob_of(root, "f.md")
+    if rc != 0 or not valid(root, "cold-reader", "f.md", fb) \
+            or valid(root, "cold-reader", "f.md", fb, "last-look"):
+        fails.append(f"a backed fix-check counts as a review, never a last look: {rc} {out}")
+    if "cold-reader 1" not in call("--list", "f.md")[1]:
+        fails.append("a fix-check does not count toward the review limit")
+    if "no held minor points on f.md" not in call("--held", "f.md")[1]:
+        fails.append("a later pass with no minor points should release the held ones")
+    fails += _selftest_minors_only(root, call, dispatch, last)
+    # the review limit comes from project.toml [review] limit
+    (root / "project.toml").write_text("[review]\nlimit = 1\n")
+    (root / "lim.md").write_text("Claim. lim.\n")
+    dispatch("red-team", "lim.md")
+    rc, out = call("red-team", "lim.md", "INCONCLUSIVE", "-", stdin="Verdict: INCONCLUSIVE\n")
+    if rc != 0 or "review 1 of 1" not in out or "limit 1" not in call("--list", "lim.md")[1]:
+        fails.append(f"a review that reaches [review] limit should say so: {rc} {out}")
+    (root / "project.toml").unlink()
+    # the transcript: verbatim check, --from-agent, the reviewer's model
+    tdir = root / "transcripts"
+    sub = tdir / "sess1" / "subagents"
+    sub.mkdir(parents=True)
+    reply = "Reviewed: v.md\n\nVerdict: OVER-CLAIMED\n\nLine 2 states it for every p;  the run covers p < 1000."
+
+    def agent(aid, typ, rows):
+        (sub / f"agent-{aid}.meta.json").write_text(json.dumps({"agentType": typ}))
+        (sub / f"agent-{aid}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    def said(text, model="claude-opus-9", **kw):
+        return {"type": "assistant", **kw, "message": {"model": model, "content": [{"type": "text", "text": text}]}}
+    agent("a1", "claim-auditor", [{"type": "user", "message": {"content": "FILE: v.md"}},
+                                  said("Reading."), said(reply)])
+    agent("b2", "red-team", [{"type": "assistant", "message": {"model": "gpt-9", "content": [
+        {"type": "tool_use", "name": "SubagentHandback",
+         "input": {"message": "Verdict: SURVIVED\nNo falsifier found for p < 50."}}]}}])
+    agent("e3", "red-team", [said("Looking."), said("API Error: Request timed out.", model="<synthetic>",
+                                                    isApiErrorMessage=True)])
+    (root / "v.md").write_text("Claim. For every p, x.\n")
+    for g in ("claim-auditor", "red-team", "cold-reader"):
+        dispatch(g, "v.md")
+    env = {**os.environ, "GATE_STAMP_TRANSCRIPTS": str(tdir)}
+    para = "Verdict: OVER-CLAIMED. The entry claims all p but only p < 1000 was run."
+    rc, out = call("claim-auditor", "v.md", "OVER-CLAIMED", "-", stdin=para, env=env)
+    if rc != 1 or "paused" not in out:
+        fails.append(f"a retyped reply should pause the stamp: {rc} {out}")
+    rc, out = call("claim-auditor", "v.md", "OVER-CLAIMED", "-", stdin=para, env=env)
+    if rc != 0 or "paused" in out:
+        fails.append(f"the same stamp again should go through: {rc} {out}")
+    rc, out = call("claim-auditor", "v.md", "OVER-CLAIMED", "-", env=env,
+                   stdin=reply.replace("\n\n", "\n").replace(";  ", "; ") + "\n")
+    if rc != 0 or "paused" in out or last().get("model") != "claude-opus-9" or last().get("agent") != "a1":
+        fails.append(f"the reply as delivered should stamp, with its model: {rc} {out} {last()}")
+    rc, out = call("red-team", "v.md", "SURVIVED", "--from-agent", "b2", env=env)
+    if rc != 0 or "No falsifier found" not in last()["excerpt"] or last().get("model") != "gpt-9":
+        fails.append(f"--from-agent should stamp the handed-back reply and model: {rc} {out}")
+    rc, out = call("red-team", "v.md", "SURVIVED", "--from-agent", "e3", env=env)
+    if rc != ABSTAIN or "ends in an error" not in out:
+        fails.append(f"an errored reviewer is an abstention: {rc} {out}")
+    rc, out = call("claim-auditor", "v.md", "SURVIVED", "--from-agent", "b2", env=env)
+    if rc == 0:
+        fails.append(f"--from-agent of another reviewer type should refuse: {out}")
+    rc, out = call("cold-reader", "v.md", "NEEDS-CONTEXT", "-", stdin="Verdict: NEEDS-CONTEXT, by hand.",
+                   env=env)
+    if rc != 0 or "paused" in out:
+        fails.append(f"a reviewer with no saved reply should not pause: {rc} {out}")
+    # one model family: two passing gates, both on one family
+    (root / "w.md").write_text("Claim. w.\n")
+    for g in ("claim-auditor", "cold-reader"):
+        dispatch(g, "w.md")
+    call("claim-auditor", "w.md", "SOUND", "-", "--model", "claude-opus-9",
+         stdin="Verdict: SOUND\nAll cited numbers match their outputs.\n")
+    call("cold-reader", "w.md", "SELF-CONTAINED", "-", "--model", "claude-sonnet-9",
+         stdin="Verdict: SELF-CONTAINED\nAll notation and terms are defined.\n")
+    rc, out = call("--list", "w.md")
+    if "one model family: every passing gate on w.md as it is now ran on claude" not in out \
+            or "model: claude-sonnet-9" not in out:
+        fails.append(f"--list should note gates that all ran on one family: {out}")
+    if model_family("us.anthropic.claude-opus-9") != "claude" or model_family("gpt-9-codex") != "gpt":
+        fails.append("model_family")
+    # stub-stamp refusal, Unicode --caveat-ok, omission & self-check refusal
+    rc, out = call("claim-auditor", "w.md", "SOUND", "-",
+                   stdin="Reviewed: w.md\nVerdict: SOUND\n")
+    if rc == 0 or "stub" not in out:
+        fails.append(f"bare stub stamp should refuse: {rc} {out}")
+    ucav = root / "ucav.txt"
+    ucav.write_text("Verdict: SOUND\nClaim \u2014 Step 2 \u201cbound\u201d is sketched.\n")
+    rc, out = call("claim-auditor", "w.md", "SOUND", str(ucav), "--caveat-ok",
+                   'Claim - Step 2 "bound" is sketched. - clarified in scope line')
+    if rc != 0:
+        fails.append(f"ASCII --caveat-ok should match Unicode punctuation: {rc} {out}")
+    omit = root / "omit.txt"
+    omit.write_text("Verdict: SOUND\nNot checked (referee): step 3 was not verified.\n")
+    rc, out = call("claim-auditor", "w.md", "SOUND", str(omit), "--caveat-ok",
+                   "Not checked (referee): step 3 was not verified. - clarified in full")
+    if rc == 0 or "scope omission" not in out:
+        fails.append(f"explicit omission line must refuse even with --caveat-ok: {rc} {out}")
+    scav = root / "scav.txt"
+    scav.write_text("Verdict: SOUND\nStep 4 is not re-derived.\n")
+    rc, out = call("claim-auditor", "w.md", "SOUND", str(scav), "--caveat-ok",
+                   "Step 4 is not re-derived. - coordinator checked step 4")
+    if rc == 0 or "self-verification" not in out:
+        fails.append(f"coordinator self-verification --caveat-ok should refuse: {rc} {out}")
+    # --kind audit: non-blocking, does not satisfy or invalidate valid(), clears one_family()
+    (root / "aud.md").write_text("Claim. Audit me.\n")
+    ab = blob_of(root, "aud.md")
+    rc, out = call("--kind", "audit", "proof-referee", "aud.md", "CLEAN", "-",
+                   "--model", "gemini-4-neon-high",
+                   stdin="Reviewed: aud.md\nVerdict: CLEAN\nAll proof steps verified cleanly.\n")
+    if rc != 0 or valid(root, "proof-referee", "aud.md", ab):
+        fails.append(f"passing --kind audit should record but not satisfy valid(): {rc} {out}")
+    for g in ("claim-auditor", "proof-referee"):
+        dispatch(g, "aud.md")
+    call("claim-auditor", "aud.md", "SOUND", "-", "--model", "claude-opus-5-5",
+         stdin="Reviewed: aud.md\nVerdict: SOUND\nAll claims match cited sources.\n")
+    call("proof-referee", "aud.md", "CLEAN", "-", "--model", "claude-sonnet-5-5",
+         stdin="Reviewed: aud.md\nVerdict: CLEAN\nAll steps re-derived cleanly.\n")
+    # Passing cross-family audit already stamped on current content clears one_family()
+    if one_family(root, read_rows(root / ".gates" / "stamps.jsonl"), "aud.md") != ("", []):
+        fails.append("passing cross-family audit should clear one_family()")
+    # A failing --kind audit never invalidates an existing valid review pass
+    rc, out = call("--kind", "audit", "proof-referee", "aud.md", "NEEDS-WORK", "-",
+                   "--model", "gpt-5.1",
+                   stdin="Reviewed: aud.md\nVerdict: NEEDS-WORK\n1. Step 1 gap — major\n")
+    if rc != 0 or not valid(root, "proof-referee", "aud.md", ab):
+        fails.append(f"failing --kind audit must not invalidate valid() pass: {rc} {out}")
+    return fails
 
 
 def main(argv: list[str]) -> int:
@@ -628,29 +2026,46 @@ def main(argv: list[str]) -> int:
     if argv[0] == "--selftest":
         return selftest()
     root = Path(__file__).resolve().parent.parent
-    if argv[0] == "--root":
-        if len(argv) < 2:
-            print("gate-stamp: --root needs a directory", file=sys.stderr)
-            return 2
-        root, argv = Path(argv[1]).resolve(), argv[2:]
+    # Options may come anywhere among the arguments; a lone `-` is the excerpt positional.
+    kind, caveat_ok, agent, model, scope, rest, i = "review", [], None, None, None, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in VALUE_OPTIONS:
+            if i + 1 >= len(argv):
+                print(f"gate-stamp: {a} needs a value", file=sys.stderr)
+                return 2
+            val = argv[i + 1]
+            if a == "--kind":
+                kind = val
+            elif a == "--caveat-ok":
+                caveat_ok.append(val)
+            elif a == "--from-agent":
+                agent = val
+            elif a == "--model":
+                model = val
+            elif a == "--scope":
+                scope = val
+            else:
+                root = Path(val).resolve()
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    argv = rest
     if not argv:
         print(__doc__)
         return 2
-    kind, caveat_ok = "review", None
-    while argv and argv[0] in ("--kind", "--caveat-ok"):
-        if len(argv) < 2:
-            print(f"gate-stamp: {argv[0]} needs a value", file=sys.stderr)
+    if argv[0] == "--new-cycle":
+        if len(argv) not in (2, 3):
+            print('usage: bin/gate-stamp --new-cycle <path> ["<what is new>"]  (without the '
+                  'reason it only shows the current cycle)', file=sys.stderr)
             return 2
-        if argv[0] == "--kind":
-            kind = argv[1]
-        else:
-            caveat_ok = argv[1]
-        argv = argv[2:]
-    if argv and argv[0] == "--new-cycle":
-        if len(argv) != 3:
-            print('usage: bin/gate-stamp --new-cycle <path> "<what is new>"', file=sys.stderr)
+        return new_cycle(root, argv[1], argv[2] if len(argv) == 3 else None)
+    if argv[0] == "--withdraw-cycle":
+        if len(argv) != 3 or not argv[2].strip():
+            print('usage: bin/gate-stamp --withdraw-cycle <id> "<why>"', file=sys.stderr)
             return 2
-        return new_cycle(root, argv[1], argv[2])
+        return withdraw_cycle(root, argv[1], argv[2])
     if argv[0] == "--interrupted":
         if len(argv) != 4:
             print('usage: bin/gate-stamp --interrupted <gate> <path> "<cause>"', file=sys.stderr)
@@ -658,17 +2073,26 @@ def main(argv: list[str]) -> int:
         return interrupted(root, argv[1], argv[2], argv[3])
     if argv[0] == "--list":
         return list_stamps(root, argv[1] if len(argv) > 1 else None)
+    if argv[0] == "--held":
+        return list_held(root, argv[1] if len(argv) > 1 else None)
     if argv[0] == "--check":
         if len(argv) != 3:
             print("usage: bin/gate-stamp --check <gate> <path>", file=sys.stderr)
             return 2
         rel = rel_path(root, argv[2])
         return 0 if valid(root, argv[1], rel, blob_of(root, rel), kind) else 1
-    if len(argv) != 4:
-        print("usage: bin/gate-stamp [--kind K] [--caveat-ok \"<reason>\"] <gate> <path> "
-              "<VERDICT> <excerpt-file|->", file=sys.stderr)
+    want = 3 if agent is not None else 4
+    if len(argv) != want:
+        print("usage: bin/gate-stamp <gate> <path> <VERDICT> <excerpt-file|-> [--kind K] "
+              "[--caveat-ok \"<line> — <reason>\" ...] [--model M] [--scope S]\n"
+              "       bin/gate-stamp <gate> <path> <VERDICT> --from-agent <agent-id> [...]\n"
+              "(options may come anywhere; --caveat-ok is repeatable"
+              + ("; --from-agent replaces the excerpt" if agent is not None else "") + ")",
+              file=sys.stderr)
         return 2
-    return stamp(root, *argv, kind=kind, caveat_ok=caveat_ok)
+    gate, path, verdict = argv[:3]
+    return stamp(root, gate, path, verdict, argv[3] if agent is None else None, kind=kind,
+                 caveat_ok=caveat_ok, agent=agent, model=model, scope=scope)
 
 
 if __name__ == "__main__":

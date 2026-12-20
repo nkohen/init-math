@@ -1,0 +1,35 @@
+{
+  "project": {
+    "name": "Dual Congruence Project",
+    "owner": "A. Researcher",
+    "field": "number theory",
+    "research_kinds": ["theory", "experiment"],
+    "init_date": "2026-12-09"
+  },
+  "harness": "claude",
+  "harnesses": ["claude", "antigravity"],
+  "tiers_by_harness": {
+    "claude": {"strong": "opus", "worker": "sonnet"},
+    "antigravity": {"strong": "inherit", "worker": "flash"}
+  },
+  "stack": {
+    "tools": ["PARI/GP", "Python"],
+    "run_cmd": "gp -q {driver}",
+    "computer_algebra": true,
+    "research_commands": ["gp", "python3"],
+    "proof_assistant": "none"
+  },
+  "modules": {"disable": [], "enable": [], "preset": ""},
+  "seeds": {
+    "questions": [
+      {
+        "id": "Q001",
+        "sentence": "Do higher-power congruences vanish for a positive density of primes l?",
+        "answer_shapes": ["yes: positive density", "no: only finitely many primes"]
+      }
+    ],
+    "active_question": "Q001",
+    "conjectures": [],
+    "sources": []
+  }
+}

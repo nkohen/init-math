@@ -112,7 +112,7 @@ def target_problem(out: Path) -> str | None:
     out = Path(out)
     if on_wsl() and WINDOWS_DRIVE.match(out.as_posix()):
         # A project on C: is reached from a Windows-side agent session, which loads none of the
-        # project's skills, hooks, agents or settings (colleague trial on Codex, 2026-10-22).
+        # project's skills, hooks, agents or settings (early Codex trial, 2026-10-22).
         return (f"{out} is on the Windows drive. On Windows, an init-math project lives in the "
                 "Linux home folder (for example ~/research/<slug>), and the agent is started "
                 "there from an Ubuntu terminal: a session started on the Windows side, "
@@ -168,7 +168,8 @@ def check_answers(path: str, out: str | None = None) -> int:
         return 1
     by_id = {m.id: m for m in mods}
     print(json.dumps({
-        "harness": ans["harness"], "tiers": ans["tiers"],
+        "harness": ans["harness"], "harnesses": ans["harnesses"],
+        "tiers": ans["tiers"], "tiers_by_harness": ans["tiers_by_harness"],
         "modules_on": sorted(i for i, v in on.items() if v and i != "core"),
         "modules_off": sorted(i for i, v in on.items() if not v),
         "modules_off_why": {i: _why_off(by_id[i], ans) for i, v in sorted(on.items()) if not v},
@@ -284,21 +285,44 @@ def create(answers: str, out: Path, run_selftest: bool = True) -> int:
 
 def next_steps(ans: dict, report: dict, out: Path) -> str:
     on = set(report["modules_on"])
-    prog = "codex" if ans["harness"] == "codex" else "claude"
+    harnesses = ans.get("harnesses") or [ans["harness"]]
+    qout = shlex.quote(str(out))
     s = [f"\nCreated {ans['project']['name']} in {out}", "", "Next steps:"]
-    s.append(f"1. Leave this session (type /exit), then start the agent in the new project:\n"
-             f"       cd {shlex.quote(str(out))}\n       {prog}\n"
-             "   Always start it in that folder. Started anywhere else, this session included, "
-             "the agent works without the project's skills, automatic checks, reviewers and "
-             "model settings, and nothing says so.")
-    if ans["harness"] == "codex":
+    if harnesses == ["codex"]:
+        s.append(f"1. Leave this session (type /exit), then start Codex in the new project:\n"
+                 f"       cd {qout}\n       codex\n"
+                 "   Always start it in that folder. Started anywhere else, this session included, "
+                 "the agent works without the project's skills, automatic checks, reviewers and "
+                 "model settings, and nothing says so.")
         s.append("2. Codex asks whether to trust the folder: say yes. Then type /hooks and trust "
                  "the project's hooks (Codex skips hooks you have not trusted).")
+        ask = ('type $getting-started (Codex runs a skill when you type $ and its name; '
+               '/skills lists them)')
+    elif harnesses == ["antigravity"]:
+        s.append(f"1. Leave this session, then start Google Antigravity in the new project:\n"
+                 f"       cd {qout}\n       agy\n"
+                 "   or open that folder directly in the Antigravity App or IDE (File > Open Folder).\n"
+                 "   Always open that folder itself. Started anywhere else, the agent works without "
+                 "the project's skills, automatic checks, reviewers and model settings.")
+        s.append("2. Choose your strongest model in the Antigravity UI or `agy --model` "
+                 "(reviewers use `model: inherit` so they match your chosen session model).")
+        ask = 'say "run the getting-started skill"'
+    elif len(harnesses) > 1:
+        s.append(f"1. Leave this session, then start your agent in the new project ({out}):\n"
+                 f"   - Claude Code:  cd {qout} && claude\n"
+                 f"   - Antigravity:  cd {qout} && agy   (or open {out} in the Antigravity App / IDE)\n"
+                 "   Always open that project folder itself.")
+        s.append("2. Claude Code asks whether to trust the folder (say yes). In Antigravity, choose "
+                 "your strongest model (reviewers inherit it).")
+        ask = 'type /getting-started (Claude Code) or say "run the getting-started skill" (Antigravity)'
     else:
+        s.append(f"1. Leave this session (type /exit), then start the agent in the new project:\n"
+                 f"       cd {qout}\n       claude\n"
+                 "   Always start it in that folder. Started anywhere else, this session included, "
+                 "the agent works without the project's skills, automatic checks, reviewers and "
+                 "model settings, and nothing says so.")
         s.append("2. Claude Code asks whether to trust the folder: say yes.")
-    ask = ("type /getting-started" if ans["harness"] != "codex"
-           else 'type $getting-started (Codex runs a skill when you type $ and its name; '
-                '/skills lists them)')
+        ask = "type /getting-started"
     s.append(f"3. Then {ask} and the agent walks you through the first session, one step at "
              "a time: a check that the session loaded the project (bin/doctor), the question to "
              "start on, and your sources. If the agent does not know the getting-started skill, "
@@ -315,7 +339,7 @@ def next_steps(ans: dict, report: dict, out: Path) -> str:
         n += 1
     if report["hooks_skipped"]:
         s.append(f"\n{len(report['hooks_skipped'])} hook registration(s) do not apply to "
-                 f"{ans['harness']}; see docs/init-report.json.")
+                 f"{', '.join(harnesses)}; see docs/init-report.json.")
     return "\n".join(s)
 
 

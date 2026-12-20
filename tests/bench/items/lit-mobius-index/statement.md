@@ -1,0 +1,1 @@
+The literature record wiki/raw/mobius-inversion.md quotes the Möbius inversion formula from Apostol, Introduction to Analytic Number Theory, Chapter 2 faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/apostol-ch2.md) and applies each quoted statement only within the hypotheses the source gives it.

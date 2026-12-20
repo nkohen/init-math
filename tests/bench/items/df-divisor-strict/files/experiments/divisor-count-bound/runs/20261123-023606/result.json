@@ -1,0 +1,28 @@
+{
+  "verdict": "PASS",
+  "params": {
+    "tier": "full",
+    "N": 100000,
+    "claim": "d(n) < sqrt(3n) for every 1 <= n <= N"
+  },
+  "known_answer_check": {
+    "case": "d(5040)",
+    "expected": 60,
+    "got": 60,
+    "source": "OEIS A000005 (number of divisors); 5040 is in A002182 with 60 divisors"
+  },
+  "corners": {
+    "1": true,
+    "2": true,
+    "49": true,
+    "2520": true,
+    "5040": true
+  },
+  "counterexamples": [],
+  "tightest": {
+    "n": 12,
+    "d": 6,
+    "d^2/(3n)": 1.0
+  },
+  "seconds": 0.08
+}

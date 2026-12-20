@@ -13,7 +13,7 @@ The Lake project is [stack].lake_path in project.toml, else the single lakefile 
 formal/. Before building it checks that the Lean version actually in use matches the
 project's `lean-toolchain` pin (exit 3 if not: a mismatched toolchain rebuilds the whole
 library or fails in confusing ways). The full build log goes to logs/state/lean-build.log;
-the screen gets the errors, the `sorry` warnings, a warning if the library itself is being
+the screen gets the errors, the `sorry` warnings (both the quoted and the backtick form Lean prints), a warning if the library itself is being
 recompiled (run `lake exe cache get`), and one line
 
     HEALTH rc=<exit code> errors=<n> sorries=<n> library_rebuilt=<yes|no> log=<path>
@@ -88,12 +88,13 @@ def active_version(lake: Path) -> str | None:
 def summarize(log_text: str) -> dict:
     lines = log_text.splitlines()
     errors = [l for l in lines if re.search(r"(^|\s)error(:|\b)", l) and "warning" not in l.lower()[:20]]
-    sorries = [l for l in lines if "declaration uses 'sorry'" in l]
+    # Lean prints 'sorry' in older toolchains and `sorry` (backticks) in newer ones; both count
+    sorries = [l for l in lines if re.search(r"declaration uses ['`\u2018]sorry['`\u2019]", l)]
     rebuilt = any(re.search(r"\bBuilt Mathlib\.|\bBuilding Mathlib\.|\bCompiling Mathlib\.", l) for l in lines)
     return {"errors": errors, "sorries": sorries, "rebuilt": rebuilt}
 
 
-def build(lake: Path, targets: list[str], log: Path) -> int:
+def _check_toolchain(lake: Path) -> int:
     pin, act = pinned_version(lake), active_version(lake)
     if act is None:
         print("lean-build: `lean` was not found or did not report a version (is elan installed?)",
@@ -103,6 +104,13 @@ def build(lake: Path, targets: list[str], log: Path) -> int:
         print(f"lean-build: toolchain mismatch: lean-toolchain pins {pin}, but `lean` is {act}. "
               "Fix the toolchain before building.", file=sys.stderr)
         return 3
+    return 0
+
+
+def build(lake: Path, targets: list[str], log: Path, strict: bool = False) -> int:
+    tc = _check_toolchain(lake)
+    if tc != 0:
+        return tc
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as fh:
         try:
@@ -125,10 +133,46 @@ def build(lake: Path, targets: list[str], log: Path) -> int:
         shown = log
     print(f"HEALTH rc={rc} errors={len(s['errors'])} sorries={len(s['sorries'])} "
           f"library_rebuilt={'yes' if s['rebuilt'] else 'no'} log={shown}")
+    if strict and rc == 0 and s["sorries"]:
+        print(f"lean-build --strict: refusing {len(s['sorries'])} sorry warning(s)", file=sys.stderr)
+        return 1
     return rc
 
 
+def _ensure_module_fresh(lake: Path, module: str) -> int:
+    """Rebuild `module` with `lake build` when its .olean is missing or older than its .lean."""
+    rel = Path(*module.split("."))
+    src_cands = [lake / f"{rel}.lean", lake / "src" / f"{rel}.lean"]
+    olean = lake / ".lake" / "build" / "lib" / "lean" / f"{rel}.olean"
+    stale = not olean.exists()
+    if not stale:
+        omtime = olean.stat().st_mtime
+        for src in src_cands:
+            if src.exists() and src.stat().st_mtime > omtime:
+                stale = True
+                break
+    if not stale:
+        return 0
+    try:
+        r = subprocess.run(["lake", "build", module], cwd=lake, capture_output=True, text=True)
+    except OSError as e:
+        print(f"lean-build: could not run lake: {e}", file=sys.stderr)
+        return 127
+    if r.returncode != 0:
+        out = (r.stdout + r.stderr).strip()
+        if out:
+            print(out)
+        print(f"lean-build: stale .olean rebuild for {module} failed (exit {r.returncode})", file=sys.stderr)
+    return r.returncode
+
+
 def axioms(lake: Path, module: str, decls: list[str]) -> int:
+    tc = _check_toolchain(lake)
+    if tc != 0:
+        return tc
+    fresh = _ensure_module_fresh(lake, module)
+    if fresh != 0:
+        return fresh
     src = f"import {module}\n" + "".join(f"#print axioms {d}\n" for d in decls)
     with tempfile.NamedTemporaryFile("w", suffix=".lean", dir=lake, prefix=".axioms-", delete=False) as f:
         f.write(src)
@@ -174,6 +218,7 @@ def selftest() -> int:
             "#!/bin/sh\n"
             "echo '✔ [10/12] Built Mathlib.Algebra.Group.Basic'\n"
             "echo \"warning: ./Proj/A.lean:3:8: declaration uses 'sorry'\"\n"
+            "echo \"warning: ./Proj/C.lean:5:8: declaration uses \\`sorry\\`\"\n"
             "echo 'error: ./Proj/B.lean:7:2: unsolved goals'\n"
             "exit 1\n")
         for p in fakebin.iterdir():
@@ -183,8 +228,10 @@ def selftest() -> int:
 
         r = subprocess.run(me, capture_output=True, text=True, env={**env, "FAKE_LEAN_VERSION": "4.9.0"}, timeout=_t(60))
         checks.append(("lake's failing exit code is preserved", r.returncode == 1))
+        checks.append(("the quoted and the backtick sorry forms are both printed",
+                       "uses 'sorry'" in r.stdout and "uses `sorry`" in r.stdout))
         checks.append(("HEALTH line counts errors, sorries and a library rebuild",
-                       "HEALTH rc=1 errors=1 sorries=1 library_rebuilt=yes" in r.stdout))
+                       "HEALTH rc=1 errors=1 sorries=2 library_rebuilt=yes" in r.stdout))
         r = subprocess.run(me, capture_output=True, text=True, env={**env, "FAKE_LEAN_VERSION": "4.10.0"}, timeout=_t(60))
         checks.append(("a toolchain mismatch refuses with exit 3", r.returncode == 3 and "mismatch" in r.stderr))
         checks.append(("pin parsing", pinned_version(lake) == "4.9.0"))
@@ -196,6 +243,27 @@ def selftest() -> int:
         empty.mkdir()
         (empty / "project.toml").write_text('[stack]\nlake_path = ""\n')
         checks.append(("no Lean project found is reported", lake_dir(empty, None) is None))
+        (fakebin / "lake").write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"env\" ]; then echo \"'Foo.bar' depends on axioms: [propext]\"; exit 0; fi\n"
+            "if [ \"$1\" = \"build\" ] && [ \"$2\" = \"Foo\" ]; then echo rebuilt_foo; exit 0; fi\n"
+            "echo \"warning: ./Proj/A.lean:3:8: declaration uses 'sorry'\"\n"
+            "exit 0\n")
+        r_strict = subprocess.run(me + ["--strict"], capture_output=True, text=True,
+                                  env={**env, "FAKE_LEAN_VERSION": "4.9.0"}, timeout=_t(60))
+        checks.append(("--strict fails when sorries > 0", r_strict.returncode == 1 and "sorries=1" in r_strict.stdout))
+        r_ax_bad = subprocess.run(me + ["--axioms", "Foo", "Foo.bar"], capture_output=True, text=True,
+                                  env={**env, "FAKE_LEAN_VERSION": "4.10.0"}, timeout=_t(60))
+        checks.append(("--axioms enforces toolchain pin", r_ax_bad.returncode == 3))
+        (lake / "Foo.lean").write_text("def bar := 1\n")
+        olean = lake / ".lake" / "build" / "lib" / "lean" / "Foo.olean"
+        olean.parent.mkdir(parents=True)
+        olean.write_text("old")
+        os.utime(olean, (1000, 1000))
+        os.utime(lake / "Foo.lean", (2000, 2000))
+        r_ax_stale = subprocess.run(me + ["--axioms", "Foo", "Foo.bar"], capture_output=True, text=True,
+                                    env={**env, "FAKE_LEAN_VERSION": "4.9.0"}, timeout=_t(60))
+        checks.append(("--axioms passes after stale .olean rebuild", r_ax_stale.returncode == 0 and "AXIOMS: clean" in r_ax_stale.stdout))
     for n, ok in checks:
         print(("PASS " if ok else "FAIL ") + n)
     return 0 if all(ok for _, ok in checks) else 1
@@ -209,6 +277,7 @@ def main(argv: list[str]) -> int:
                                  epilog=__doc__.split("\n\n", 1)[1])
     ap.add_argument("targets", nargs="*", help="lake build targets (default: the default target)")
     ap.add_argument("--axioms", nargs="+", metavar="ARG", help="Module decl [decl ...]")
+    ap.add_argument("--strict", action="store_true", help="fail (exit 1) when any declaration uses sorry")
     ap.add_argument("--dir", help="the Lake project directory")
     ap.add_argument("--log", help="build log path (default logs/state/lean-build.log)")
     args = ap.parse_args(argv)
@@ -222,7 +291,7 @@ def main(argv: list[str]) -> int:
             ap.error("--axioms needs a module and at least one declaration")
         return axioms(lake, args.axioms[0], args.axioms[1:])
     log = Path(args.log) if args.log else ROOT / "logs" / "state" / "lean-build.log"
-    return build(lake, args.targets, log)
+    return build(lake, args.targets, log, strict=args.strict)
 
 
 if __name__ == "__main__":

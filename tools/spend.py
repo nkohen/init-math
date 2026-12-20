@@ -4,8 +4,9 @@
     python3 tools/spend.py extract DIR [DIR ...] --label NAME --out LEDGER.jsonl
     python3 tools/spend.py report LEDGER [LEDGER ...] [--by agent,model] [--prices FILE]
                                   [--set MODEL.FIELD=VALUE ...] [--since YYYY-MM-DD]
+                                  [--unit usd|quota|both]
     python3 tools/spend.py whatif LEDGER [LEDGER ...] --move AGENT=MODEL [...] [--prices FILE]
-                                  [--set ...] [--ratio-sweep]
+                                  [--set ...] [--ratio-sweep] [--unit usd|quota|both]
     python3 tools/spend.py bench RESULTS.jsonl [...] --base REVIEWER:ARM [--prices FILE] [--set ...]
 
 `extract` reads Claude Code session logs (a `~/.claude/projects/<dir>` folder: the main
@@ -135,9 +136,39 @@ def load_prices(path: Path, sets: list[str]) -> dict:
     p = tomllib.loads(path.read_text(encoding="utf-8"))
     for s in sets:
         key, val = s.split("=", 1)
-        model, field = key.rsplit(".", 1)
-        p["models"].setdefault(model, {})[field] = float(val)
+        if key.startswith("quota."):
+            _, harness, rest = key.split(".", 2)
+            model, field = rest.rsplit(".", 1)
+            entry = p.setdefault("quota", {}).setdefault(harness, {}).setdefault(model, {})
+            entry[field] = float(val) if field == "pct_per_usd" else val
+        else:
+            model, field = key.rsplit(".", 1)
+            p["models"].setdefault(model, {})[field] = float(val)
     return p
+
+
+def quota_entry(model: str, prices: dict, harness: str | None = None) -> dict | None:
+    """Look up `[quota.<harness>.<model>]` in `prices`, or None if absent."""
+    quota = prices.get("quota") or {}
+    if harness and isinstance(quota.get(harness), dict) and model in quota[harness]:
+        return quota[harness][model]
+    order = ["claude"] + [h for h in sorted(quota) if h != "claude"] if model.startswith("claude") else sorted(quota)
+    for h in order:
+        tbl = quota.get(h)
+        if isinstance(tbl, dict) and model in tbl:
+            return tbl[model]
+    return None
+
+
+def quota_of(row: dict, prices: dict, model: str | None = None) -> tuple[float | None, str, str]:
+    """Return `(quota_pct, bucket, status)` for one row; unmeasured models yield `(None, bucket, 'unmeasured')`."""
+    m = model or row["model"]
+    qe = quota_entry(m, prices, row.get("harness"))
+    if qe is None or qe.get("status") != "measured" or not qe.get("pct_per_usd"):
+        bucket = (qe or {}).get("bucket") or "unmeasured"
+        return None, bucket, "unmeasured"
+    usd = sum(price_of(row, prices, m).values())
+    return usd * float(qe["pct_per_usd"]), qe.get("bucket") or "main", "measured"
 
 
 def price_of(row: dict, prices: dict, model: str | None = None) -> dict:
@@ -168,58 +199,180 @@ def table(head: list[str], body: list[list]) -> str:
     return "\n".join([fmt(cells[0]), fmt(["-" * x for x in w])] + [fmt(r) for r in cells[1:]])
 
 
-def report(rows: list[dict], by: list[str], prices: dict) -> str:
-    agg: dict[tuple, dict] = defaultdict(lambda: defaultdict(float))
+def report(rows: list[dict], by: list[str], prices: dict, unit: str = "usd") -> str:
+    if unit == "usd":
+        agg: dict[tuple, dict] = defaultdict(lambda: defaultdict(float))
+        for r in rows:
+            key = tuple(r[b] for b in by)
+            a = agg[key]
+            a["calls"] += 1
+            for c, usd in price_of(r, prices).items():
+                a[c] += r[c]
+                a["usd_" + c] += usd
+        total = sum(sum(a["usd_" + c] for c in CLASSES) for a in agg.values()) or 1.0
+        body = []
+        for key, a in sorted(agg.items(), key=lambda kv: -sum(kv[1]["usd_" + c] for c in CLASSES)):
+            usd = sum(a["usd_" + c] for c in CLASSES)
+            body.append([" / ".join(map(str, key)), int(a["calls"]), usd, f"{100 * usd / total:.1f}%",
+                         f"{100 * a['usd_cache_read'] / (usd or 1):.0f}%",
+                         f"{100 * a['usd_output'] / (usd or 1):.0f}%",
+                         round(a["cache_read"] / 1e6, 1), round(a["output"] / 1e6, 2)])
+        head = [" / ".join(by), "calls", "usd", "share", "usd:read", "usd:out", "Mtok read", "Mtok out"]
+        low = sum(sum(price_of(r, prices).values()) for r in rows if r.get("low_output"))
+        note = (f"\n{low:,.2f} USD of it from subagent rows whose output is undercounted (LOW_OUTPUT): "
+                "those agents cost more than shown" if low else "")
+        return (table(head, body) + f"\n\ntotal {total:,.2f} USD at {prices.get('as_of', '?')} prices"
+                + " (calls = API requests)" + note)
+
+    agg_q: dict[tuple, dict] = {}
+    buckets: dict[str, float] = defaultdict(float)
+    unmeasured: set[str] = set()
+    unpriced: set[str] = set()
+    low = 0.0
     for r in rows:
         key = tuple(r[b] for b in by)
-        a = agg[key]
+        a = agg_q.setdefault(key, {"calls": 0, "usd": 0.0, "quota": 0.0, "measured": 0,
+                                   "buckets": set(), "cache_read": 0.0, "output": 0.0})
         a["calls"] += 1
-        for c, usd in price_of(r, prices).items():
-            a[c] += r[c]
-            a["usd_" + c] += usd
-    total = sum(sum(a["usd_" + c] for c in CLASSES) for a in agg.values()) or 1.0
+        a["cache_read"] += r["cache_read"]
+        a["output"] += r["output"]
+        if unit == "both":
+            if r["model"] in prices.get("models", {}):
+                u = sum(price_of(r, prices).values())
+                a["usd"] += u
+                if r.get("low_output"):
+                    low += u
+            else:
+                unpriced.add(r["model"])
+        q_pct, bucket, status = quota_of(r, prices)
+        if status == "measured" and q_pct is not None:
+            a["quota"] += q_pct
+            a["measured"] += 1
+            a["buckets"].add(bucket)
+            buckets[bucket] += q_pct
+        else:
+            unmeasured.add(r["model"])
+    total_usd = sum(a["usd"] for a in agg_q.values()) or 1.0
+    total_q = sum(buckets.values())
+    q_denom = total_q or 1.0
+    sort_key = (lambda kv: (-kv[1]["usd"], -kv[1]["quota"], kv[0])) if unit == "both" else (lambda kv: (-kv[1]["quota"], kv[0]))
     body = []
-    for key, a in sorted(agg.items(), key=lambda kv: -sum(kv[1]["usd_" + c] for c in CLASSES)):
-        usd = sum(a["usd_" + c] for c in CLASSES)
-        body.append([" / ".join(map(str, key)), int(a["calls"]), usd, f"{100 * usd / total:.1f}%",
-                     f"{100 * a['usd_cache_read'] / (usd or 1):.0f}%",
-                     f"{100 * a['usd_output'] / (usd or 1):.0f}%",
-                     round(a["cache_read"] / 1e6, 1), round(a["output"] / 1e6, 2)])
-    head = [" / ".join(by), "calls", "usd", "share", "usd:read", "usd:out", "Mtok read", "Mtok out"]
-    low = sum(sum(price_of(r, prices).values()) for r in rows if r.get("low_output"))
-    note = (f"\n{low:,.2f} USD of it from subagent rows whose output is undercounted (LOW_OUTPUT): "
-            "those agents cost more than shown" if low else "")
-    return (table(head, body) + f"\n\ntotal {total:,.2f} USD at {prices.get('as_of', '?')} prices"
-            + " (calls = API requests)" + note)
+    for key, a in sorted(agg_q.items(), key=sort_key):
+        b_label = ",".join(sorted(a["buckets"])) if a["buckets"] else "unmeasured"
+        q_cell: float | str = a["quota"] if a["measured"] else "unmeasured"
+        if unit == "quota":
+            q_share = f"{100 * a['quota'] / q_denom:.1f}%" if a["measured"] else "-"
+            body.append([" / ".join(map(str, key)), int(a["calls"]), q_cell, q_share, b_label])
+        else:
+            body.append([" / ".join(map(str, key)), int(a["calls"]), a["usd"],
+                         f"{100 * a['usd'] / total_usd:.1f}%", q_cell, b_label,
+                         round(a["cache_read"] / 1e6, 1), round(a["output"] / 1e6, 2)])
+    if unit == "quota":
+        head = [" / ".join(by), "calls", "quota%", "share", "bucket"]
+        foot = [f"\ntotal {total_q:,.2f} quota% (calls = API requests)"]
+    else:
+        head = [" / ".join(by), "calls", "usd", "share", "quota%", "bucket", "Mtok read", "Mtok out"]
+        foot = [f"\ntotal {sum(a['usd'] for a in agg_q.values()):,.2f} USD at {prices.get('as_of', '?')} prices "
+                f"(calls = API requests); total quota {total_q:,.2f}%"]
+    if buckets:
+        foot.append("buckets: " + ", ".join(f"{b} {v:,.2f}%" for b, v in sorted(buckets.items())))
+    if unmeasured:
+        foot.append("unmeasured models (not equated to USD): " + ", ".join(sorted(unmeasured)))
+    if unpriced:
+        foot.append("unpriced models (excluded from USD): " + ", ".join(sorted(unpriced)))
+    if low:
+        foot.append(f"{low:,.2f} USD of it from subagent rows whose output is undercounted (LOW_OUTPUT): "
+                    "those agents cost more than shown")
+    return table(head, body) + "\n" + "\n".join(foot)
 
 
-def whatif(rows: list[dict], moves: dict[str, str], prices: dict, sweep: bool) -> str:
-    before = after = 0.0
-    moved = defaultdict(lambda: [0.0, 0.0, defaultdict(float)])
+def whatif(rows: list[dict], moves: dict[str, str], prices: dict, sweep: bool, unit: str = "usd") -> str:
+    if unit == "usd":
+        before = after = 0.0
+        moved = defaultdict(lambda: [0.0, 0.0, defaultdict(float)])
+        for r in rows:
+            b = sum(price_of(r, prices).values())
+            before += b
+            tgt = moves.get(r["agent"]) if r["kind"] == "message" else None
+            if tgt:
+                a = sum(price_of(r, prices, tgt).values())
+                m = moved[r["agent"]]
+                m[0] += b
+                m[1] += a
+                for c in CLASSES:
+                    m[2][c] += r[c]
+            else:
+                a = b
+            after += a
+        lines = [f"all calls: {before:,.2f} -> {after:,.2f} USD ({100 * (after - before) / (before or 1):+.1f}%)",
+                 "same tokens assumed for moved calls (see the module docstring)"]
+        for agent, (b, a, tok) in sorted(moved.items()):
+            lines.append(f"  {agent} -> {moves[agent]}: {b:,.2f} -> {a:,.2f} USD")
+            if sweep:
+                # The move pays iff the token-weighted price of the target stays under the current
+                # spend. Scale the target's whole price vector by s; break-even s* = b / a.
+                lines.append(f"    pays while the target's prices are under {b / (a or 1):.2f}x the table's "
+                             f"(all classes scaled together); token mix: "
+                             + ", ".join(f"{c} {tok[c] / 1e6:.1f}M" for c in CLASSES))
+        return "\n".join(lines)
+
+    lines: list[str] = []
+    if unit == "both":
+        lines.append(whatif(rows, moves, prices, sweep, unit="usd"))
+    before_q = after_q = 0.0
+    before_buckets: dict[str, float] = defaultdict(float)
+    after_buckets: dict[str, float] = defaultdict(float)
+    moved_q: dict[str, dict] = {}
+    unmeasured: set[str] = set()
     for r in rows:
-        b = sum(price_of(r, prices).values())
-        before += b
+        bq, b_bucket, b_status = quota_of(r, prices)
+        if b_status != "measured" or bq is None:
+            unmeasured.add(r["model"])
         tgt = moves.get(r["agent"]) if r["kind"] == "message" else None
         if tgt:
-            a = sum(price_of(r, prices, tgt).values())
-            m = moved[r["agent"]]
-            m[0] += b
-            m[1] += a
+            aq, a_bucket, a_status = quota_of(r, prices, tgt)
+            if a_status != "measured" or aq is None:
+                unmeasured.add(tgt)
+            m = moved_q.setdefault(r["agent"], {"before": 0.0, "after": 0.0, "unmeasured": False,
+                                                 "b_buckets": set(), "a_buckets": set(),
+                                                 "tok": defaultdict(float)})
+            if b_status == "measured" and bq is not None and a_status == "measured" and aq is not None:
+                m["before"] += bq
+                m["after"] += aq
+                m["b_buckets"].add(b_bucket)
+                m["a_buckets"].add(a_bucket)
+            else:
+                m["unmeasured"] = True
             for c in CLASSES:
-                m[2][c] += r[c]
+                m["tok"][c] += r[c]
         else:
-            a = b
-        after += a
-    lines = [f"all calls: {before:,.2f} -> {after:,.2f} USD ({100 * (after - before) / (before or 1):+.1f}%)",
-             "same tokens assumed for moved calls (see the module docstring)"]
-    for agent, (b, a, tok) in sorted(moved.items()):
-        lines.append(f"  {agent} -> {moves[agent]}: {b:,.2f} -> {a:,.2f} USD")
-        if sweep:
-            # The move pays iff the token-weighted price of the target stays under the current
-            # spend. Scale the target's whole price vector by s; break-even s* = b / a.
-            lines.append(f"    pays while the target's prices are under {b / (a or 1):.2f}x the table's "
-                         f"(all classes scaled together); token mix: "
-                         + ", ".join(f"{c} {tok[c] / 1e6:.1f}M" for c in CLASSES))
+            aq, a_bucket, a_status = bq, b_bucket, b_status
+        if b_status == "measured" and bq is not None:
+            before_q += bq
+            before_buckets[b_bucket] += bq
+        if a_status == "measured" and aq is not None:
+            after_q += aq
+            after_buckets[a_bucket] += aq
+    lines.append(f"all measured calls (quota): {before_q:,.2f} -> {after_q:,.2f} quota% "
+                 f"({100 * (after_q - before_q) / (before_q or 1):+.1f}%)")
+    if unit == "quota":
+        lines.append("same tokens assumed for moved calls (see the module docstring)")
+    all_b = sorted(set(before_buckets) | set(after_buckets))
+    if all_b:
+        lines.append("buckets: " + ", ".join(
+            f"{b} {before_buckets.get(b, 0.0):,.2f}% -> {after_buckets.get(b, 0.0):,.2f}%" for b in all_b))
+    for agent, m in sorted(moved_q.items()):
+        if m["unmeasured"]:
+            lines.append(f"  {agent} -> {moves[agent]}: unmeasured (not equated to USD)")
+        else:
+            bb = ",".join(sorted(m["b_buckets"]))
+            ab = ",".join(sorted(m["a_buckets"]))
+            lines.append(f"  {agent} -> {moves[agent]}: {m['before']:,.2f} -> {m['after']:,.2f} quota% ({bb} -> {ab})")
+            if sweep:
+                lines.append(f"    pays in quota while {moves[agent]}'s quota weight stays under "
+                             f"{m['before'] / (m['after'] or 1):.2f}x the table's")
+    if unmeasured:
+        lines.append("unmeasured models (not equated to USD): " + ", ".join(sorted(unmeasured)))
     return "\n".join(lines)
 
 
@@ -287,6 +440,7 @@ def main() -> int:
         p.add_argument("--prices", type=Path, default=PRICES)
         p.add_argument("--set", action="append", default=[])
         p.add_argument("--since")
+        p.add_argument("--unit", choices=("usd", "quota", "both"), default="usd")
         if name == "report":
             p.add_argument("--by", default="agent")
         else:
@@ -310,9 +464,9 @@ def main() -> int:
     rows = read_ledgers(a.ledgers, a.since)
     prices = load_prices(a.prices, a.set)
     if a.cmd == "report":
-        print(report(rows, a.by.split(","), prices))
+        print(report(rows, a.by.split(","), prices, unit=a.unit))
     else:
-        print(whatif(rows, dict(m.split("=", 1) for m in a.move), prices, a.ratio_sweep))
+        print(whatif(rows, dict(m.split("=", 1) for m in a.move), prices, a.ratio_sweep, unit=a.unit))
     return 0
 
 

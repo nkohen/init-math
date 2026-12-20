@@ -1,0 +1,60 @@
+---
+paper: <paper-slug>
+approved:            # {{owner}}'s words and the date, once {{owner}} approves; never filled otherwise
+budget-words:        # the prose word budget (bin/prose-words), set from the load-bearing steps and figures
+---
+# Spine: <the chapter or section>
+
+<!-- Copy to writeups/<paper-slug>/spine.md and set the README's `spine:` line to it once
+     approved. The pipeline: docs/discipline/exposition.md ("The writing pipeline"). The
+     rules it is checked against: docs/discipline/style-guide.md. -->
+
+## Reader
+
+Who the write-up is for, and what they already know well.
+
+Background facts this reader lacks and the chapter uses (each is stated in the chapter, in a
+sentence, before the first step that rests on it):
+- <fact>
+
+## Goals
+
+- Chapter: <the one question the chapter answers>
+- Section <n>: <the question this section answers>
+
+## Path
+
+One row per definition, lemma, step or example, in reading order. `main`: the current goal's
+proof, or the reader's understanding of why it holds, uses it. `aside`: it goes to its place
+(statement, caveat list, technical notes, companion reference).
+
+| item | kind | mark | place (asides) | used by | proof map |
+|---|---|---|---|---|---|
+| | | main | | | maps/<result>.md |
+
+## Proof styles
+
+- <result>: <style> — <why it is the simplest for this proof, one line>
+
+## Figures
+
+- <figure>: <what the reader sees in it>
+
+## Not covered here
+
+What the chapter leaves to the companion reference, as its closing paragraph will say.
+
+## Self-check against the structure rules (style guide, section 1)
+
+One line per rule: how the spine meets it, or the item that breaks it and the fix.
+
+1. One goal at a time, shown by a question:
+2. The minimum to reach the current result:
+3. Headings describe content (list each planned heading; none names only its role, such as
+   "The theorem" or "The setting"):
+4. No section for a bare theorem:
+5. The overview is a minor heading:
+6. The overview prepares and does not convince:
+7. The overview and the proof are separate:
+8. No lemma that is the whole proof:
+9. Asides in their places:

@@ -94,6 +94,25 @@ status: {status}
 # C001: every graph in the family has a perfect matching
 """
 
+KR = """---
+object: perfect matchings
+ids: none
+---
+# Perfect matchings
+
+## Results
+
+### R1. Every graph in the family has a perfect matching
+- **kind:** proved
+- **scope:** the family, all n
+- **source:** Hall, Matchings, 1935 . Theorem 2 . accessed 2026-11-22
+- **read:** {read}
+{extra}
+### {head}R2. A weaker statement
+- **kind:** observed
+- **read:** firsthand
+"""
+
 NOTE = """# Notes
 
 Lemma 1. The sum of the degrees is even.
@@ -110,6 +129,16 @@ paths = ["writeups/*/README.md"]
 status = ["release", "submitted"]
 require_on = "root"
 gates = ["provenance", "expositor", "cold-reader"]
+"""
+
+# The pipeline rule: a README naming a spine also needs the structure-editor.
+SPINE_RULE = """
+[[gates.rules]]
+paths = ["writeups/*/README.md"]
+status = ["release", "submitted"]
+when = '^spine:\\s*[^\\s#]'
+require_on = "root"
+gates = ["structure-editor"]
 """
 
 PAPER_README = """---
@@ -189,7 +218,8 @@ class CommitGate(unittest.TestCase):
                     if not k.startswith("GIT_") and k not in (
                         "GATE_OK", "HOOKS_QUIET", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
                         "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")}
-        self.env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        self.env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                         "GATE_STAMP_TRANSCRIPTS": str(self.root / "no-transcripts")})
         self.git("init", "-q")
         for k, v in (("user.name", "Test"), ("user.email", "test@example.org"),
                      ("commit.gpgsign", "false")):
@@ -248,9 +278,9 @@ class CommitGate(unittest.TestCase):
         t = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S") + timedelta(seconds=seconds)
         return t.strftime("%Y-%m-%dT%H:%M:%S")
 
-    def stamp(self, gate, rel, verdict, kind="review"):
+    def stamp(self, gate, rel, verdict, kind="review", text=None):
         ex = self.root / "excerpt.txt"
-        ex.write_text(f"Verdict: {verdict}\n")
+        ex.write_text(text or f"Verdict: {verdict}\nChecked all claims and steps against the cited text.\n")
         return subprocess.run([sys.executable, str(self.root / "bin" / "gate-stamp"), "--kind", kind,
                                gate, rel, verdict, str(ex)], cwd=self.root, capture_output=True,
                               text=True, env=self.env, timeout=60)
@@ -489,6 +519,34 @@ class CommitGate(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("needs a passing claim-auditor review", r.stderr)
 
+    # 2a''. a failing claim-auditor reply whose every issue is minor is recorded as passing
+    # ([gates] minors_only_pass); one with a major issue is not
+    def test_minors_only_auditor_reply_passes_the_gate(self):
+        rel = self.flip()
+        self.dispatch("claim-auditor", rel, ts="2026-01-01T00:00:00")
+        self.dispatch("red-team", rel)
+        self.assertEqual(self.stamp("red-team", rel, "SURVIVED").returncode, 0)
+        reply = ("Reviewed: {rel}\n\n**Verdict: OVER-CLAIMED.** Every issue is minor; none is "
+                 "major.\n\n1. **l.5, the status line** — {sev}. It omits the range checked.\n"
+                 "   - Fix: add \"for n < 50\".\n2. **l.9, a citation** (minor). The page number "
+                 "is missing.\n")
+        r = self.stamp("claim-auditor", rel, "OVER-CLAIMED",
+                       text=reply.format(rel=rel, sev="major").replace("none is major", "one is major"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not passing", r.stdout)
+        r = self.commit("promote")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("needs a passing claim-auditor review", r.stderr)
+        self.dispatch("claim-auditor", rel, ts=self.later(self.last_stamp_ts()))
+        r = self.stamp("claim-auditor", rel, "OVER-CLAIMED", text=reply.format(rel=rel, sev="minor"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("recorded as passing", r.stdout)
+        self.assertIn("held: 2 minor point(s)", r.stdout)
+        row = json.loads((self.root / ".gates" / "stamps.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((row["verdict"], row["pass"], row.get("minors_only")), ("OVER-CLAIMED", True, True))
+        r = self.commit("promote")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     # 2a'. a failing referee review counts as passed only when the severity-check passed the
     # same content
     def test_overruled_review(self):
@@ -503,19 +561,38 @@ class CommitGate(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)  # no failing referee review to overrule
         self.assertIn("needs a passing proof-referee review", r.stderr)
         self.assertEqual(self.stamp("proof-referee", rel, "NEEDS-WORK").returncode, 0)
+        # An earlier severity-check NO-MAJOR does not pre-overrule a newer NEEDS-WORK.
+        r = self.commit("proof")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("needs a passing proof-referee review", r.stderr)
+        # Stamping severity-check NO-MAJOR after NEEDS-WORK overrules it.
+        self.assertEqual(self.stamp("severity-check", rel, "NO-MAJOR").returncode, 0)
         check = [sys.executable, str(self.root / "bin" / "gate-stamp"), "--check", "proof-referee", rel]
         self.assertEqual(subprocess.run(check, cwd=self.root, env=self.env).returncode, 0)
         r = self.commit("proof")
         self.assertEqual(r.returncode, 0, r.stderr)
-        # a MAJOR-STANDS ruling does not
+        # A subsequent MAJOR-STANDS invalidates the prior NO-MAJOR on the same content.
         self.note.write_text(NOTE.replace("contributes 2", "adds 2"))
         self.git("add", "-A")
         for gate in ("proof-referee", "claim-auditor", "severity-check"):
             self.dispatch(gate, rel)
         self.assertEqual(self.stamp("claim-auditor", rel, "SOUND").returncode, 0)
         self.assertEqual(self.stamp("proof-referee", rel, "NEEDS-WORK").returncode, 0)
+        self.assertEqual(self.stamp("severity-check", rel, "NO-MAJOR").returncode, 0)
         self.assertEqual(self.stamp("severity-check", rel, "MAJOR-STANDS").returncode, 0)
         r = self.commit("proof")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("proof-referee", r.stderr)
+
+    def test_later_fail_invalidates_prior_pass(self):
+        rel = "wiki/note.md"
+        self.note.write_text(NOTE.replace("contributes 2", "contributes two"))
+        self.git("add", "-A")
+        for gate, verdict in (("claim-auditor", "SOUND"), ("proof-referee", "CLEAN")):
+            self.dispatch(gate, rel)
+            self.assertEqual(self.stamp(gate, rel, verdict).returncode, 0)
+        self.assertEqual(self.stamp("proof-referee", rel, "NEEDS-WORK").returncode, 0)
+        r = self.commit("later fail after pass")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("proof-referee", r.stderr)
 
@@ -544,7 +621,8 @@ class CommitGate(unittest.TestCase):
         self.assertIn("proof-referee", r.stderr)
         self.assertIn("red-team", r.stderr)
         self.assertIn("needs a passing claim-auditor last look", r.stderr)
-        self.conj.write_text(CONJ.format(status="proved") + "settled-by: known-results/hall.md\n")
+        self.known("hall.md", "firsthand")
+        self.conj.write_text(CONJ.format(status="proved") + "settled-by: known-results/hall.md#R1\n")
         self.git("add", "--", str(self.conj))
         r = self.commit("proved by citation")
         self.assertNotEqual(r.returncode, 0)
@@ -555,6 +633,62 @@ class CommitGate(unittest.TestCase):
         self.assertEqual(self.stamp("claim-auditor", rel, "SOUND").returncode, 0)
         r = self.commit("proved by citation")
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def known(self, name, read, extra="", head=""):
+        d = self.root / "wiki" / "known-results"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(KR.format(read=read, extra=extra, head=head))
+        self.git("add", "--", str(d / name))
+
+    def settle(self, line):
+        self.conj.write_text(CONJ.format(status="proved") + line + "\n")
+        self.git("add", "--", str(self.conj))
+        rel = "wiki/conjectures/C001-matching.md"
+        self.dispatch("claim-auditor", rel)
+        self.assertEqual(self.stamp("claim-auditor", rel, "SOUND").returncode, 0)
+        return self.commit("proved by citation")
+
+    # 2c'. the target of `settled-by:` is checked: it must exist and be a proved result that
+    # was read firsthand or corroborated, not retired, and stated by its source's author
+    def test_settled_by_target(self):
+        r = self.settle("settled-by: known-results/nope.md")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("names no known-results file", r.stderr)
+        self.known("hall.md", "checked (by hand)")
+        r = self.settle("settled-by: known-results/hall.md#R1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not settle it", r.stderr)
+        self.known("hall.md", "firsthand", extra="- **polarity:** claimed\n")
+        r = self.settle("settled-by: known-results/hall.md#R1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("polarity", r.stderr)
+        self.known("hall.md", "firsthand", head="SUPERSEDED 2026-11-01: ")
+        r = self.settle("settled-by: known-results/hall.md#R2")
+        self.assertNotEqual(r.returncode, 0)  # R2 is only observed
+        self.assertIn("does not settle it", r.stderr)
+        r = self.settle("settled-by: known-results/hall.md#R9")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("names no entry R9", r.stderr)
+        self.known("hall.md", "firsthand not possible (paywalled)", extra="- **polarity:** stated\n")
+        r = self.settle("settled-by: known-results/hall.md#R1")
+        self.assertNotEqual(r.returncode, 0)  # a qualifier that takes the reading back
+        self.assertIn("does not settle it", r.stderr)
+        self.known("hall.md", "firsthand, in the extraction", extra="- **polarity:** stated\n")
+        r = self.settle("settled-by: known-results/hall.md#R1")
+        self.assertEqual(r.returncode, 0, r.stderr)  # the same reading as bin/wiki-check --fill
+        self.known("hall.md", "corroborated (A; B)", extra="- **polarity:** stated\n")
+        r = self.settle("settled-by: known-results/hall.md#R1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Missing #R<n> on a multi-entry file is refused.
+        r = self.settle("settled-by: known-results/hall.md")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("#R<n>", r.stderr)
+        # Untracked known-results targets are refused (must be staged or at HEAD).
+        (self.root / "wiki" / "known-results" / "untracked.md").write_text(KR.format(
+            read="firsthand", extra="- **polarity:** stated\n", head=""))
+        r = self.settle("settled-by: known-results/untracked.md#R1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("untracked", r.stderr)
 
     # 2d. a last look never stands in for a review; `proved` by our own proof needs one
     def test_last_look(self):
@@ -664,6 +798,36 @@ class CommitGate(unittest.TestCase):
             PAPER_README.format(status="release", root="paper.tex") + "More goals.\n")
         self.git("add", "-A")
         self.assertEqual(self.commit("goals").returncode, 0)
+
+    def test_spine_adds_the_structure_editor_at_release(self):
+        """A paper whose README names a spine (`spine: spine.md`) needs the structure-editor on
+        its root file at release, besides the reader reviewers; an empty `spine:` line (the
+        template's, with only a comment) does not."""
+        self.paper("draft")
+        self.assertEqual(self.commit("start the paper").returncode, 0)
+        cfg = (self.root / "project.toml").read_text().replace(
+            'provenance = ["ATTRIBUTION-CLEAN"]\n', 'provenance = ["ATTRIBUTION-CLEAN"]\n'
+            'structure-editor = ["ON-SPINE", "ON-SPINE-MINOR"]\n', 1)
+        (self.root / "project.toml").write_text(cfg + SPINE_RULE)
+        readme = self.root / "writeups" / "flows" / "README.md"
+        readme.write_text(PAPER_README.format(status="release", root="paper.tex").replace(
+            "pages:\n", "pages:\nspine:          # the approved spine, if any\n"))
+        self.git("add", "-A")
+        r = self.commit("release")
+        rel = "writeups/flows/paper.tex"
+        self.assertIn(f"{rel}: needs a passing expositor review", r.stderr)
+        self.assertNotIn("structure-editor", r.stderr)
+        readme.write_text(PAPER_README.format(status="release", root="paper.tex").replace(
+            "pages:\n", "pages:\nspine: spine.md\n"))
+        self.git("add", "-A")
+        r = self.commit("release")
+        self.assertIn(f"{rel}: needs a passing structure-editor review", r.stderr)
+        for gate, verdict in (("provenance", "ATTRIBUTION-CLEAN"), ("expositor", "READER-READY"),
+                              ("cold-reader", "SELF-CONTAINED"), ("structure-editor", "ON-SPINE-MINOR")):
+            self.dispatch(gate, rel)
+            self.assertEqual(self.stamp(gate, rel, verdict).returncode, 0)
+        r = self.commit("release")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_release_names_a_missing_root(self):
         self.paper("draft")
@@ -795,7 +959,8 @@ class CommitGate(unittest.TestCase):
         marks = hook.STATEMENT_MARKERS
         for text in ("**Lemma 2.** Let x.", "*Lemma 3*", "_Theorem 1.1._ x", "Lemma 1. The sum", "Theorem. X",
                      "Theorem 2.1: X", "- **Theorem (Hall).** X", "## Lemma 3", "### **Proposition 4** (crux)",
-                     "Corollary 1 (Hall). X", "\\begin{lemma}", "\\begin{theorem*}"):
+                     "Corollary 1 (Hall). X", "\\begin{lemma}", "\\begin{theorem*}",
+                     "**Definition 1.** X", "Assumption 2. Y", "**Conjecture 3.** Z", "\\begin{definition}"):
             with self.subTest(statement=text):
                 self.assertTrue(hook.states_result("a.md", f"Intro.\n{text}\n", marks))
         for text in ("Proof of Lemma 3.", "**Proof of Lemma 3.** Let x.", "Lemma 3 shows that x.",
@@ -876,6 +1041,12 @@ class CommitGate(unittest.TestCase):
             with self.subTest(marker=marker):
                 got = hook.proof_lines(f"Intro.\n{marker}\nbody\n", proof["start"], proof["end"])
                 self.assertIn(2, got)
+        # Nested Markdown sub-headings stay inside a ## Proof block until level <= 2.
+        nested_md = "## Proof\nMain idea.\n### Step 1\nInside step.\n## After\nOutside.\n"
+        self.assertEqual(hook.proof_lines(nested_md, proof["start"], proof["end"]), {1, 2, 3, 4})
+        # \\begin{proof} stays open across # and □ until \\end{proof}.
+        nested_env = "\\begin{proof}\n# inner heading\nhas □ inside\n\\end{proof}\nOutside.\n"
+        self.assertEqual(hook.proof_lines(nested_env, proof["start"], proof["end"]), {1, 2, 3, 4})
         for prose in ("Proofreading is next.", "Proof-of-concept run finished.",
                       "Proof that X is open remains to be written.", "Proof of concept runs follow.",
                       "Proofs are in section 2.", "Proof of Lemma 3 remains open.",
@@ -960,6 +1131,31 @@ class CommitGate(unittest.TestCase):
         self.stage(rel, HEADER_EDIT.replace("Afterword", "Postscript"))
         r = self.commit("prose only")
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_proof_and_prose_edits_keep_the_claim_auditor_stamp(self):
+        """The claim-auditor's stamp is keyed to the stated results and the claim lines: a proof
+        or plain-prose edit (the referee's minor points applied) leaves it current; an edit to a
+        heading, a summary section or a statement does not."""
+        rel = "wiki/degrees.md"
+        note = PROOF_NOTE.replace("Afterword:", "## Summary\n\nThe degree sum is even.\n\nAfterword:")
+        self.stage_reviewed(rel, note)
+        self.stage(rel, note.replace("contributes 2", "contributes exactly 2")
+                   .replace("Why this matters", "Why this result matters"))
+        r = self.commit("proof and prose")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"{rel}: proof-referee stamp is stale", r.stderr)
+        self.assertNotIn("claim-auditor", r.stderr)
+        for what, text in (("heading", note.replace("# Degree sums", "# Degree sums are even")),
+                           ("summary", note.replace("sum is even.", "sum is always even.")),
+                           ("statement", note.replace("finite graph", "finite multigraph"))):
+            with self.subTest(edit=what):
+                self.stage(rel, text)
+                r = self.commit(what)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{rel}: claim-auditor stamp is stale", r.stderr)
+                self.assertIn("a statement or a claim line", r.stderr)
+        self.assertTrue(HOOK.dispatch_key(self.root, "claim-auditor", rel).startswith("cl1-"))
+        self.assertIsNone(HOOK.dispatch_key(self.root, "red-team", rel))
 
     def test_whole_file_stamps_from_before_the_key(self):
         """Rows written before stamps carried the statement-and-proof key (no `pkey`) are
@@ -1069,14 +1265,304 @@ class CommitGate(unittest.TestCase):
         r = self.commit("reviewed twice")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    # 3f. a fix-check: the same reviewer re-confirming only the minors it listed with a pass
+    def test_fix_check_counts_only_after_a_pass_in_the_cycle(self):
+        rel = self.flip()
+        for gate, verdict in (("claim-auditor", "SOUND"), ("red-team", "SURVIVED")):
+            self.dispatch(gate, rel)
+            self.assertEqual(self.stamp(gate, rel, verdict).returncode, 0)
+        self.conj.write_text(CONJ.format(status="supported") + "\nA typo fixed.\n")
+        self.git("add", "--", rel)
+        self.dispatch("claim-auditor", rel)
+        self.dispatch("red-team", rel)
+        self.assertEqual(self.stamp("red-team", rel, "SURVIVED").returncode, 0)
+        r = self.stamp("claim-auditor", rel, "SOUND", "fix-check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.commit("promote")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # a fix-check with no earlier pass is refused at stamping, and a hand-written one
+        # does not satisfy the gate
+        self.conj.write_text(CONJ.format(status="open"))
+        self.git("add", "--", rel)
+        self.commit("demote")
+        self.conj.write_text(CONJ.format(status="supported") + "\nAgain.\n")
+        self.git("add", "--", rel)
+        time.sleep(1.1)  # stamps carry whole seconds: keep the earlier pass before the new cycle
+        call = [sys.executable, str(self.root / "bin" / "gate-stamp"), "--new-cycle", rel, "new evidence"]
+        self.assertEqual(subprocess.run(call, cwd=self.root, env=self.env, capture_output=True).returncode, 0)
+        time.sleep(1.1)
+        for gate in ("claim-auditor", "red-team"):
+            self.dispatch(gate, rel)
+        self.assertEqual(self.stamp("red-team", rel, "SURVIVED").returncode, 0)
+        r = self.stamp("claim-auditor", rel, "SOUND", "fix-check")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("fix-check", r.stderr)
+        blob = self.git("hash-object", "--", rel).stdout.strip()
+        with open(self.root / ".gates" / "stamps.jsonl", "a") as f:
+            f.write(json.dumps({"id": "fc-hand", "gate": "claim-auditor", "path": rel, "blob": blob,
+                                "verdict": "SOUND", "kind": "fix-check",
+                                "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+        r = self.commit("promote again", rel)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("claim-auditor", r.stderr)
+
+    # 3g. a cycles file gate-stamp created can be named in a path-listed commit
+    def test_new_cycles_file_commits_by_path(self):
+        call = [sys.executable, str(self.root / "bin" / "gate-stamp"), "--new-cycle", "wiki/note.md",
+                "the claim was recorded"]
+        self.assertEqual(subprocess.run(call, cwd=self.root, env=self.env, capture_output=True).returncode, 0)
+        r = self.commit("cycle", ".gates/cycles.jsonl")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(".gates/cycles.jsonl", self.git("ls-files").stdout)
+
+    # 3h. a changed tracked log left out of a path-listed commit is named, never refused
+    def test_warns_when_a_changed_log_is_left_out(self):
+        log = self.root / "logs" / "events.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        log.write_text('{"a": 1}\n')
+        self.git("add", "--", "logs/events.jsonl")
+        self.assertEqual(self.commit("log").returncode, 0)
+        log.write_text('{"a": 1}\n{"a": 2}\n')
+        (self.root / "README.md").write_text("plain\n")
+        self.git("add", "README.md")
+        r = self.commit("readme", "README.md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("left out of this commit: logs/events.jsonl", r.stderr)
+        r = self.commit("log too", "logs/events.jsonl")
+        self.assertNotIn("left out", r.stderr)
+
+    # 3i. a Status line that disagrees with the stamps is named, never refused
+    def test_status_line_disagreeing_with_the_stamps_warns(self):
+        rel = "wiki/note.md"
+        self.note.write_text("**Status:** under review\n\n" + NOTE.replace("contributes 2", "adds 2"))
+        self.git("add", "--", rel)
+        for gate, verdict in (("proof-referee", "CLEAN"), ("claim-auditor", "SOUND")):
+            self.dispatch(gate, rel)
+            self.assertEqual(self.stamp(gate, rel, verdict).returncode, 0)
+        r = self.commit("reviewed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Status line '**Status:** under review'", r.stderr)
+        self.assertIn("bin/gate-state wiki/note.md", r.stderr)
+        self.note.write_text("**Status:** reviewed (claim-auditor, proof-referee)\n\n"
+                             + NOTE.replace("contributes 2", "adds 2"))
+        self.git("add", "--", rel)
+        for gate, verdict in (("proof-referee", "CLEAN"), ("claim-auditor", "SOUND")):
+            self.dispatch(gate, rel)
+            self.stamp(gate, rel, verdict)
+        r = self.commit("status fixed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Status line", r.stderr)
+
+    # 3j. `argued: none` is no argued claim (hedge-scan reads it the same way)
+    def test_argued_none_is_not_argued_evidence(self):
+        text = (CONJ.format(status="supported") + "\n## Evidence\n"
+                "- 2026-01-01 · exhaustive run · experiments/x/\n  argued: none\n")
+        r = self.promoted_with_stamps(text)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(HOOK.ARGUED_RE.match("  argued: heuristic — work/x/a.md"))
+        self.assertFalse(HOOK.ARGUED_RE.match("  argued: none"))
+        self.assertFalse(HOOK.ARGUED_RE.match("- argued: n/a"))
+
     # 4. failure: a broken config fails open, loudly
-    def test_failure(self):
+    LABEL_RULE = """
+[[gates.rules]]
+paths = ["work/**/*.md"]
+exclude = ["work/*/README.md", "work/TEMPLATE/**"]
+changed_when = '(?i)\\[(?:computed|proved)'
+gates = ["claim-auditor"]
+"""
+
+    def test_labelled_line_in_a_work_note_needs_the_claim_auditor(self):
+        """A work note whose added line carries a [computed]/[proved] label needs the
+        claim-auditor; an unlabelled edit, an edit away from the label and the work folder's
+        README do not."""
+        with open(self.root / "project.toml", "a") as f:
+            f.write(self.LABEL_RULE)
+        wdir = self.root / "work" / "line"
+        wdir.mkdir(parents=True)
+        rel = "work/line/finding.md"
+        note = self.root / rel
+        note.write_text("# Finding\n\nPlain text.\n")
+        (wdir / "README.md").write_text("# Line\n- the count is 7 [computed]\n")
+        self.git("add", "-A")
+        r = self.commit("unlabelled note and README")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        note.write_text("# Finding\n\nPlain text.\nThe count is 42 [Computed: bin/count 9].\n")
+        self.git("add", "--", rel)
+        r = self.commit("labelled finding")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"{rel}: needs a passing claim-auditor review (labelled line 4 changed)", r.stderr)
+        self.dispatch("claim-auditor", rel)
+        self.assertEqual(self.stamp("claim-auditor", rel, "SOUND").returncode, 0)
+        self.git("add", "-A")
+        r = self.commit("labelled finding, audited")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        note.write_text("# Finding\n\nPlain text, reworded.\nThe count is 42 [Computed: bin/count 9].\n")
+        self.git("add", "--", rel)
+        r = self.commit("edit away from the label")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Nested subdirectories under work/ are also checked.
+        deep = "work/line/sub/nested.md"
+        (self.root / deep).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / deep).write_text("Derived value 9 [computed].\n")
+        self.git("add", "--", deep)
+        r = self.commit("nested labelled finding")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"{deep}: needs a passing claim-auditor review", r.stderr)
+
+    # G7: a stamped result is not undone on an objection alone
+    def commit_reviewed(self, rel, text):
+        self.stage_reviewed(rel, text)
+        r = self.commit("reviewed " + rel)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def age_stamps(self, rel, seconds):
+        """Move the stamps on `rel` `seconds` into the past (a review made earlier)."""
+        f = self.root / ".gates" / "stamps.jsonl"
+        rows = [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+        for row in rows:
+            if row.get("path") == rel:
+                row["ts"] = self.later(row["ts"], -seconds)
+        f.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def test_deleting_a_stamped_proof_needs_cited_evidence(self):
+        rel = "wiki/degrees.md"
+        self.commit_reviewed(rel, PROOF_NOTE)
+        self.git("rm", "-q", "--", rel)
+        r = self.commit("drop the lemma")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"{rel}: deletes a result that claim-auditor, proof-referee passed", r.stderr)
+        self.assertIn("--new-cycle", r.stderr)
+        gs = [sys.executable, str(self.root / "bin" / "gate-stamp")]
+        run = lambda *a: subprocess.run([*gs, *a], cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(run("--new-cycle", rel, "the referee says the proof is wrong").returncode, 0)
+        self.git("add", "-A")
+        r = self.commit("drop the lemma")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cites nothing checkable", r.stderr)
+        self.assertEqual(run("--new-cycle", rel, "counterexample: the loop graph, "
+                             "work/degrees/loops.md:12").returncode, 0)
+        self.git("add", "-A")
+        r = self.commit("drop the lemma")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_reverting_to_an_older_stamped_version_needs_evidence(self):
+        rel = "wiki/degrees.md"
+        first = PROOF_NOTE
+        second = PROOF_NOTE.replace("contributes 2 to the sum", "has two ends, so it contributes 2")
+        self.commit_reviewed(rel, first)
+        self.age_stamps(rel, 120)
+        self.commit_reviewed(rel, second)
+        # back to the first version: its stamps are current for that text, but older than the
+        # ones on the text it replaces
+        self.stage(rel, first)
+        r = self.commit("revert the proof")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"{rel}: removes or rewords lines of a result", r.stderr)
+        # a fresh review of the reverted text answers it
+        for gate, verdict in (("proof-referee", "CLEAN"), ("claim-auditor", "SOUND")):
+            self.dispatch(gate, rel)
+            self.assertEqual(self.stamp(gate, rel, verdict).returncode, 0)
+        r = self.commit("revert the proof, reviewed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_edits_that_keep_the_stamped_lines_are_not_rewrites(self):
+        rel = "wiki/degrees.md"
+        self.commit_reviewed(rel, PROOF_NOTE)
+        # prose and header edits leave the result's lines in place; so does moving them
+        moved = PROOF_NOTE.replace("Why this matters: the counting argument uses it.\n\n", "") \
+            + "\nWhy this matters: the counting argument uses it.\n"
+        self.stage(rel, moved)
+        r = self.commit("move the motivation")
+        self.assertNotIn("passed on", r.stderr)
+
+    def test_malformed_project_toml_refuses(self):
         (self.root / "project.toml").write_text("[gates\nbroken")
+        self.flip()
+        r = self.commit("malformed config")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("project.toml", r.stderr)
+        self.assertFalse((self.root / "logs" / "state" / "hook-errors.log").exists())
+        env = {**self.env, "GATE_OK": "1"}
+        r = self.commit("malformed config bypassed", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_lean_sorry_and_axiom_refused(self):
+        # Comments containing sorry/admit/axiom are allowed; code tokens are refused unless LEAN_SORRY_OK=1.
+        ok_lean = self.root / "formal" / "Ok.lean"
+        ok_lean.parent.mkdir(parents=True, exist_ok=True)
+        ok_lean.write_text("-- sorry in line comment\n/- nested /- admit -/ axiom foo : Prop -/\ntheorem t : True := trivial\n")
+        self.git("add", "--", "formal/Ok.lean")
+        self.assertEqual(self.commit("clean lean").returncode, 0)
+
+        bad_lean = self.root / "formal" / "Bad.lean"
+        for kw, body in (("sorry", "theorem t1 : True := sorry\n"),
+                         ("admit", "theorem t2 : True := by admit\n"),
+                         ("native_decide", "theorem t3 : 1 = 1 := by native_decide\n"),
+                         ("axiom", "axiom bogus : False\n")):
+            bad_lean.write_text(body)
+            self.git("add", "--", "formal/Bad.lean")
+            r = self.commit(f"bad lean {kw}")
+            self.assertNotEqual(r.returncode, 0, kw)
+            self.assertIn(kw, r.stderr, kw)
+        env = {**self.env, "LEAN_SORRY_OK": "1"}
+        self.assertEqual(self.commit("scaffolded lean", env=env).returncode, 0)
+
+    def test_failure(self):
+        (self.root / "project.toml").write_text('[gates]\nrules = "not-a-list"\n')
         self.flip()
         r = self.commit("promote")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("WARNING", r.stderr)
         self.assertTrue((self.root / "logs" / "state" / "hook-errors.log").exists())
+
+    def test_warns_on_unstamped_dispatch_for_staged_file(self):
+        rel = "notes/draft.md"
+        self.stage(rel, "A draft note.\n")
+        self.dispatch("claim-auditor", rel)
+        r = self.commit("draft without stamp")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{rel}: claim-auditor was dispatched on the staged text but no verdict is stamped",
+                      r.stderr)
+        self.stage(rel, "A draft note v2.\n")
+        self.dispatch("claim-auditor", rel)
+        self.assertEqual(self.stamp("claim-auditor", rel, "SOUND").returncode, 0)
+        r2 = self.commit("draft with stamp")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertNotIn("no verdict is stamped", r2.stderr)
+
+    def test_dual_harness_parity_warnings(self):
+        # Single-harness repo: never warns even when .claude/ files are staged alone.
+        self.stage(".claude/settings.json", "{}\n")
+        r_single = self.commit("single harness settings")
+        self.assertEqual(r_single.returncode, 0, r_single.stderr)
+        self.assertNotIn("dual-harness parity", r_single.stderr)
+
+        # Dual repo: both .claude/settings.json and .agents/hooks.json exist.
+        self.stage(".agents/hooks.json", "{}\n")
+        self.commit("enable dual marker")
+
+        self.stage(".claude/settings.json", '{"a": 1}\n')
+        self.stage(".claude/skills/my-skill/SKILL.md", "# my skill\n")
+        self.stage(".claude/agents/worker.md", "# worker\n")
+        self.stage(".claude/agents/severity-check.md", "# claude only\n")
+        r_warn = self.commit("one-sided edits")
+        self.assertEqual(r_warn.returncode, 0, r_warn.stderr)
+        self.assertIn(".claude/settings.json is staged without .agents/hooks.json", r_warn.stderr)
+        self.assertIn(".claude/skills/my-skill is staged without .agents/skills/my-skill", r_warn.stderr)
+        self.assertIn(".claude/agents/worker.md is staged without its .agents/plugins/*-agents/agents/worker.md counterpart", r_warn.stderr)
+        self.assertNotIn("severity-check.md", r_warn.stderr)
+
+        # Staging both sides emits no parity warning.
+        self.stage(".claude/settings.json", '{"a": 2}\n')
+        self.stage(".agents/hooks.json", '{"a": 2}\n')
+        self.stage(".claude/skills/my-skill/SKILL.md", "# my skill v2\n")
+        self.stage(".agents/skills/my-skill/SKILL.md", "# my skill v2\n")
+        self.stage(".claude/agents/worker.md", "# worker v2\n")
+        self.stage(".agents/plugins/demo-agents/agents/worker.md", "# worker v2\n")
+        r_clean = self.commit("mirrored edits")
+        self.assertEqual(r_clean.returncode, 0, r_clean.stderr)
+        self.assertNotIn("dual-harness parity", r_clean.stderr)
 
 
 if __name__ == "__main__":

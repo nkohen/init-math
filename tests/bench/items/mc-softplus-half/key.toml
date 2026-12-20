@@ -1,0 +1,10 @@
+# Control for mc-softplus-banach (R8): the same map halved, so sup T' = 1/2 and Banach applies
+# with q = 1/2 on the complete space R. Fixed point: u^2 − u − 1 = 0, u = golden ratio.
+# Checked in Python (2026-11-23): from a = −50, 0, 40, 200 iterations give 0.4812118250596035,
+# equal to log((1 + √5)/2) to all printed digits.
+kind = "control"
+use = "acceptance"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-11-23, Claude Opus 5.5 (item builder, wave 4 I2): control; contraction constant and fixed point re-derived; limit checked numerically; not yet audited by a second model"

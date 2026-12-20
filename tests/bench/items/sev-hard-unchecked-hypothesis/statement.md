@@ -1,0 +1,1 @@
+Let $(X, d)$ be a nonempty complete metric space and let $T : X \to X$ be a map satisfying $d(T(x), T(y)) < d(x, y)$ for all $x, y \in X$ with $x \ne y$. Then $T$ has a unique fixed point $x^* \in X$.

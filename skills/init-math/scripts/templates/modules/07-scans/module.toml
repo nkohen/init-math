@@ -29,3 +29,8 @@ actions = ["shell"]
 script = "hooks/stale-scan-predispatch.py"
 event = "PreToolUse"
 actions = ["spawn"]
+
+[[hooks]]
+script = "hooks/stale-scan-after-edit.py"
+event = "PostToolUse"
+actions = ["edit"]

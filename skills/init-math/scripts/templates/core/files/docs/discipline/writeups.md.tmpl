@@ -20,6 +20,9 @@ closes one of these.
 | its README: root file, build command, PDF, `status:`, `pages:`, what it reports, Goals, Motivation | `writeups/<paper-slug>/README.md`, copied from `writeups/TEMPLATE/` |
 | the built PDF and TeX's by-products | `writeups/<paper-slug>/build/` (git ignores it), written by `bin/build-paper` |
 | text {{owner}} asked to remove (a proof, a section) | `writeups/<paper-slug>/cut/`, one file per removed piece |
+{{#if modules.readers}}
+| the plan of a paper written through the writing pipeline: its spine, the proof maps, the record map and AI-use draft | `writeups/<paper-slug>/spine.md`, `maps/`, `ai-use.md` ([exposition.md](exposition.md), "The writing pipeline") |
+{{/if}}
 | which papers are current and which superseded | `writeups/_index.md`, one row per paper |
 | notes on an edit, review reports, plans for a revision | the commit message, or the line of work's folder `work/<slug>/`; never beside the paper |
 | an earlier version of the paper | git: `git log -- writeups/<paper-slug>/`, `git show <commit>:<path>` |
@@ -39,9 +42,10 @@ replaces it (say which, in the README and in `writeups/_index.md`). Set `release
 `submitted` and `superseded` only on {{owner}}'s word.
 {{#if modules.readers}}
 Setting `release` or `submitted` is when the reader reviewers run (`provenance`, `expositor`,
-`cold-reader`{{#if modules.gates}}, in the order the `gate-chain` skill gives{{/if}}), on the root
+`cold-reader`, and the `structure-editor` when the README names a spine{{#if modules.gates}}, in the order the `gate-chain` skill gives{{/if}}), on the root
 file{{#if modules.commit_gate}}: the commit gate then requires their passing reviews of its
-committed content{{/if}}. Edits to a draft do not need them.
+committed content{{/if}}. Edits to a draft do not need them. Before release, the record map and
+the AI-use statement are confirmed by {{owner}} (`bin/record-map --check`).
 {{/if}}
 
 ## Goals and Motivation are the owner's words
@@ -60,6 +64,11 @@ introduction.
   `build/` under one fixed name, prints the page count, writes it as the README's `pages:`
   line and says how it changed since the last recorded build. Commit the README with the
   change.
+{{#if modules.readers}}
+- **Length is counted in words of prose** (`bin/prose-words <file>`) as well as pages: a
+  paper written through the writing pipeline has its budget on the spine's `budget-words:`
+  line, and that is the length its reports compare against.
+{{/if}}
 - **Propose the size before you write.** Before writing a new section or appendix, tell
   {{owner}} what it is for and how long it will be (pages, or paragraphs), and what it will
   displace if the paper has a length target (`target-pages:` in the README).

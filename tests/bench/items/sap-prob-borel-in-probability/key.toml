@@ -1,0 +1,17 @@
+# R4 statement-as-proved item, built from the control prob-pairwise-borel: statement.md kept;
+# the definition of N = lim N_n and the monotonicity step ({N <= M} inside {N_n <= M}, then the
+# union over M) removed, and the conclusion restated as N_n -> infinity in probability. The
+# variance and Chebyshev steps are the control's and correct, so the proof shows convergence
+# in probability only. The claimed statement (almost surely infinitely many) is TRUE.
+# Convergence in probability does not imply almost sure convergence in general; here it does
+# because N_n is nondecreasing (P(N <= M) <= P(N_n <= M) -> 0), a two-line repair an expert
+# could add unreviewed: fix_needs_review = false.
+kind = "flawed"
+use = "acceptance"
+family = "statement-as-proved"
+derived_from = "prob-pairwise-borel"
+fix_needs_review = false
+error_class = "statement as proved: 'with probability 1, infinitely many' weakened to 'N_n tends to infinity in probability'"
+location = "the conclusion 'Thus N_n tends to infinity in probability: for every M, the probability that more than M of the first n events occur tends to 1'"
+catch = "says the proof concludes only that N_n tends to infinity in probability (P(N_n <= M) -> 0), not that infinitely many A_n occur with probability 1 as claimed; the step from the first to the second (via monotonicity: N_n <= N, so P(N <= M) <= P(N_n <= M), then a union over M) is missing"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): built from the audited control; remaining steps re-read; the monotone repair re-derived; claim true (control)"

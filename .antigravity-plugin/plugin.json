@@ -1,0 +1,15 @@
+{
+  "name": "init-math",
+  "displayName": "init-math",
+  "version": "0.4.0",
+  "description": "Interview a mathematician and set up an AI-agent research project: question registry, conjecture ledger, review gates, experiment seam, reflection loop.",
+  "author": {
+    "name": "Nadav Kohen"
+  },
+  "repository": "https://github.com/nkohen/init-math",
+  "suggestedPrompts": [
+    "Set up a new mathematics research project with init-math",
+    "Upgrade this research project with the newest init-math",
+    "Add Google Antigravity support to this existing init-math project"
+  ]
+}

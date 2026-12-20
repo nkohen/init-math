@@ -85,13 +85,31 @@ class GateDispatchLog(unittest.TestCase):
         self.run_hook(spawn("claim-auditor", "Audit wiki/note.md."))
         self.doc.write_text(self.doc.read_text().replace("updated: 1", "updated: 2"))
         self.run_hook(spawn("proof-referee", "Referee wiki/note.md."))
-        ref1, aud, ref2 = self.rows()
-        self.assertTrue(ref1["pkey"])
-        self.assertNotIn("pkey", aud)
+        self.run_hook(spawn("red-team", "Attack wiki/note.md."))
+        ref1, aud, ref2, red = self.rows()
+        self.assertTrue(ref1["pkey"].startswith("sp1-"))
+        # the claim-auditor is keyed to the statements and claim lines
+        self.assertTrue(aud["pkey"].startswith("cl1-"))
+        self.assertNotIn("pkey", red)
         self.assertNotEqual(ref1["blob"], ref2["blob"])
         self.assertEqual(ref1["pkey"], ref2["pkey"])   # a header edit keeps the key
 
-    # 2b. Codex: the brief is encrypted, so the record comes from the reviewer's final reply
+    # 2b. a prompt that names only its brief file records the document the brief names; a
+    # Reviewed:/FILE: line limits the rows to its files; the brief file itself is never a row
+    def test_brief_file(self):
+        (self.root / "wiki" / "other.md").write_text("x\n")
+        d = self.root / "work" / "x" / "scratch"
+        d.mkdir(parents=True)
+        (d / "brief-audit.md").write_text("FILE: wiki/note.md\nCITED: wiki/other.md, Lemma 2\n")
+        self.run_hook(spawn("claim-auditor", "Read and follow work/x/scratch/brief-audit.md"))
+        self.assertEqual([x["path"] for x in self.rows()], ["wiki/note.md"])
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        (outside / "brief-ref.md").write_text("Referee wiki/other.md as a whole.\n")
+        self.run_hook(spawn("proof-referee", f"brief: {outside / 'brief-ref.md'}"))
+        self.assertEqual([x["path"] for x in self.rows()], ["wiki/note.md", "wiki/other.md"])
+
+    # 2c. Codex: the brief is encrypted, so the record comes from the reviewer's final reply
     def test_codex_subagent_stop(self):
         (self.root / "wiki" / "other.md").write_text("x\n")
         hidden = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "collaborationspawn_agent",
@@ -112,6 +130,22 @@ class GateDispatchLog(unittest.TestCase):
         got = [(x["gate"], x["path"], x["via"]) for x in self.rows()]
         self.assertEqual(got, [("claim-auditor", "wiki/note.md", "report"),
                                ("red-team", "wiki/other.md", "report")])
+
+    def test_antigravity_swarm_records_model_and_strips_shard(self):
+        payload = json.dumps({
+            "hookEventName": "PreToolUse", "conversationId": "ag-main", "rootConversationId": "ag-main",
+            "cwd": str(self.root), "toolCall": {"name": "swarm", "args": {
+                "action": "add", "name": "proof-referee-1", "model": "opus",
+                "brief": "**Reviewed:** wiki/note.md\nCheck it.",
+            }},
+        })
+        r = subprocess.run([sys.executable, str(HOOK), "--harness", "antigravity"], input=payload,
+                           capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["gate"], rows[0]["path"], rows[0]["model"]),
+                         ("proof-referee", "wiki/note.md", "opus"))
 
     # 3. bypass: files the hook must not record
     def test_bypass(self):

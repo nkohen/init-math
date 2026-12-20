@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""The queue of what waits on the owner: decisions, manual steps, run approvals, stuck points.
+
+selftest: yes
+
+Queue an item and keep working; the owner answers when they next read a report. Items are
+put to the owner as the numbered "## Needs you" list at the end of a report, ranked by what
+each unblocks. An item you settle yourself is withdrawn, never left for the owner.
+
+Usage:
+  bin/needs-you add "WHAT" --why "WHY IT IS THE OWNER'S" --yes "WHAT A YES CHANGES"
+                   --no "WHAT A NO CHANGES" [--unblocks "A, B"] [--kind KIND] [KIND FIELDS]
+      WHAT is phrased as the recommended action, so a bare yes accepts it ("Hold the larger
+      sweep for now", not "Run the larger sweep? I recommend not"). KIND is one of
+        decision (default)
+        manual    a step only the owner can do: --command "THE EXACT COMMAND, OR ONE LINK
+                  PER SOURCE AND THE FOLDER TO SAVE IT IN" and --tried "WHAT YOU ATTEMPTED"
+        run       approval for a long run: --time-limit "WHEN IT IS KILLED" --watch "HOW
+                  PROGRESS IS WATCHED" --on-fail "WHAT HAPPENS ON OVERRUN OR FAILURE"
+        stuck     a stuck point: --file work/<slug>/README.md (its `## Stuck point` block)
+      Prints the item's id (N<hex>).
+  bin/needs-you list                 the open items, most unblocked first, then oldest
+  bin/needs-you --report             the open items as a numbered "## Needs you" list, then
+                                     "Decided without you" (the calls not yet reported, which
+                                     this marks reported)
+  bin/needs-you withdraw ID --because "WHAT SETTLED IT"
+  bin/needs-you answered ID --words "THE OWNER'S WORDS" [--recorded-in PATH]
+                   [--standing "TOPIC"]
+      --standing also appends the owner's dated words to notes/standing-views.md: use it when
+      the answer settles a question of scope or permission that will come up again.
+  bin/needs-you decided "WHAT YOU DECIDED" --instead "THE ALTERNATIVE" --undo "HOW TO UNDO IT"
+      a call you made that the owner might have made (a route chosen or held back, a
+      conjecture proposed, a line opened); the next --report lists it once.
+  bin/needs-you --check              lint the open items (exit 1 on a problem)
+  bin/needs-you --root DIR ...       act on the project at DIR
+  bin/needs-you --selftest
+
+Store: logs/needs-you.jsonl, append-only, one row per event (commit it with your work).
+See docs/discipline/owner-reports.md.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import hashlib
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STORE = "logs/needs-you.jsonl"
+VIEWS = "notes/standing-views.md"
+KINDS = {"decision": (), "manual": ("command", "tried"),
+         "run": ("time_limit", "watch", "on_fail"), "stuck": ("file",)}
+FIELD_FLAG = {"command": "--command", "tried": "--tried", "time_limit": "--time-limit",
+              "watch": "--watch", "on_fail": "--on-fail", "file": "--file"}
+
+
+def rows(root: Path) -> list[dict]:
+    p = root / STORE
+    out = []
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict):
+                out.append(r)
+    seen, uniq = set(), []
+    # Time order, an item's own row before what closes it (a union merge may interleave them).
+    order = sorted(range(len(out)), key=lambda i: (str(out[i].get("ts", "")),
+                                                    out[i].get("op") not in ("add", "decided"), i))
+    for r in (out[i] for i in order):
+        k = json.dumps(r, sort_keys=True)
+        if k not in seen:  # union merges may repeat a row
+            seen.add(k)
+            uniq.append(r)
+    return uniq
+
+
+def append(root: Path, row: dict) -> None:
+    p = root / STORE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def items(root: Path) -> dict[str, dict]:
+    """Every item by id, with its state folded in: open | withdrawn | answered."""
+    out: dict[str, dict] = {}
+    for r in rows(root):
+        op, iid = r.get("op"), str(r.get("id", ""))
+        if op in ("add", "decided"):
+            out[iid] = dict(r, state="open" if op == "add" else "unreported")
+        elif iid in out and op == "withdraw":
+            out[iid]["state"] = "withdrawn"
+        elif iid in out and op == "answered":
+            out[iid]["state"] = "answered"
+        elif iid in out and op == "reported":
+            out[iid]["state"] = "reported"
+    return out
+
+
+def n_unblocks(it: dict) -> int:
+    return len([x for x in str(it.get("unblocks") or "").split(",") if x.strip()])
+
+
+def open_items(root: Path) -> list[dict]:
+    its = [i for i in items(root).values() if i.get("op") == "add" and i["state"] == "open"]
+    return sorted(its, key=lambda i: (-n_unblocks(i), str(i.get("ts", "")), i["id"]))
+
+
+def lint(root: Path, it: dict) -> list[str]:
+    out = []
+    for f in ("what", "why", "yes", "no"):
+        if not str(it.get(f) or "").strip():
+            out.append(f"{it.get('id')}: no `{f}`")
+    kind = it.get("kind", "decision")
+    for f in KINDS.get(kind, ()):
+        if not str(it.get(f) or "").strip():
+            out.append(f"{it.get('id')}: a `{kind}` item needs {FIELD_FLAG[f]}")
+    if kind == "stuck" and it.get("file"):
+        p = root / str(it["file"])
+        text = p.read_text(encoding="utf-8") if p.is_file() else ""
+        if "## Stuck point" not in text:
+            out.append(f"{it.get('id')}: {it['file']} has no `## Stuck point` block")
+    return out
+
+
+def item_lines(n: int, it: dict) -> list[str]:
+    out = [f"{n}. **{it['what']}** ({it['id']})",
+           f"   Why it is yours: {it['why']}",
+           f"   A yes: {it['yes']} A no: {it['no']}"]
+    if it.get("unblocks"):
+        out.append(f"   Unblocks: {it['unblocks']}")
+    kind = it.get("kind", "decision")
+    if kind == "manual":
+        out.append(f"   Do: {it.get('command', '')} (tried first: {it.get('tried', '')})")
+    elif kind == "run":
+        out.append(f"   Time limit: {it.get('time_limit', '')}; watched by: {it.get('watch', '')}; "
+                   f"on overrun or failure: {it.get('on_fail', '')}")
+    elif kind == "stuck":
+        out.append(f"   The stuck point: {it.get('file', '')}")
+    return out
+
+
+def report(root: Path, out=print) -> int:
+    its = open_items(root)
+    if its:
+        out("## Needs you\n")
+        for n, it in enumerate(its, 1):
+            for line in item_lines(n, it):
+                out(line)
+    decided = [i for i in items(root).values() if i.get("op") == "decided" and i["state"] == "unreported"]
+    if decided:
+        out("\n## Decided without you\n")
+        for d in sorted(decided, key=lambda i: (str(i.get("ts", "")), i["id"])):
+            out(f"- {d['what']} (instead: {d['instead']}; to undo: {d['undo']})")
+            append(root, {"op": "reported", "id": d["id"], "ts": now()})
+    if not its and not decided:
+        out("Nothing waits on the owner.")
+    return 0
+
+
+def new_id(*parts: str) -> str:
+    return "N" + hashlib.sha1("\x00".join(parts).encode("utf-8")).hexdigest()[:6]
+
+
+def add(root: Path, a) -> int:
+    ts = now()
+    row = {"op": "add", "id": new_id(a.what, ts), "ts": ts, "kind": a.kind, "what": a.what,
+           "why": a.why, "yes": a.yes, "no": a.no, "unblocks": a.unblocks or ""}
+    for f in KINDS[a.kind]:
+        row[f] = getattr(a, f) or ""
+    probs = lint(root, row)
+    if probs:
+        print("needs-you: not queued: " + "; ".join(p.split(": ", 1)[1] for p in probs), file=sys.stderr)
+        return 2
+    append(root, row)
+    print(row["id"])
+    return 0
+
+
+def close(root: Path, iid: str, op: str, **fields) -> int:
+    it = items(root).get(iid)
+    if not it or it.get("op") != "add":
+        print(f"needs-you: no queued item {iid}", file=sys.stderr)
+        return 2
+    if it["state"] != "open":
+        print(f"needs-you: {iid} is already {it['state']}", file=sys.stderr)
+        return 2
+    append(root, {"op": op, "id": iid, "ts": now(), **fields})
+    print(f"{iid}: {op}")
+    return 0
+
+
+def standing(root: Path, topic: str, words: str) -> None:
+    p = root / VIEWS
+    text = p.read_text(encoding="utf-8") if p.exists() else "# Standing views\n"
+    line = f"- {time.strftime('%Y-%m-%d')}, {topic.strip()}: \"{words.strip()}\""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text.rstrip("\n") + "\n" + line + "\n", encoding="utf-8")
+    print(f"appended to {VIEWS}: {line}")
+
+
+def main(argv: list[str]) -> int:
+    if "--selftest" in argv:
+        return selftest()
+    root = ROOT
+    if "--root" in argv:
+        i = argv.index("--root")
+        root = Path(argv[i + 1]).resolve()
+        argv = argv[:i] + argv[i + 2:]
+    if "--report" in argv:
+        return report(root)
+    if "--check" in argv:
+        probs = [p for it in open_items(root) for p in lint(root, it)]
+        for p in probs:
+            print("FAIL " + p)
+        return 1 if probs else 0
+    ap = argparse.ArgumentParser(prog="bin/needs-you", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("add")
+    p.add_argument("what")
+    for f in ("why", "yes", "no"):
+        p.add_argument(f"--{f}", required=True)
+    p.add_argument("--unblocks", default="")
+    p.add_argument("--kind", choices=sorted(KINDS), default="decision")
+    for f, flag in FIELD_FLAG.items():
+        p.add_argument(flag, dest=f, default="")
+    sub.add_parser("list")
+    p = sub.add_parser("withdraw")
+    p.add_argument("id")
+    p.add_argument("--because", required=True)
+    p = sub.add_parser("answered")
+    p.add_argument("id")
+    p.add_argument("--words", required=True)
+    p.add_argument("--recorded-in", default="")
+    p.add_argument("--standing", default="")
+    p = sub.add_parser("decided")
+    p.add_argument("what")
+    p.add_argument("--instead", required=True)
+    p.add_argument("--undo", required=True)
+    a = ap.parse_args(argv)
+    if a.cmd == "add":
+        return add(root, a)
+    if a.cmd == "withdraw":
+        return close(root, a.id, "withdraw", because=a.because)
+    if a.cmd == "answered":
+        rc = close(root, a.id, "answered", words=a.words, recorded_in=a.recorded_in)
+        if rc == 0 and a.standing:
+            standing(root, a.standing, a.words)
+        return rc
+    if a.cmd == "decided":
+        ts = now()
+        append(root, {"op": "decided", "id": new_id(a.what, ts), "ts": ts, "what": a.what,
+                      "instead": a.instead, "undo": a.undo})
+        print("recorded; the next --report lists it")
+        return 0
+    its = open_items(root)
+    for it in its:
+        print(f"{it['id']}  [{it.get('kind', 'decision')}]  unblocks {n_unblocks(it)}  {it['what']}")
+    if not its:
+        print("Nothing waits on the owner.")
+    return 0
+
+
+# --- selftest ----------------------------------------------------------------
+
+def selftest() -> int:
+    import contextlib
+    import io
+    fails = []
+
+    def call(root, *args):
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            try:
+                rc = main(["--root", str(root), *args])
+            except SystemExit as e:
+                rc = e.code
+        return rc, buf.getvalue() + err.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rc, out = call(root, "add", "Hold the larger sweep for now", "--why", "a scope call",
+                       "--yes", "the table stays at n <= 50.", "--no", "the n <= 200 run starts.")
+        first = out.strip()
+        if rc != 0 or not first.startswith("N"):
+            fails.append(f"add a decision: {rc} {out}")
+        rc, out = call(root, "add", "Approve the n <= 10^6 run", "--why", "it takes six hours",
+                       "--yes", "it starts.", "--no", "nothing runs.", "--kind", "run",
+                       "--time-limit", "killed at 8 h")
+        if rc != 2 or "--watch" not in out:
+            fails.append(f"a run item without its safeguards must be refused: {rc} {out}")
+        rc, out = call(root, "add", "Download the two PDFs", "--why", "the site blocks scripts",
+                       "--yes", "I ingest them.", "--no", "C004 stays uncited.", "--kind", "manual",
+                       "--command", "https://example.org/a.pdf to wiki/inbox/", "--tried", "curl: 403",
+                       "--unblocks", "C004, Q002")
+        second = out.strip()
+        rc, out = call(root, "list")
+        if out.splitlines()[0].split()[0] != second:
+            fails.append(f"the item that unblocks more comes first: {out}")
+        rc, out = call(root, "--report")
+        if "## Needs you" not in out or "1. **Download the two PDFs**" not in out \
+                or "Do: https://example.org/a.pdf" not in out:
+            fails.append(f"report: {out}")
+        rc, out = call(root, "withdraw", first, "--because", "a short derivation settled it")
+        rc, out = call(root, "list")
+        if first in out:
+            fails.append("a withdrawn item is not listed")
+        rc, out = call(root, "answered", second, "--words", "yes, and always ask before paywalled sources",
+                       "--standing", "fetching sources")
+        views = (root / VIEWS).read_text(encoding="utf-8") if (root / VIEWS).exists() else ""
+        if rc != 0 or "fetching sources: \"yes, and always ask before paywalled sources\"" not in views:
+            fails.append(f"--standing appends the owner's words: {rc} {out} {views}")
+        rc, out = call(root, "answered", second, "--words", "again")
+        if rc != 2:
+            fails.append("an answered item cannot be answered again")
+        call(root, "decided", "Opened a second line on C002", "--instead", "waiting for you",
+             "--undo", "git revert 0abc123")
+        rc, out = call(root, "--report")
+        if "## Decided without you" not in out or "to undo: git revert 0abc123" not in out:
+            fails.append(f"decided: {out}")
+        rc, out = call(root, "--report")
+        if "Decided without you" in out or "Nothing waits" not in out:
+            fails.append(f"a decided call is reported once: {out}")
+        rc, out = call(root, "add", "Look at the gap", "--why", "you may know the idea", "--yes", "x.",
+                       "--no", "y.", "--kind", "stuck", "--file", "work/a/README.md")
+        if rc != 2 or "Stuck point" not in out:
+            fails.append(f"a stuck item needs the block: {rc} {out}")
+    for f in fails:
+        print("FAIL " + f)
+    print("needs-you selftest: " + ("ok" if not fails else f"{len(fails)} failure(s)"))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

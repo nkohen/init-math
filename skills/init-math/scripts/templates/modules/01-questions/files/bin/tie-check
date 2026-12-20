@@ -10,17 +10,30 @@ A task (an experiment README, a worker brief, a dispatch, a work item in a plan)
     question: Q001 / A2            the numbered answer shape in the question file it moves
     via: C003                      the conjecture whose claim or residue it acts on
     kind: decides                  decides | narrows | mechanism | instruments | transfer | explore
+                                   | literature | maintenance
     outcomes:
-    - if <outcome> → <what changes in the answer>
-    - if <failure outcome> → <what changes>
+    - if <outcome> → <what changes in the answer>      (the arrow: → -> --> => ==> ⇒ ⟹)
+    - if <failure outcome> → <what changes>            (the whole outcome on ONE physical line)
     bridge: if <result on A> then <step of B> because <mechanism>     (transfer only)
     consumer: C003 @residue | experiments/<slug>                       (instruments only)
     why-specific: <why a result on this one example or family is a step of the answer>
                                                   (a task about one example, profile or family)
+    baseline: <the generic route that already reaches the goal, and what it costs>
+                                                  (a task that builds a construction or design)
 
 An exploratory task (kind explore) has no outcome map: it names the question (an answer
 shape is optional, `via` too), a `cap:` on its compute, and `looking-for:`. Its follow-ups
 are ordinary tasks.
+
+A literature or maintenance task (kind literature | maintenance) has no outcome map either:
+it needs `reason:` (one line: what is searched or kept up, and why it spends no research
+compute). `question:` is optional, and when it is given it must resolve; it need not be
+active (a proposed question may be searched, a tool attaches to the question it serves). Two
+lines stand in for a block entirely: `tie: exempt (literature search | scouting | review)`
+and `No question tie: <reason>`; they are reported as `exempt`, not as T1.
+
+`via: none <reason>` is accepted where no conjecture exists yet to act on; the reason is
+required.
 
 Fields may also be written `- **question:** ...`. This tool checks only the SHAPE; whether
 the outcomes really follow is the tie-auditor agent's job (docs/discipline/question-ties.md).
@@ -30,10 +43,14 @@ FAIL (exit 1):
   T2 the question does not resolve, names no answer shape A<n>, names one the question file
      does not have, or is not `active` (unless project.toml [questions]
      tie_requires_active = false). An open satellite of an active question (`satellite_of:`)
-     counts as active while [questions] satellites = true, the default
-  T3 `via` missing or not a conjecture file (only checked when the conjecture ledger exists)
-  T4 kind not in the six above
-  T5 fewer than two `if ... → ...` outcomes, an outcome with no consequence or a null one
+     counts as active while [questions] satellites = true, the default. A question inside a
+     withdrawn subtree (`withdrawn:` on it or on a question it is a satellite or special case
+     of) generates no work, whatever the setting
+  T3 `via` missing, `via: none` with no reason, or not a conjecture file (only checked when
+     the conjecture ledger exists)
+  T4 kind not in the eight above
+  T5 fewer than two `if ... → ...` outcomes (an outcome whose arrow and consequence wrap onto
+     a second line counts as having none: write each outcome on ONE physical line), an outcome with no consequence or a null one
      ("none", "unchanged"), or two outcomes with the same consequence (kind instruments may
      instead write `outcomes: inherits <consumer>`)
   T6 a consequence or bridge whose only content is a vague relation ("related to",
@@ -50,9 +67,11 @@ FAIL (exit 1):
      a `why-specific:` line saying why that case is a step of the answer shape (the base
      case of an induction, an extremal case that bounds the rest). A result on one family is
      not the general answer
+  T11 kind literature or maintenance without `reason:`
 WARN (exit 0):
   W1 no failure or negative outcome    W2 vague phrase next to a concrete verb
   W3 `via` not checked: no conjecture ledger in this project
+  W4 a task that builds or designs something names no `baseline:` (the generic route it must beat)
 
 Usage:
   bin/tie-check FILE...        lint every tie block in each file
@@ -77,7 +96,17 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-KINDS = ("decides", "narrows", "mechanism", "instruments", "transfer", "explore")
+KINDS = ("decides", "narrows", "mechanism", "instruments", "transfer", "explore",
+         "literature", "maintenance")
+NO_MAP = ("literature", "maintenance")  # no outcome map, no tie-auditor
+# The same reading of the line as hooks/tie-predispatch.py (NO_TIE): a list marker, a `>` quote
+# or emphasis may wrap it (`**No question tie:** reason`). [ \t]*, never \s*: \s crosses lines,
+# so an empty `No question tie:` would borrow the next line; the reason's first character is
+# not `*` or `_`, so an empty bold `**No question tie:**` gives none.
+EXEMPT = re.compile(r"^[ \t>*_-]*(?:tie:[ \t]*exempt[ \t]*\([ \t]*[^)\n]+\)|"
+                    r"no question tie[*_]*:[*_ \t]*[^\s*_])", re.I | re.M)
+BUILD = re.compile(r"\b(?:design(?:s|ed|ing)?|build(?:s|ing)?|implement(?:s|ed|ing)?|"
+                   r"new (?:scheme|protocol|construction|variant|mechanism|algorithm))\b", re.I)
 CAP = re.compile(r"(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b", re.I)
 NULL_CONSEQ = re.compile(r"^\s*(none|nothing|unchanged|n/?a|no change|-|—|\?)\s*\.?\s*$", re.I)
 VAGUE = re.compile(
@@ -94,7 +123,8 @@ NEGATIVE = re.compile(
     r"\b(fail\w*|no|not|never|none|counterexample|refut\w*|break\w*|does not|doesn't|cannot|"
     r"can't|false|violat\w*|mismatch\w*|disagree\w*|absent|timeout|inconclusive)\b|≠|!=", re.I)
 BRIDGE = re.compile(r"\bif\b.*\bthen\b.*\b(because|since)\b", re.I | re.S)
-ARROW = re.compile(r"^\s*[-*]?\s*(?:\*\*)?if\b(.*?)(?:→|->|⟹|=>)(.*)$", re.I)
+ARR = r"(?:-{1,3}>|={1,3}>|[—–]{1,2}>|→|⟶|➔|➜|⟹|⇒)"  # -> --> => ==> —> → ⟹ ⇒ ...
+ARROW = re.compile(r"^\s*[-*]?\s*(?:\*\*)?if\b(.*?)" + ARR + r"(.*)$", re.I)
 # A target about one example, profile or family (T10). Only explicit single-case wording
 # counts: "the family F" or "a named family" alone does not.
 SINGLE = re.compile(
@@ -106,6 +136,7 @@ SINGLE = re.compile(
 IF_LINE = re.compile(r"^\s*[-*]\s*(?:\*\*)?if\b", re.I)
 FIELD = re.compile(r"^\s*(?:[-*]\s*)?\*{0,2}([a-z][a-z -]*?)\*{0,2}\s*:\s*\*{0,2}\s*(.*)$", re.I)
 HEAD = re.compile(r"^#{1,6}\s*Question tie\b.*$", re.I | re.M)
+EXAMPLE = re.compile(r"\(example\)", re.I)
 QREF = re.compile(r"\b(Q\d{3})\b\s*(?:/|,|·|-)?\s*(A\d+)?")
 Q_ITEM = re.compile(r"^\s*(?:-\s*)?(?:\*\*)?(A\d+)\.", re.M)
 
@@ -139,11 +170,31 @@ class Project:
             return None
         s = hits[0].read_text(encoding="utf-8")
         m = re.search(r"^satellite_of:\s*(Q\d{3})\b", s, re.M)
-        return {"status": self._status(s), "items": set(Q_ITEM.findall(s)),
-                "satellite_of": m.group(1) if m else ""}
+        sp = re.search(r"^specializes:\s*(Q\d{3})\b", s, re.M)
+        return {"id": qid, "status": self._status(s), "items": set(Q_ITEM.findall(s)),
+                "satellite_of": m.group(1) if m else "", "specializes": sp.group(1) if sp else "",
+                "withdrawn": bool(re.search(r"^withdrawn:\s*\S", s.split("\n---", 1)[0], re.M))}
+
+    def withdrawn_by(self, q: dict) -> str:
+        """The question whose `withdrawn:` line covers q (itself or one above it), or ""."""
+        seen: set[str] = set()
+        todo = [q]
+        while todo:
+            x = todo.pop()
+            if x["id"] in seen:
+                continue
+            seen.add(x["id"])
+            if x["withdrawn"]:
+                return x["id"]
+            todo += [p for p in (self.question(x["satellite_of"]) if x["satellite_of"] else None,
+                                 self.question(x["specializes"]) if x["specializes"] else None) if p]
+        return ""
 
     def eligible(self, q: dict) -> bool:
-        """Active, or an open satellite of an active question while satellites are on."""
+        """Active, or an open satellite of an active question while satellites are on; never
+        inside a withdrawn subtree."""
+        if self.withdrawn_by(q):
+            return False
         if q["status"] == "active":
             return True
         parent = self.question(q["satellite_of"]) if q["satellite_of"] else None
@@ -163,6 +214,8 @@ class Project:
 def extract_blocks(text: str) -> list[tuple[str, str]]:
     out = []
     for h in HEAD.finditer(text):
+        if EXAMPLE.search(h.group(0)):
+            continue  # a template's filled example (`## Question tie (example)`), not a tie
         rest = text[h.end():]
         nxt = re.search(r"^#{1,6}\s", rest, re.M)
         out.append((h.group(0).strip(), rest[: nxt.start()] if nxt else rest))
@@ -210,9 +263,12 @@ def check_block(proj: Project, fields: dict, outcomes: list, malformed: list,
     kind = re.sub(r"[`*]", "", fields.get("kind", "")).strip().lower()
     kind = kind.split()[0] if kind else ""
     explore = kind == "explore"
+    nomap = kind in NO_MAP
     qm = QREF.search(fields.get("question", ""))
     q = None
-    if not qm:
+    if not qm and nomap:
+        pass  # a literature or maintenance task may serve no question
+    elif not qm:
         fails.append("T2 no question id (expected `question: Qxxx / A<n>`)")
     else:
         qid, item = qm.group(1), qm.group(2)
@@ -220,20 +276,35 @@ def check_block(proj: Project, fields: dict, outcomes: list, malformed: list,
         if q is None:
             fails.append(f"T2 {qid} has no file in the questions folder")
         else:
-            if proj.require_active and not proj.eligible(q):
+            gone = proj.withdrawn_by(q)
+            if not nomap and (gone or (proj.require_active and not proj.eligible(q))):
                 sat = f" (a satellite of {q['satellite_of']}, which is not active, or satellites are off)" \
                     if q["satellite_of"] else ""
-                fails.append(f"T2 {qid} is `{q['status']}`, not `active`{sat}: only questions the owner "
-                             "activated, and their open satellites, generate work")
-            if not item and not explore:
+                if gone:
+                    fails.append(f"T2 {qid} is withdrawn (`withdrawn:` on {gone}): a withdrawn subtree "
+                                 "generates no work; delete the line to restore it")
+                else:
+                    fails.append(f"T2 {qid} is `{q['status']}`, not `active`{sat}: only questions the owner "
+                                 "activated, and their open satellites, generate work")
+            if not item and not explore and not nomap:
                 fails.append(f"T2 no answer shape named (expected `{qid} / A<n>`)")
             elif item and item not in q["items"]:
                 have = ", ".join(sorted(q["items"])) or "none"
                 fails.append(f"T2 {qid} has no answer shape {item} (it has: {have})")
 
+    if kind in NO_MAP:
+        if not fields.get("reason"):
+            fails.append(f"T11 kind {kind} needs `reason:` (one line: what is searched or kept up, "
+                         "and why it spends no research compute)")
+        return fails, warns
+
     c = None
     vm = re.search(r"\b(C\d{3})\b", fields.get("via", ""))
-    if not proj.cdir.is_dir():
+    via_none = re.match(r"^\W*none\b\W*(.*)$", fields.get("via", ""), re.I)
+    if via_none:
+        if not re.search(r"\w{3,}", via_none.group(1)):
+            fails.append("T3 `via: none` needs a reason (`via: none <why no conjecture exists yet>`)")
+    elif not proj.cdir.is_dir():
         if fields.get("via"):
             warns.append("W3 `via` not checked: this project has no conjecture ledger")
     elif not vm and explore and not fields.get("via"):
@@ -266,7 +337,9 @@ def check_block(proj: Project, fields: dict, outcomes: list, malformed: list,
     inherits = fields.get("outcomes", "").lower().startswith("inherit")
     if not (kind == "instruments" and inherits):
         for line in malformed:
-            fails.append(f"T5 outcome with no `→ consequence`: `{line[:70]}`")
+            fails.append(f"T5 outcome with no `→ consequence` on the same physical line: "
+                         f"`{line[:70]}` -- write each `if ... → ...` outcome on ONE line "
+                         f"(the arrow and its consequence must not wrap onto the next line)")
         if len(outcomes) < 2:
             fails.append(f"T5 {len(outcomes)} `if ... → ...` outcome(s); need at least two distinct ones"
                          + (" (or `outcomes: inherits <consumer>`)" if kind == "instruments" else ""))
@@ -296,6 +369,14 @@ def check_block(proj: Project, fields: dict, outcomes: list, malformed: list,
                              "or family needs `why-specific:` (why that case is a step of the answer "
                              "shape); a result on one family is not the general answer")
                 break
+
+    if not fields.get("baseline"):
+        built = [t for t in [fields.get("target", "")] + [a + " " + b for a, b in outcomes]
+                 if t and BUILD.search(t)]
+        if built:
+            warns.append(f"W4 the task builds or designs something (`{BUILD.search(built[0]).group(0)}`) "
+                         "but names no `baseline:`: the generic route that already reaches the goal, "
+                         "and what it costs; the result is judged by what it beats")
 
     if kind == "transfer" or implicit_transfer:
         why = "kind is transfer" if kind == "transfer" else (
@@ -337,6 +418,9 @@ def check_block(proj: Project, fields: dict, outcomes: list, malformed: list,
 def check_text(proj: Project, text: str, name: str, depth: int = 0) -> dict:
     res = {"file": name, "blocks": 0, "fails": [], "warns": []}
     blocks = extract_blocks(text)
+    if not blocks and EXEMPT.search(text):
+        res["exempt"] = EXEMPT.search(text).group(0).strip()
+        return res
     if not blocks:
         res["fails"].append("T1 no `## Question tie` block: every task states how its outcomes move a question")
         return res
@@ -529,16 +613,88 @@ kind: instruments
 outcomes: inherits C003 @residue
 consumer: C003 @residue
 """),
+    # Arrow variants: ASCII arrows, a long arrow, a double arrow.
+    ("GOOD", "", """## Question tie
+question: Q001 / A1
+via: C001
+kind: decides
+outcomes:
+- if some eigenform of weight at most 40 has such a congruence at a prime l above twice its weight -> C001 is refuted and that form is a witness for A1
+- if no such form is found among the forms checked up to weight 40 ==> C001 is confirmed on that range
+"""),
+    # The arrow and its consequence wrapped onto a second line: the message names the cause.
+    ("BAD", "T5", """## Question tie
+question: Q001 / A1
+via: C001
+kind: decides
+outcomes:
+- if some eigenform of weight at most 40 has such a congruence
+  → C001 is refuted and that form is a witness for A1
+- if none does → C001 is confirmed on that range
+"""),
+    # No conjecture to act on yet: `via: none <reason>`.
+    ("GOOD", "", """## Question tie
+question: Q002 / A1
+via: none no conjecture is filed for the product construction yet
+kind: decides
+outcomes:
+- if a cap in F_3^6 of size above the product bound exists → the product construction is not optimal and A1 is refuted at n = 6
+- if the search ends with no such cap → A1 holds at n = 6
+"""),
+    ("BAD", "T3", """## Question tie
+question: Q002 / A1
+via: none
+kind: decides
+outcomes:
+- if a cap in F_3^6 of size above the product bound exists → the product construction is not optimal and A1 is refuted at n = 6
+- if the search ends with no such cap → A1 holds at n = 6
+"""),
+    # Literature and maintenance: no outcome map; a proposed question may be searched.
+    ("GOOD", "", """## Question tie
+question: Q005
+kind: literature
+reason: find out whether the large-girth choosability question is already answered; no computation
+"""),
+    ("GOOD", "", """## Question tie
+kind: maintenance
+reason: move the enumeration helpers into one module; no new computation
+"""),
+    ("BAD", "T11", """## Question tie
+question: Q005
+kind: literature
+"""),
+    ("BAD", "T2", """## Question tie
+question: Q099
+kind: literature
+reason: search for the statement
+"""),
+    ("GOOD", "", "# Search the literature on caps\n\ntie: exempt (literature search)\n"),
+    ("GOOD", "", "# Tidy the index\n\nNo question tie: reformatting only.\n"),
+    # An empty reason does not borrow the next line.
+    ("BAD", "T1", "# Tidy the index\n\nNo question tie:\nReformat the tables.\n"),
+    # Bold, a list item or a quote around the line: read as hooks/tie-predispatch.py reads it.
+    ("GOOD", "", "# Tidy the index\n\n**No question tie:** reformatting only.\n"),
+    ("GOOD", "", "# Tidy the index\n\n- **No question tie**: reformatting only.\n"),
+    ("GOOD", "", "# Tidy the index\n\n> No question tie: reformatting only.\n"),
+    ("BAD", "T1", "# Tidy the index\n\n**No question tie:**\nReformat the tables.\n"),
 ]
 
 
 def selftest(root_of_doc: Path) -> int:
     fixtures = [(v, r, b, "built-in") for v, r, b in BUILTIN]
-    doc = root_of_doc / "docs" / "discipline" / "question-ties.md"
-    if doc.exists():
+    # The doc's examples, and the filled examples the brief and experiment templates carry
+    # under `## Question tie (example)` (each file only if its module is on).
+    docs = [root_of_doc / "docs" / "discipline" / "question-ties.md"]
+    tdir = root_of_doc / "docs" / "templates"
+    docs += sorted(tdir.glob("*.md")) if tdir.is_dir() else []
+    docs.append(root_of_doc / "experiments" / "TEMPLATE" / "README.md")
+    for doc in docs:
+        if not doc.exists():
+            continue
         found = re.findall(r"<!--\s*fixture:\s*(GOOD|BAD)\s*([A-Z0-9 ,]*)-->\s*```[a-z]*\n(.*?)```",
                            doc.read_text(encoding="utf-8"), re.S)
-        fixtures += [(v, r, b, "docs/discipline/question-ties.md") for v, r, b in found]
+        fixtures += [(v, r, EXAMPLE.sub("", b), doc.relative_to(root_of_doc).as_posix())
+                     for v, r, b in found]
     bad = 0
     with tempfile.TemporaryDirectory() as t:
         world = Path(t)
@@ -562,6 +718,31 @@ def selftest(root_of_doc: Path) -> int:
             bad += 1
             print(f"SELFTEST FAIL: satellites off must fail T2 for Q006: {res['fails']}")
         (world / "project.toml").write_text('[project]\nowner = "Ada"\n')
+        # A withdrawn subtree generates no work: Q006 is a satellite of Q002; withdrawing Q002's
+        # satellite (or Q006 itself) fails T2, even with tie_requires_active = false.
+        q6 = world / "wiki" / "questions" / "Q006-cap-set-small-n.md"
+        q6_text = q6.read_text(encoding="utf-8")
+        q6.write_text(q6_text.replace("satellite_of: Q002\n", "satellite_of: Q002\n"
+                                      "withdrawn: 2026-11-20 the bricks assumed an open bound\n"))
+        (world / "project.toml").write_text('[project]\nowner = "Ada"\n[questions]\ntie_requires_active = false\n')
+        res = check_text(Project(world), sat_tie, "withdrawn")
+        if not any("T2 Q006 is withdrawn (`withdrawn:` on Q006)" in f for f in res["fails"]):
+            bad += 1
+            print(f"SELFTEST FAIL: a withdrawn question must fail T2: {res['fails']}")
+        q7 = world / "wiki" / "questions" / "Q007-below.md"
+        q7.write_text("---\nid: Q007\nstatus: proposed\nspecializes: Q006\nsatellite_of: Q002\n---\n"
+                      "# Q007: a special case\n\n## Answer shapes\nA1. shape 1\n")
+        res = check_text(Project(world), sat_tie.replace("Q006", "Q007"), "withdrawn-below")
+        if not any("T2 Q007 is withdrawn (`withdrawn:` on Q006)" in f for f in res["fails"]):
+            bad += 1
+            print(f"SELFTEST FAIL: a question below a withdrawal must fail T2: {res['fails']}")
+        q7.unlink()
+        q6.write_text(q6_text)
+        (world / "project.toml").write_text('[project]\nowner = "Ada"\n')
+        res = check_text(Project(world), "## Question tie (example)\nquestion: Q002 / A1\n", "example")
+        if not any(f.startswith("T1") for f in res["fails"]):
+            bad += 1
+            print(f"SELFTEST FAIL: a `Question tie (example)` heading is not a tie block: {res}")
         # Without a conjecture ledger, `via` is not checked (the ledger module may be off).
         for p in (world / "wiki" / "conjectures").iterdir():
             p.unlink()
@@ -570,7 +751,18 @@ def selftest(root_of_doc: Path) -> int:
         if res["fails"] or not any("W3" in w for w in res["warns"]):
             bad += 1
             print(f"SELFTEST FAIL: no-ledger case gave {res}")
-    print(f"tie-check selftest: {len(fixtures) + 2} cases, {bad} failed")
+        # A build names its baseline: a warning without one, none with one.
+        built = BUILTIN[0][2].replace("exhaustive search at n = 7", "a new scheme we design at n = 7")
+        res = check_text(Project(world), built, "build")
+        if not any("W4" in w for w in res["warns"]):
+            bad += 1
+            print(f"SELFTEST FAIL: a build with no baseline must warn W4: {res}")
+        res = check_text(Project(world), built.replace("kind: decides", "kind: decides\nbaseline: the generic wrapper"),
+                         "build-baseline")
+        if any("W4" in w for w in res["warns"]):
+            bad += 1
+            print(f"SELFTEST FAIL: a build with a baseline must not warn W4: {res}")
+    print(f"tie-check selftest: {len(fixtures) + 7} cases, {bad} failed")
     return 1 if bad else 0
 
 
@@ -608,6 +800,9 @@ def main(argv: list[str]) -> int:
         print(json.dumps(results, indent=1, ensure_ascii=False))
     else:
         for r in results:
+            if "exempt" in r:
+                print(f"exempt\t{r['file']}\t{r['exempt']}")
+                continue
             status = "FAIL" if r["fails"] else ("WARN" if r["warns"] else "ok")
             print(f"{status}\t{r['file']}\t{r['blocks']} tie block(s)")
             for x in r["fails"]:

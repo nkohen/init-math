@@ -1,0 +1,3 @@
+- Alternating series test (Leibniz): if $(a_k)_{k \ge 1}$ is decreasing with $a_k \ge 0$ and $a_k \to 0$, then $\sum_{k=1}^{\infty} (-1)^{k-1} a_k$ converges.
+- Termwise limit of a power series (uniform convergence): if $\sum_{k=1}^{\infty} c_k x^k$ converges uniformly on $[0, 1]$ to $g(x)$, then $\lim_{x \to 1^-} g(x) = \sum_{k=1}^{\infty} c_k$.
+- Maclaurin series of $\ln(1 + x)$: for every $x \in (-1, 1)$, $\ln(1 + x) = \sum_{k=1}^{\infty} \frac{(-1)^{k-1}}{k} x^k$.

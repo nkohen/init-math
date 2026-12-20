@@ -151,6 +151,35 @@ class UsageLog(unittest.TestCase):
         self.run_hook({"hook_event_name": "Stop", "transcript_path": str(main)}, harness="codex")
         self.assertEqual(len(self.rows("limits")), 1)
 
+    def test_allow_antigravity_main_and_child_non_collision(self):
+        c1 = self.store / "cid-main-1" / ".system_generated" / "logs" / "transcript_full.jsonl"
+        c2 = self.store / "cid-sub-2" / ".system_generated" / "logs" / "transcript_full.jsonl"
+        c1.parent.mkdir(parents=True)
+        c2.parent.mkdir(parents=True)
+        c1.write_text(
+            json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-09T10:00:00Z", "content": "hi"}) + "\n"
+            + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-09T10:00:01Z",
+                          "model": "gemini-4-hydrogen-high", "input_tokens": 500, "cache_read_tokens": 1000,
+                          "output_tokens": 120}) + "\n"
+        )
+        c2.write_text(
+            json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-09T10:00:02Z", "content": "check"}) + "\n"
+            + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-09T10:00:03Z",
+                          "model": "gemini-3-flash", "input_tokens": 200, "cache_read_tokens": 50,
+                          "output_tokens": 40}) + "\n"
+        )
+        r = self.run_hook({"hookEventName": "Stop", "conversationId": "cid-main-1",
+                           "rootConversationId": "cid-main-1", "cwd": str(self.root),
+                           "transcriptPath": str(c1)}, harness="antigravity")
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {}))
+        r2 = self.run_hook({"hookEventName": "Stop", "conversationId": "cid-sub-2",
+                            "rootConversationId": "cid-main-1", "cwd": str(self.root),
+                            "transcriptPath": str(c2)}, harness="antigravity")
+        self.assertEqual((r2.returncode, json.loads(r2.stdout)), (0, {}))
+        self.assertEqual(self.total("output", role="main", harness="antigravity"), 120)
+        self.assertEqual(self.total("output", role="subagent", harness="antigravity"), 40)
+        self.assertEqual({row["src"] for row in self.rows()}, {"cid-main-1", "cid-sub-2"})
+
     # 1c. allow: a Codex without per-response records falls back to deltas of the totals
     def test_allow_codex_totals_only(self):
         main = self.store / "rollout-old.jsonl"

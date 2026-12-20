@@ -20,10 +20,10 @@ def run(root, payload=None, raw=None, **env_extra):
                           capture_output=True, text=True, env=env, timeout=30)
 
 
-def transcript(root, final, tool_input=None):
+def transcript(root, final, tool_input=None, tool_name="Edit"):
     content = []
     if tool_input is not None:
-        content.append({"type": "tool_use", "id": "t1", "name": "Edit", "input": tool_input})
+        content.append({"type": "tool_use", "id": "t1", "name": tool_name, "input": tool_input})
     lines = [
         {"type": "user", "message": {"role": "user", "content": "Record the result."}},
         {"type": "assistant", "message": {"role": "assistant", "content": content or [
@@ -81,6 +81,15 @@ class DurableAckGuard(unittest.TestCase):
             with self.subTest(msg=msg):
                 self.assertEqual(run(self.root, stop(None, last_assistant_message=msg)).returncode, 0)
 
+    def test_as_written_is_a_reference(self):
+        # "as written" / "as recorded" refer to a record's text; they claim no write
+        for msg in ("I read C007 as written and found no gap.",
+                    "The bound as recorded in C007 is the sharp one."):
+            with self.subTest(msg=msg):
+                self.assertEqual(run(self.root, stop(None, last_assistant_message=msg)).returncode, 0)
+        r = run(self.root, stop(None, last_assistant_message="The worker has written C007 up."))
+        self.assertEqual(r.returncode, 2)
+
     def test_same_sentence_still_fires_across_abbreviations_and_names(self):
         # Periods inside "e.g.", "Lemma 3.2" and a file name are not sentence ends.
         a = Path(self.root) / "experiments" / "run1" / "analysis.md"
@@ -108,6 +117,11 @@ class DurableAckGuard(unittest.TestCase):
         self.assertEqual(run(self.root, p, ACK_OK="1").returncode, 0)
         self.assertEqual(run(self.root, p, HOOKS_QUIET="1").returncode, 0)
         self.assertEqual(run(self.root, {**p, "stop_hook_active": True}).returncode, 0)
+
+    def test_read_tool_does_not_back_write_claim(self):
+        p = transcript(self.root, "Recorded the new evidence in C007.",
+                       {"file_path": str(self.c7)}, tool_name="Read")
+        self.assertEqual(run(self.root, stop(p)).returncode, 2)
 
     def test_failure_fails_open_loudly(self):
         r = run(self.root, raw="{nope")

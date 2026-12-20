@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""sync-claim: check canonical CLAIM:, status:, and @assumes: against sibling restatements.
+
+selftest: yes
+
+Usage:
+  bin/sync-claim [--root DIR] <target-file> [<sibling-or-dir> ...]
+      Extracts canonical CLAIM:, status:, and @assumes: from <target-file> and scans
+      sibling, index, and README files for mismatched or stale restatements.
+      Exit 0 if consistent; exit 1 with a diff-like report if mismatches are found;
+      exit 2 on usage or missing-file errors.
+  bin/sync-claim --selftest
+
+Read-only: prints and writes nothing to project files.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+KNOWN_STATUSES = (
+    "proved",
+    "refuted",
+    "scope-tight",
+    "supported",
+    "weakly-supported",
+    "argued",
+    "conjectured",
+    "open",
+    "conditional",
+    "set-aside",
+    "stale",
+    "superseded",
+)
+STATUS_WORD_RE = re.compile(
+    r"\b(" + "|".join(re.escape(s) for s in KNOWN_STATUSES) + r")\b", re.I
+)
+ASSUMES_RE = re.compile(r"@assumes\s*:\s*([^\n;]+)", re.I)
+CLAIM_LINE_RE = re.compile(r"^\s*(?:CLAIM|claim|statement)\s*:\s*(.+)$")
+FRONT_STATUS_RE = re.compile(r"^\s*status\s*:\s*([A-Za-z0-9_-]+)\b", re.I)
+BODY_STATUS_RE = re.compile(r"^\s*(?:\*\*Status\*\*|Status)\s*:\s*([A-Za-z0-9_-]+)\b", re.I)
+ID_TOKEN_RE = re.compile(
+    r"\b([CQLT]\d{2,4})\b"
+    r"|\b((?:Theorem|Lemma|Proposition|Corollary|Claim|Conjecture)\s+\d+(?:\.\d+)*[a-z]?)\b"
+)
+QUALIFIER_RE = re.compile(
+    r"\b(?:for (?:all )?(?:sufficiently large |[a-z]\s*[><=]=?\s*\d+|prime [a-z][^.,;]*|odd [a-z][^.,;]*|"
+    r"even [a-z][^.,;]*)|assuming [^.,;]+|conditional on [^.,;]+|under [A-Z0-9_-]+|"
+    r"when [^.,;]+|provided [^.,;]+|up to [^.,;]+|on [a-z-]+ graphs?|mod(?:ulo)? [^.,;]+|"
+    r"argued,? not proved)\b",
+    re.I,
+)
+BARE_POINTER_RE = re.compile(
+    r"\b(?:canonical statement|see [^.,;]+ for (?:the )?(?:full|canonical)|bare pointer)\b", re.I
+)
+
+
+def _frontmatter_end(lines: list[str]) -> int:
+    if not lines or lines[0].strip() != "---":
+        return 0
+    for i in range(1, min(len(lines), 60)):
+        if lines[i].strip() == "---":
+            return i + 1
+    return 0
+
+
+def _resolve(root: Path, p: str) -> tuple[Path, str]:
+    full = Path(p) if Path(p).is_absolute() else (Path.cwd() / p)
+    if not full.is_file():
+        full = root / p
+    if not full.is_file():
+        raise SystemExit(f"sync-claim: no such file: {p}")
+    try:
+        rel = full.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        rel = str(full.resolve())
+    return full, rel
+
+
+def extract_canonical(full: Path, rel: str) -> dict:
+    lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
+    fm_end = _frontmatter_end(lines)
+    status = ""
+    status_line = 0
+    for i in range(1, fm_end):
+        m = FRONT_STATUS_RE.match(lines[i])
+        if m:
+            status = m.group(1).lower()
+            status_line = i + 1
+            break
+    if not status:
+        for i, ln in enumerate(lines):
+            m = FRONT_STATUS_RE.match(ln) or BODY_STATUS_RE.match(ln)
+            if m:
+                status = m.group(1).lower()
+                status_line = i + 1
+                break
+
+    claim = ""
+    claim_line = 0
+    for i, ln in enumerate(lines):
+        m = CLAIM_LINE_RE.match(ln)
+        if m:
+            claim = m.group(1).strip()
+            claim_line = i + 1
+            break
+    if not claim:
+        for i, ln in enumerate(lines):
+            if re.match(r"^\s*#{1,4}\s*(?:Statement|Claim)\b", ln, re.I):
+                for j in range(i + 1, min(len(lines), i + 6)):
+                    if lines[j].strip():
+                        claim = lines[j].strip()
+                        claim_line = j + 1
+                        break
+                if claim:
+                    break
+    if not claim:
+        for i in range(fm_end, len(lines)):
+            if re.match(r"^\s*(?:\*\*|#{1,6}\s*)(?:Theorem|Proposition|Lemma|Conjecture|Claim)\b", lines[i], re.I):
+                claim = re.sub(r"^\s*#{1,6}\s*", "", lines[i]).strip()
+                claim_line = i + 1
+                break
+
+    assumes: list[tuple[str, int]] = []
+    seen_a: set[str] = set()
+    for i, ln in enumerate(lines):
+        for m in ASSUMES_RE.finditer(ln):
+            for part in re.split(r"[,;]+", m.group(1)):
+                tok = " ".join(part.split()).strip()
+                if tok and tok.lower() not in seen_a:
+                    seen_a.add(tok.lower())
+                    assumes.append((tok, i + 1))
+
+    ids: set[str] = set()
+    stem = full.stem
+    if stem.lower() not in ("readme", "index", "summary", "notes", "proof"):
+        ids.add(stem)
+    for ln in lines[: max(fm_end, 15)]:
+        for m in ID_TOKEN_RE.finditer(ln):
+            val = m.group(1) or m.group(2)
+            if val:
+                ids.add(val.strip())
+    if claim:
+        for m in ID_TOKEN_RE.finditer(claim):
+            val = m.group(1) or m.group(2)
+            if val:
+                ids.add(val.strip())
+
+    qualifiers = []
+    if claim:
+        for m in QUALIFIER_RE.finditer(claim):
+            q = " ".join(m.group(0).split()).strip()
+            if q.lower() not in {x.lower() for x in qualifiers}:
+                qualifiers.append(q)
+
+    return {
+        "rel": rel,
+        "stem": stem,
+        "name": full.name,
+        "status": status,
+        "status_line": status_line,
+        "claim": claim,
+        "claim_line": claim_line,
+        "assumes": assumes,
+        "ids": sorted(ids),
+        "qualifiers": qualifiers,
+    }
+
+
+def _discover_siblings(root: Path, full: Path, explicit: list[str]) -> list[tuple[Path, str]]:
+    skip = {".git", ".gates", "scratch", "logs", "__pycache__", "node_modules"}
+    cands: list[Path] = []
+    seen = {full.resolve()}
+
+    def add(p: Path) -> None:
+        rp = p.resolve()
+        if rp not in seen and p.is_file() and p.suffix.lower() in (".md", ".tex", ".txt"):
+            seen.add(rp)
+            cands.append(p)
+
+    if explicit:
+        for item in explicit:
+            p = Path(item) if Path(item).is_absolute() else (Path.cwd() / item)
+            if not p.is_file() and not p.is_dir():
+                p = root / item
+            if p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if not any(part in skip for part in child.parts):
+                        add(child)
+            elif p.is_file():
+                add(p)
+            else:
+                raise SystemExit(f"sync-claim: no such sibling path: {item}")
+    else:
+        for p in sorted(full.parent.iterdir()):
+            add(p)
+        for p in (full.parent.parent / "README.md", root / "README.md", root / "INDEX.md"):
+            add(p)
+        for sub in ("wiki", "work", "experiments", "writeups", "notes"):
+            d = root / sub
+            if not d.is_dir():
+                continue
+            for p in sorted(d.rglob("*")):
+                if not any(part in skip for part in p.parts):
+                    add(p)
+    out = []
+    r_res = root.resolve()
+    for p in cands:
+        try:
+            srel = p.resolve().relative_to(r_res).as_posix()
+        except ValueError:
+            srel = str(p.resolve())
+        out.append((p, srel))
+    return sorted(out, key=lambda kv: kv[1])
+
+
+def _is_restatement(line: str) -> bool:
+    if BARE_POINTER_RE.search(line):
+        return False
+    if line.lstrip().startswith("|") and "|" in line.lstrip()[1:]:
+        return True
+    if CLAIM_LINE_RE.match(line) or STATUS_WORD_RE.search(line) or ASSUMES_RE.search(line):
+        return True
+    if re.search(r"\b(?:holds|implies|proves?|shows?|for all|for every|<=|>=|=)\b", line, re.I):
+        return True
+    return False
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[*_`]", "", s)).strip().lower()
+
+
+def _qualifier_present(qual: str, text: str) -> bool:
+    q = _norm(qual)
+    t = _norm(text)
+    if q in t:
+        return True
+    # Also check core condition tokens (e.g. numbers/symbols/key nouns)
+    nums = re.findall(r"\d+", q)
+    words = [w for w in re.findall(r"[a-z0-9_]+", q) if len(w) > 2 and w not in ("for", "all", "the", "and", "with")]
+    return bool(words) and all(w in t for w in words) and all(n in t for n in nums)
+
+
+def check_siblings(root: Path, full: Path, rel: str, explicit: list[str]) -> tuple[dict, list[dict], int]:
+    canon = extract_canonical(full, rel)
+    siblings = _discover_siblings(root, full, explicit)
+    ref_pats = [
+        re.compile(re.escape(rel)),
+        re.compile(r"\[\[" + re.escape(canon["stem"]) + r"(?:[|#][^\]]+)?\]\]"),
+        re.compile(r"\]\([^)]*" + re.escape(canon["name"]) + r"(?:#[^)]*)?\)"),
+    ]
+    for ident in canon["ids"]:
+        ref_pats.append(re.compile(r"(?<![A-Za-z0-9_])" + re.escape(ident) + r"(?![A-Za-z0-9_])"))
+
+    issues: list[dict] = []
+    for spath, srel in siblings:
+        slines = spath.read_text(encoding="utf-8", errors="replace").splitlines()
+        for idx, ln in enumerate(slines, 1):
+            if not any(p.search(ln) for p in ref_pats):
+                continue
+            if not _is_restatement(ln):
+                continue
+            # Context window for multi-line bullet/claim blocks (current + next 2 indented lines)
+            block = ln
+            for k in range(idx, min(len(slines), idx + 2)):
+                nxt = slines[k]
+                if nxt.startswith(("  ", "\t")) or re.match(r"^\s*(?:@assumes|status|CLAIM)\s*:", nxt, re.I):
+                    block += " " + nxt.strip()
+                else:
+                    break
+
+            # 1. Status mismatch
+            if canon["status"]:
+                found_statuses = [m.group(1).lower() for m in STATUS_WORD_RE.finditer(block)]
+                if found_statuses and canon["status"] not in found_statuses:
+                    # Only flag clear conflicting status labels
+                    issues.append({
+                        "field": "status",
+                        "canon_line": canon["status_line"] or 1,
+                        "canon_val": f"status: {canon['status']}",
+                        "sib_rel": srel,
+                        "sib_line": idx,
+                        "sib_val": ln.strip(),
+                    })
+
+            # 2. @assumes mismatch
+            for a_val, a_line in canon["assumes"]:
+                sib_assumes = [m.group(1).strip() for m in ASSUMES_RE.finditer(block)]
+                # Flag if sibling states a CLAIM or @assumes that omits canonical @assumes
+                if sib_assumes:
+                    joined = " ; ".join(sib_assumes).lower()
+                    if a_val.lower() not in joined:
+                        issues.append({
+                            "field": "@assumes",
+                            "canon_line": a_line,
+                            "canon_val": f"@assumes: {a_val}",
+                            "sib_rel": srel,
+                            "sib_line": idx,
+                            "sib_val": ln.strip(),
+                        })
+                elif CLAIM_LINE_RE.match(ln) or re.search(r"\b(?:holds|for all|for every)\b", block, re.I):
+                    if a_val.lower() not in block.lower():
+                        issues.append({
+                            "field": "@assumes",
+                            "canon_line": a_line,
+                            "canon_val": f"@assumes: {a_val}",
+                            "sib_rel": srel,
+                            "sib_line": idx,
+                            "sib_val": ln.strip(),
+                        })
+
+            # 3. Qualifier / CLAIM mismatch on restating lines
+            if canon["qualifiers"] and (
+                CLAIM_LINE_RE.match(ln)
+                or (ln.lstrip().startswith("|") and len(ln.split("|")) >= 4)
+                or re.search(r"\b(?:holds|for all|for every|<=|>=)\b", ln, re.I)
+            ):
+                missing_q = [q for q in canon["qualifiers"] if not _qualifier_present(q, block)]
+                if missing_q:
+                    issues.append({
+                        "field": "claim-qualifier",
+                        "canon_line": canon["claim_line"] or 1,
+                        "canon_val": f"CLAIM: {canon['claim']}",
+                        "sib_rel": srel,
+                        "sib_line": idx,
+                        "sib_val": ln.strip(),
+                        "detail": f"missing qualifier(s): {', '.join(missing_q)}",
+                    })
+
+    return canon, issues, len(siblings)
+
+
+def format_report(canon: dict, issues: list[dict], checked_count: int) -> str:
+    rel = canon["rel"]
+    if not issues:
+        st = canon["status"] or "-"
+        return (
+            f"sync-claim: OK ({rel}: status={st}, assumes={len(canon['assumes'])}, "
+            f"checked {checked_count} file(s), 0 mismatches)"
+        )
+    out = [f"sync-claim: MISMATCHES for {rel} ({len(issues)} issue(s))"]
+    for it in issues:
+        out += [
+            f"--- canonical ({rel}:{it['canon_line']})",
+            f"+++ sibling ({it['sib_rel']}:{it['sib_line']})",
+            f"@@ {it['field']}" + (f" ({it['detail']})" if it.get("detail") else "") + " @@",
+            f"- {it['canon_val']}",
+            f"+ {it['sib_val']}",
+        ]
+    return "\n".join(out)
+
+
+def selftest() -> int:
+    fails = []
+    me = Path(__file__).resolve()
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        (root / "wiki" / "conjectures").mkdir(parents=True)
+        (root / "work" / "p1").mkdir(parents=True)
+        target = root / "wiki" / "conjectures" / "C004.md"
+        target.write_text(
+            "---\nstatus: weakly-supported\n---\n# C004\n"
+            "CLAIM: f(p) <= 2p for prime p >= 5.\n"
+            "@assumes: GRH\n"
+        )
+        readme = root / "README.md"
+        readme.write_text(
+            "# Project\n"
+            "| ID | Claim | Status |\n|---|---|---|\n"
+            "| [[C004]] | f(p) <= 2p for prime p >= 5 (@assumes: GRH) | weakly-supported |\n"
+            "- Bare pointer: see [C004](wiki/conjectures/C004.md) for the canonical statement.\n"
+        )
+        import subprocess
+        def run(*a):
+            r = subprocess.run([sys.executable, str(me), "--root", str(root), *a],
+                               capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr
+
+        rc, o = run("wiki/conjectures/C004.md")
+        if rc != 0 or "0 mismatches" not in o:
+            fails.append(f"consistent check failed ({rc}):\n{o}")
+
+        # Now introduce stale status, dropped @assumes, and dropped qualifier in README
+        readme.write_text(
+            "# Project\n"
+            "| ID | Claim | Status |\n|---|---|---|\n"
+            "| [[C004]] | CLAIM: f(p) <= 2p for all p. | proved |\n"
+        )
+        rc, o = run("wiki/conjectures/C004.md")
+        if rc != 1:
+            fails.append(f"stale restatement should exit 1, got {rc}:\n{o}")
+        for needle in ("--- canonical", "+++ sibling", "@@ status @@", "@@ @assumes @@", "@@ claim-qualifier"):
+            if needle not in o:
+                fails.append(f"missing {needle!r} in:\n{o}")
+
+    for f in fails:
+        print("FAIL", f)
+    print("sync-claim selftest:", "FAIL" if fails else "ok")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    if argv[0] == "--selftest":
+        return selftest()
+    root = Path(__file__).resolve().parent.parent
+    pos: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--root":
+            if i + 1 >= len(argv):
+                print("sync-claim: --root needs a directory", file=sys.stderr)
+                return 2
+            root = Path(argv[i + 1]).resolve()
+            i += 2
+        elif a.startswith("-"):
+            print(f"sync-claim: unknown option {a}", file=sys.stderr)
+            return 2
+        else:
+            pos.append(a)
+            i += 1
+    if not pos:
+        print("usage: bin/sync-claim [--root DIR] <target-file> [<sibling> ...]", file=sys.stderr)
+        return 2
+    full, rel = _resolve(root, pos[0])
+    canon, issues, checked = check_siblings(root, full, rel, pos[1:])
+    print(format_report(canon, issues, checked))
+    return 1 if issues else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -13,3 +13,6 @@
 - **`[auto-applied]`**: the journal tag (with the commit prefix `chore(reflect auto):`) on a fix applied without asking, so AUTO routing can be audited later.
 - **ladder**: the order in which a fix escalates — prose, then a nudge, then a hard check — climbing one rung only when the previous one demonstrably did not hold.
 - **proposal queue**: `logs/proposals.jsonl`, the changes waiting for the owner's yes or no (`bin/journal --propose` queues one, `--pending` lists them, `--decide` records the answer). A proposal stays pending until the owner answers; a "continue" is not an answer.
+- **rule record**: `logs/rules.jsonl`, every fix the loop applied (AUTO or approved), with what it targets, its scope and check kind, the coordinator's model and effort it was tested under, its effect verdicts and re-tests. `bin/journal --rules` shows it.
+- **effect verdict**: a pass's judgment of an applied fix from whether its target recurred afterwards: `helped`, `hurt`, `no observed effect`, or `confounded` (another change in the same window, or too few rows to tell).
+- **replay**: rerunning the logged case of a friction once without a fix and once with it, before an AUTO fix ships; a case that cannot be rerun sends the fix to ASK.

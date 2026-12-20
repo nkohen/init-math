@@ -1,0 +1,1 @@
+The literature record wiki/raw/jacobi-four-squares.md quotes Jacobi's four-square theorem from Hardy and Wright, Chapter XX faithfully (hypotheses, signs, exponents, indices, constants and theorem numbers as in the source, wiki/raw/local/hardy-wright-ch20.md) and applies each quoted statement only within the hypotheses the source gives it.

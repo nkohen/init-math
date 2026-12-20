@@ -36,7 +36,7 @@ from .base import Adapter, Agent
 # Levels Codex's documentation names for `model_reasoning_effort` (config reference, "such as
 # low, medium, high, xhigh, max, or ultra"; subagents page, same list). Which of them a model
 # accepts depends on the model ("Available levels depend on the model and client"): the worker
-# model refused the inherited top level in the second colleague trial. Pins here use only
+# model refused the inherited top level in an early Codex trial. Pins here use only
 # low, medium or high, which every model's list is expected to hold; the rest are accepted so
 # an owner's own pin is not refused, and the harness reports one a model does not offer.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
@@ -50,7 +50,7 @@ class CodexAdapter(Adapter):
         "schedule_wakeup": False,
         "ask_tool": False,             # true would emit prose for a Claude-only hook (tiers.md)
         # request_user_input_async: the agent asks the owner and keeps working; seen 7 times in
-        # the second colleague trial (2026-11), all answered. Not probed; nothing uses it yet.
+        # an early Codex trial (2026-11), all answered. Not probed; nothing uses it yet.
         "ask_async": True,
         "transcripts": True,           # hook payloads carry transcript_path (probe)
         "hook_spawn": True,            # fires, as collaborationspawn_agent (probe)

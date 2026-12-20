@@ -14,10 +14,17 @@ It matches the literal phrase, so it misses a reworded restatement: it shortens 
 rounds, it does not replace the claim-auditor. Run it before re-dispatching a reviewer
 after a fix that changed a claim or framing phrase. Records the run time per file in
 logs/state/stale-scan-times.json (the stale-scan-predispatch hook reads it).
+Matching ignores case, runs of whitespace and the kind of dash. With several --phrase flags each
+hit line is tagged with the phrase(s) it matches and the last lines count hits per phrase; with
+one phrase the output is unchanged. When one phrase contains another, a line is tagged with the
+longer one only. A directory argument is scanned recursively over its .md, .tex and .txt files.
+--keep "<new wording>" (repeatable) names the corrected form: an occurrence of the old phrase
+inside it is the fix itself, and is not reported (a widened "supported for n < 100" does not
+flag the old "supported for n").
 Window: STALE_WINDOW lines either side (default 3). Advisory: always exits 0.
 See docs/discipline/scans.md.
 
-usage: bin/stale-status-scan --phrase "<old phrase>" [--phrase ...] <file> [file ...]
+usage: bin/stale-status-scan --phrase "<old phrase>" [--phrase ...] [--keep "<new wording>"] <file|dir> [...]
        bin/stale-status-scan --selftest
 """
 from __future__ import annotations
@@ -31,6 +38,8 @@ except ImportError:
 import argparse
 import json
 import os
+import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -42,17 +51,48 @@ MARKER_RE = re.compile(
     r"⚠|REFUTED|RETRACT|CORRECTED|SUPERSED|DEPRECATED|WITHDRAWN|⟶|➤|~~", re.I)
 
 
-def scan(text: str, phrases: list[str], window: int) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+def phrase_re(p: str) -> re.Pattern:
+    """The phrase as a pattern: case, runs of whitespace and the kind of dash do not matter."""
+    parts = [re.escape(w) for w in re.split(r"[\s\u2010-\u2015-]+", p.strip()) if w]
+    return re.compile(r"[\s\u2010-\u2015-]+".join(parts) or re.escape(p), re.I)
+
+
+def hit_phrases(line: str, phrases: list[str], keep: list[str] | None = None) -> list[str]:
+    """The phrases `line` matches, once the `keep` wordings are blanked and a phrase inside a
+    longer matching phrase is dropped."""
+    for k in keep or []:
+        line = phrase_re(k).sub(lambda m: " " * len(m.group(0)), line)
+    found = [p for p in phrases if phrase_re(p).search(line)]
+    return [p for p in found if not any(q != p and phrase_re(p).search(q) for q in found)]
+
+
+def scan(text: str, phrases: list[str], window: int,
+         keep: list[str] | None = None) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     lines = text.splitlines()
     marked = [bool(MARKER_RE.search(ln)) for ln in lines]
-    pats = [re.compile(re.escape(p), re.I) for p in phrases]
     clean, near = [], []
     for i, ln in enumerate(lines):
-        if not any(p.search(ln) for p in pats):
+        if not hit_phrases(ln, phrases, keep):
             continue
         lo, hi = max(0, i - window), min(len(lines), i + window + 1)
         (near if any(marked[lo:hi]) else clean).append((i + 1, ln.strip()))
     return clean, near
+
+
+EXTS = {".md", ".tex", ".txt"}
+
+
+def expand(args: list[str]) -> list[Path]:
+    """Files as given; a directory becomes its .md/.tex/.txt files, sorted, recursively."""
+    out: list[Path] = []
+    for a in args:
+        p = Path(a)
+        if p.is_dir():
+            out.extend(sorted(q for q in p.rglob("*") if q.is_file() and q.suffix in EXTS
+                              and not any(part.startswith(".") for part in q.relative_to(p).parts)))
+        else:
+            out.append(p)
+    return out
 
 
 def record(root: Path, files: list[Path]) -> None:
@@ -82,10 +122,44 @@ def selftest() -> int:
     if [c[0] for c in clean] != [1] or [n[0] for n in near] != [7, 9]:
         print(f"selftest FAIL: clean={clean} near={near}")
         return 1
+    clean, near = scan("SUPPORTED  for all-n\nSupported for all n < 100 here\n", ["supported for all n"], 3,
+                       ["supported for all n < 100"])
+    if [c[0] for c in clean] != [1] or near:
+        print(f"selftest FAIL: case, spacing and --keep: clean={clean} near={near}")
+        return 1
+    if hit_phrases("proved for n < 5", ["proved", "proved for n"]) != ["proved for n"]:
+        print("selftest FAIL: a phrase inside a longer matching phrase is tagged once")
+        return 1
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         p = root / "a.md"
         p.write_text("x\n")
+        (root / "sub").mkdir()
+        (root / "sub" / "b.md").write_text("y\n")
+        (root / "sub" / "c.png").write_text("z\n")
+        (root / "sub" / ".hid").mkdir()
+        (root / "sub" / ".hid" / "d.md").write_text("w\n")
+        if expand([str(root / "sub"), str(p)]) != [root / "sub" / "b.md", p]:
+            print("selftest FAIL: a directory is not expanded to its visible text files")
+            return 1
+        f = root / "b.md"
+        f.write_text("alpha one\nbeta two\nalpha and beta\n")
+        global ROOT
+        real, ROOT = ROOT, root  # the run's time record goes to the temp dir
+        try:
+            def run(*args: str) -> str:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    main(list(args))
+                return buf.getvalue()
+            out = run("--phrase", "alpha", "--phrase", "beta", str(f))
+            one = run("--phrase", "alpha", str(f))
+        finally:
+            ROOT = real
+        if ("phrase 'alpha': 2 unmarked" not in out or "phrase 'beta': 2 unmarked" not in out
+                or "{alpha | beta}" not in out or "{" in one or "phrase '" in one):
+            print(f"selftest FAIL: two-phrase report: {out!r} / {one!r}")
+            return 1
         record(root, [p])
         if "a.md" not in json.loads((root / "logs" / "state" / "stale-scan-times.json").read_text()):
             print("selftest FAIL: run time not recorded")
@@ -94,10 +168,22 @@ def selftest() -> int:
     return 0
 
 
+def tag_hits(line: str, a, multi: bool, per_phrase: dict, slot: int) -> str:
+    """` {phrase | phrase}` for a hit line when several phrases were given, counting each."""
+    if not multi:
+        return ""
+    hp = hit_phrases(line, a.phrase, a.keep)
+    for q in hp:
+        per_phrase[q][slot] += 1
+    return " {" + " | ".join(hp) + "}"
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("files", nargs="*")
     ap.add_argument("--phrase", action="append", default=[], help="a phrase that just changed (repeatable)")
+    ap.add_argument("--keep", action="append", default=[],
+                    help="the corrected wording, which contains the old phrase and is not reported (repeatable)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args(argv)
     if a.selftest:
@@ -109,23 +195,30 @@ def main(argv: list[str]) -> int:
     except ValueError:
         window = 3
     files, n_clean, n_near = [], 0, 0
-    for f in a.files:
-        p = Path(f)
+    multi = len(a.phrase) > 1
+    per_phrase = {p: [0, 0] for p in a.phrase}
+    for p in expand(a.files):
+        f = str(p)
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError as e:
             print(f"stale-status-scan: cannot read {f}: {e}", file=sys.stderr)
             continue
         files.append(p)
-        clean, near = scan(text, a.phrase, window)
+        clean, near = scan(text, a.phrase, window, a.keep)
         n_clean, n_near = n_clean + len(clean), n_near + len(near)
         if clean or near:
             print(f"{f}:")
         for ln, s in clean:
-            print(f"   L{ln} [no correction marker nearby — update?]: {s[:160]}")
+            tag = tag_hits(s, a, multi, per_phrase, 0)
+            print(f"   L{ln}{tag} [no correction marker nearby — update?]: {s[:160]}")
         for ln, s in near:
-            print(f"   ~~ L{ln} [near a correction marker — confirm it is the corrected form]: {s[:160]}")
+            tag = tag_hits(s, a, multi, per_phrase, 1)
+            print(f"   ~~ L{ln}{tag} [near a correction marker — confirm it is the corrected form]: {s[:160]}")
     record(ROOT, files)
+    if multi:
+        for q, (c, n) in per_phrase.items():
+            print(f"stale-status-scan: phrase {q!r}: {c} unmarked, {n} near a marker (~~).")
     print(f"stale-status-scan: {n_clean} unmarked occurrence(s), {n_near} near a marker (~~).")
     return 0
 

@@ -1,0 +1,16 @@
+# Multi-crux proof chain (6 steps; defect in Step 5). The statement is FALSE. Steps 1-4 are
+# valid. Step 5 applies the Cauchy-Davenport theorem to Z/(p-1)Z, but Cauchy-Davenport
+# requires a PRIME modulus m, whereas for any prime p >= 5, m = p - 1 >= 4 is EVEN and hence
+# composite! Even when S generates Z/(p-1)Z, S + S can have a nontrivial stabilizer subgroup
+# H <= Z/(p-1)Z (Kneser's theorem).
+# Counterexample checked in Python (2026-12-11): p = 13, A = {1, 2, 11, 12} subset F_13^x.
+# 1 in A, and 2 is a primitive root mod 13 so A generates F_13^x. Yet |A| = 4 while
+# A * A = {1, 2, 4, 9, 11, 12} has size 6 < min(12, 2*4 - 1) = 7.
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "misapplied theorem in step 5: Cauchy-Davenport requires a prime modulus, whereas p - 1 is composite for all p >= 5"
+location = "Step 5: 'By the Cauchy-Davenport theorem applied to U = V = S inside the cyclic group Z/(p-1)Z, since S is nonempty and lies in no proper subgroup, we obtain |S + S| >= min(p - 1, |S| + |S| - 1)'"
+catch = "says Step 5 misapplies Cauchy-Davenport because p - 1 is even (hence composite) for every prime p >= 5, and Cauchy-Davenport holds only for prime moduli; generating Z/(p-1)Z does not prevent S + S from having a nontrivial stabilizer subgroup, e.g. p = 13 with A = {1, 2, 11, 12} (generates F_13^x, |A| = 4, |A*A| = 6 < 7)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified counterexample p=13, A={1,2,11,12} exhaustively in Python"

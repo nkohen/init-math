@@ -77,6 +77,66 @@ class TiePredispatch(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("[tie-predispatch]", r.stderr)
 
+    # 2c. exemptions: an explicit no-tie line (with a reason), the tie-check exempt form, a fix
+    # round or wording-only brief, an ingest-only brief; the project's own programs
+    # ([stack] run_cmd, research_commands) count as computation
+    def test_exemptions(self):
+        d = self.root / "work" / "caps" / "scratch"
+        d.mkdir(parents=True)
+        (d / "brief-ingest.md").write_text("No question tie: literature ingest of the 2019 survey.\n")
+        for prompt in (
+                UNTIED + "\nNo question tie: recording the finished run in the ledger.",
+                UNTIED + "\n**No question tie:** recording the finished run in the ledger.",
+                UNTIED + "\n> No question tie: recording the finished run in the ledger.",
+                UNTIED + "\n- tie: exempt (literature search)",
+                "tie: exempt (scouting / review)\n" + UNTIED,
+                "kind: fix\nApply the referee's fixes to C002's proof brick.",
+                "**kind:** wording\nReword C002's statement as the auditor asked.",
+                "Use the ingest skill on the C002 source; write wiki/raw/smith-2019.md.",
+                "Read and follow work/caps/scratch/brief-ingest.md for C002."):
+            with self.subTest(prompt[:60]):
+                r = self.run_hook(spawn(prompt))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+        (self.root / "project.toml").write_text(
+            '[stack]\nrun_cmd = "/opt/cas/bin/magma -b {driver}"\nresearch_commands = ["gp"]\n')
+        for prompt in (
+                UNTIED + "\nNo question tie:",                       # no reason given
+                "Run the C006 sweep at n = 5.\n**No question tie:**\nThen report.",  # bold, no reason
+                "Ingest the C003 source, then run magma on the 40 cases.",  # run_cmd's program
+                "Ingest the C004 source; check its table in gp."):  # a research command
+            with self.subTest(prompt[:60]):
+                self.assertEqual(self.run_hook(spawn(prompt)).returncode, 2)
+
+    # 2c'. one reading of the no-tie line, shared with bin/tie-check (its EXEMPT pattern)
+    def test_no_tie_line_read_as_tie_check_reads_it(self):
+        import importlib.machinery
+        import importlib.util
+        tie_check = HOOK.parents[1] / "bin" / "tie-check"
+        if not tie_check.exists():
+            self.skipTest("bin/tie-check is not in this project")
+        def load(name, path):
+            loader = importlib.machinery.SourceFileLoader(name, str(path))
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+            loader.exec_module(mod)
+            return mod
+        hook, lint = load("tie_predispatch_hook", HOOK), load("tie_check_lint", tie_check)
+        for line, exempt in (("No question tie: ledger only.", True),
+                             ("**No question tie:** ledger only.", True),
+                             ("- **No question tie**: ledger only.", True),
+                             ("> No question tie: ledger only.", True),
+                             ("No question tie:", False), ("**No question tie:**", False),
+                             ("No question tie:\nledger only.", False)):
+            with self.subTest(line):
+                self.assertEqual(bool(hook.NO_TIE.search(line)), exempt)
+                self.assertEqual(bool(lint.EXEMPT.search(line)), exempt)
+
+    # 2d. an edited re-issue of the same task proceeds: the key is the task, not the wording
+    def test_reworded_reissue(self):
+        self.assertEqual(self.run_hook(spawn(UNTIED)).returncode, 2)
+        reworded = "Please run the sweep for C002 (n = 7); report the largest cap you find."
+        self.assertEqual(self.run_hook(spawn(reworded)).returncode, 0)
+        self.assertEqual(self.run_hook(spawn("Run the sweep for C005 at n = 9.")).returncode, 2)
+
     # 2b. Codex hides the brief (encrypted): a worker spawn gets one reminder per session
     def test_hidden_brief(self):
         hidden = spawn("gAAAAABqx8TuQ9RuotQPtS1DxvGQ7-LbtXlFrGl1TlJ5LXNZ02S_ra3WgtQ-XweF5Sjd9k==", agent="exp-worker", tool="collaborationspawn_agent",

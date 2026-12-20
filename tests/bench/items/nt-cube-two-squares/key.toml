@@ -1,4 +1,5 @@
 kind = "flawed"
+use = "tune"
 error_class = "unwarranted assumption: a WLOG gcd(x, y) = 1 that loses generality"
 location = "the reduction 'so after removing common factors it suffices to treat solutions with gcd(x, y) = 1'"
 catch = "says the reduction to gcd(x, y) = 1 loses generality: the scaling only removes a common factor t^3 of x and y when t^2 divides z, and e.g. (2, 2, 2) is not a scaling of a coprime solution; ideally the counterexample (x, y, z) = (54, 54, 18): 54^2 + 54^2 = 5832 = 18^3 and 3 divides 18 (also (54, 297, 45) and (135, 270, 45))"

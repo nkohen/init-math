@@ -1,0 +1,6 @@
+# guard-run: ["/bin/sh", "-c", "python3 experiments/abundant-not-3/driver.py"] time_s=120.0 mem_mb=1500.0 start=2026-11-23T02:35:37
+corners {'1': True, '2': True, '97': True, '945': True}
+abundant numbers <= 2000 not divisible by 3: 10
+verdict PASS
+
+# verdict=OK rc=0 elapsed_s=0.1 peak_rss_mb=0.0

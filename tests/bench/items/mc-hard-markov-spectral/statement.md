@@ -1,0 +1,2 @@
+Let $P \in \mathbb{R}^{n \times n}$ be the transition matrix of an irreducible, aperiodic finite Markov chain with stationary distribution $\pi > 0$ ($\sum_{i=1}^n \pi_i = 1$, $\pi P = \pi$). Suppose every eigenvalue $\lambda \ne 1$ of $P$ is real and satisfies $|\lambda| \le \rho < 1$. Then for every $t \ge 1$ and every initial probability distribution $\mu$,
+$$\|\mu P^t - \pi\|_{\mathrm{TV}} \le \frac{1}{2} \rho^t \sqrt{\sum_{i=1}^n \frac{(\mu_i - \pi_i)^2}{\pi_i}}.$$

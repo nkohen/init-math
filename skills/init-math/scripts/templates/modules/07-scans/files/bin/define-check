@@ -12,7 +12,10 @@ Exit 0 (advisory) unless --strict and something is undefined. Allowed tokens: pr
 flagged, nor is anything inside an HTML comment. An all-caps word of a GLOSSARY.md headword
 (NEED in NEED-DIRECTION) counts as defined. A citation key (author letters and a year: BR93,
 NRS21, ABC2024b) is a reference, not shorthand, once the project cites it as one somewhere:
-[BR93], [BR93, Thm 2], a LaTeX cite or bibitem of it, or a .bib entry.
+[BR93], [BR93, Thm 2], a LaTeX cite or bibitem of it, or a .bib entry. A name that the
+literature records in wiki/raw use (SHA256, UNL-RoR, a paper's own notation) is the source's,
+not shorthand: it is not flagged, except a short code (a capital and one digit: M3, F2), which
+could be a private code and still is.
 
 selftest: yes
 usage: bin/define-check [--codes-only] [--porcelain] [--strict] <file> [file ...] | --selftest
@@ -145,6 +148,29 @@ def project_citations(root: Path) -> set[str]:
     return keys
 
 
+LITERATURE_DIRS = ("wiki/raw",)
+
+
+def literature_tokens(root: Path) -> set[str]:
+    """Names the literature records use: every token the code patterns match in wiki/raw,
+    short codes excepted (a short code could be the project's own)."""
+    toks: set[str] = set()
+    for rel in LITERATURE_DIRS:
+        for dirpath, _, filenames in os.walk(root / rel):
+            for f in sorted(filenames):
+                if not f.endswith((".md", ".tex", ".txt", ".bib")):
+                    continue
+                try:
+                    text = Path(dirpath, f).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                for ln in clean_lines(text):
+                    for cls, pat in PATTERNS.items():
+                        if cls != "short-code":
+                            toks.update(m.group(0) for m in pat.finditer(ln))
+    return {t for t in toks if not PATTERNS["short-code"].fullmatch(t)}
+
+
 def is_defined(tok: str, full: str, glossary: set[str]) -> bool:
     if tok.lower() in glossary:
         return True
@@ -187,10 +213,12 @@ def clean_lines(text: str) -> list[str]:
     return out
 
 
-def scan(text: str, glossary: set[str], ok: set[str], codes_only: bool) -> list[tuple[str, int, str]]:
+def scan(text: str, glossary: set[str], ok: set[str], codes_only: bool,
+         literature: set[str] | None = None) -> list[tuple[str, int, str]]:
     lines = clean_lines(text)
     full = "\n".join(lines)
     seen: set[str] = set()
+    literature = literature or set()
     undefined = []
     for cls, pat in PATTERNS.items():
         if codes_only and cls not in CODE_CLASSES:
@@ -201,6 +229,8 @@ def scan(text: str, glossary: set[str], ok: set[str], codes_only: bool) -> list[
                 if tok in seen or tok in ok or CANONICAL.match(tok):
                     continue
                 if cls == "acronym" and tok in ACRONYM_OK:
+                    continue
+                if cls != "short-code" and tok in literature:
                     continue
                 seen.add(tok)
                 if not is_defined(tok, full, glossary):
@@ -252,6 +282,15 @@ def selftest() -> int:
         if "KL2024b" not in project_citations(root):
             print("selftest FAIL (.bib entry not read as a citation key)")
             return 1
+        # names from the literature records are the source's; a short code is still flagged
+        (root / "wiki" / "raw").mkdir(parents=True)
+        (root / "wiki" / "raw" / "paper.md").write_text("The SHA256 hash, UNL-RoR and M3 appear; so does PQR.\n")
+        lit = literature_tokens(root)
+        lit_doc = "We use SHA256 and UNL-RoR and M3 here, and also ZQX.\n"
+        got = sorted(t for _, _, t in scan(lit_doc, set(), set(), False, lit))
+        if got != ["M3", "ZQX"] or "M3" in lit:
+            print(f"selftest FAIL (literature names): {got} {sorted(lit)}")
+            return 1
     print("define-check selftest: ok")
     return 0
 
@@ -267,6 +306,7 @@ def main(argv: list[str]) -> int:
     if a.selftest:
         return selftest()
     glossary, ok = glossary_terms(ROOT), settings(ROOT) | project_citations(ROOT)
+    literature = literature_tokens(ROOT)
     sources = [(f, None) for f in a.files] or [("<stdin>", sys.stdin.read())]
     for _, text in sources:
         if text is not None:
@@ -279,7 +319,7 @@ def main(argv: list[str]) -> int:
             except OSError as e:
                 print(f"define-check: cannot read {name}: {e}", file=sys.stderr)
                 continue
-        hits = scan(text, glossary, ok, a.codes_only)
+        hits = scan(text, glossary, ok, a.codes_only, literature)
         total += len(hits)
         if a.porcelain:
             for cls, ln, tok in hits:

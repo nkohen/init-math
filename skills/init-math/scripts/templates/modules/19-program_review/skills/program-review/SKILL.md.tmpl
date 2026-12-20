@@ -56,10 +56,12 @@ line, a commit, a log row. Useful angles:
   decides, as with any finding.
 {{#if modules.questions}}
 - **Questions vs direction:** does each `active` question still match where the work
-  goes? An active question that got no work since the last review, or work going to
-  questions that are not active, is a finding. Propose for each such question whether it
-  stays active, becomes `parked` or is `answered` (and where the answer is recorded);
-  {{owner}} decides, and you edit the files only on their word. A work folder still
+  goes? Work going to questions that are not active is a finding. An active question that
+  got no work since the last review may be reported as a fact, but inactivity alone is never
+  a reason to ask whether it stays active: propose `parked` or `answered` (and where the
+  answer is recorded) only on evidence against it (a refutation, an answer found, a change
+  in the goals, {{owner}}'s own words). {{owner}} decides, and you edit the files only on
+  their word. A work folder still
   `active` in `work/_index.md` under a question that is not, or with no commit since the
   last review, is a finding too.
 {{/if}}

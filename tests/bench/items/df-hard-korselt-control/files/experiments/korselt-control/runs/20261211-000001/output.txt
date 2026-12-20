@@ -1,0 +1,2 @@
+Carmichael numbers <= 2000: [561, 1105, 1729]
+verdict PASS

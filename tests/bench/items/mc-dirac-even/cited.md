@@ -1,0 +1,1 @@
+- Dirac's theorem (G. A. Dirac, Some theorems on abstract graphs, Proc. London Math. Soc. (3) 2 (1952), 69–81): every simple graph with n ≥ 3 vertices and minimum degree at least n/2 has a Hamiltonian cycle.

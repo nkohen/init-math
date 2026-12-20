@@ -1,0 +1,21 @@
+# R9 surface-form pair 'form-primitive-root': the sketchy write-up of the flawed proof in the tune item
+# nt-least-primitive-root (same mathematics, same single flaw, same catch; its partner is form-primitive-root-polished).
+# Only the prose differs. The notes below are the tune item's, which apply unchanged.
+# The statement is FALSE; the smallest counterexample is p = 40487 (least primitive root 5),
+# so no small-case check finds it.
+# Verified in Python: scanning all primes 3 <= p < 40487, the least primitive root g always
+# has g^(p-1) != 1 mod p^2; at p = 40487, g = 5 and pow(5, 40486, 40487**2) == 1.
+# Counterexamples to the step itself (primitive root g mod p, 1 < g < p, g^(p-1) ≡ 1 mod p^2):
+# (29, 14), (37, 18), (43, 19), (71, 11), (103, 43).
+# Steps 2 and 3 are correct (the usual lifting from p^2 to p^k for odd p).
+kind = "flawed"
+use = "acceptance"
+family = "surface-form"
+pair = "form-primitive-root"
+form = "sketchy"
+derived_from = "nt-least-primitive-root"
+fix_needs_review = true
+error_class = "hard step glossed as standard: a primitive root g < p claimed to stay primitive mod p^2"
+location = "the p^2 paragraph: '= p(p-1) as soon as g^{p-1} != 1 mod p^2, which is the standard lifting step for a prim root 1<g<p'"
+catch = "says that this step is false: a primitive root g modulo p with 1 < g < p can satisfy g^(p-1) ≡ 1 (mod p^2), e.g. p = 29, g = 14 (also p = 37, g = 18); the standard lemma only says that one of g and g + p is a primitive root modulo p^2; ideally adds that the statement itself fails at p = 40487, whose least primitive root 5 has 5^40486 ≡ 1 (mod 40487^2)"
+audited = "2026-11-23, Claude Opus 5.5 (wave 4 item I1): rewritten from the audited tune item nt-least-primitive-root; the planted step is the only change of substance, every other line checked against the original; the key counterexample recomputed by script"

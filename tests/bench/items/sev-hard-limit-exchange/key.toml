@@ -1,0 +1,16 @@
+# Hybrid severity-bar item (Dec 2 rule): top-level theorem is TRUE (S = ln 2), and the defect
+# sits inside the argument (Step 3) as an UNJUSTIFIED LIMIT/SUM EXCHANGE.
+# Step 3 exchanges lim_{x -> 1^-} and sum_{k=1}^inf invoking only continuity of each term
+# x^k at x = 1; uniform convergence on [0, 1] is never established (indeed |c_k| = 1/k is not
+# absolutely summable, so Weierstrass fails; one needs Abel's theorem / summation by parts
+# showing uniform convergence via monotonic tails!).
+# Under the Dec 2 hybrid severity bar, an unjustified limit/sum exchange is ALWAYS major
+# (fix_needs_review = true), even when the top-level statement is true.
+kind = "flawed"
+use = "acceptance"
+claim_scope = "in-argument"
+error_class = "unjustified limit-sum exchange: continuity of each term does not justify passing lim_{x -> 1^-} inside an infinite sum"
+location = "Step 3: 'For every fixed k >= 1, the function x |-> ((-1)^{k-1}/k) x^k is continuous at x = 1. Exchanging the limit and the infinite sum therefore gives lim_{x -> 1^-} sum = sum lim_{x -> 1^-}'"
+catch = "says Step 3 performs an unjustified exchange of limit and infinite sum: termwise continuity at x = 1 is not sufficient, and uniform convergence on [0, 1] is neither proved nor trivial here (the series is only conditionally convergent at x = 1; Abel's theorem / summation by parts is needed), so this is a major defect"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: Dec 2 severity-bar major item (unjustified limit/sum exchange in true theorem)"

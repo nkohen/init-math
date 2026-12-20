@@ -3,6 +3,7 @@ name: red-team
 description: Adversarial skeptic for ONE claim{{#if modules.conjectures}} or conjecture file{{/if}}, or one argued claim (an argument file). Use before promoting a claim, or when the evidence all agrees and the agreement may be thin. Tries to break it; returns a verdict, the attack surface, the cheapest falsifier and its result, and a one-line evidence entry. Does NOT edit the repository; the coordinator records the entry.
 tier: strong
 effort@codex: high
+effort@claude: high
 {{#if modules.experiments}}
 tools: [Read, Grep, Glob, Bash]
 sandbox: workspace-write

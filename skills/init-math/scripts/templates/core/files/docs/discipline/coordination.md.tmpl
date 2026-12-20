@@ -1,0 +1,122 @@
+# Coordinating: mandates, live dispatches, summaries, parallel sessions
+
+Open this when {{owner}} gives a standing mandate, when a session starts or resumes after a
+summary, before drafting a long text yourself, and before a second coordinator session works
+in this project. The coordinator's state lives in files, not in its context: a summary, a
+usage limit or a closed session loses the context, never the files.
+
+## 1. Record a standing mandate
+
+**Rule.** When {{owner}} gives a continue signal that outlives the message ("I am away until
+tonight; keep everything running", "work through the backlog overnight"), record it that turn
+in their words: `bin/mandate on "<their words>"`. Clear it with `bin/mandate off` when they
+withdraw it or the work it names is done. While it is recorded, keep every independent line
+running: name the open lines, dispatch each one that does not collide with a running line on
+the same file, and end a turn with fewer than two lines running only when you can say why
+(each waits on {{owner}}, or on a result still running).{{#if harness.coordinator_file}} The `idle-dispatcher-nudge`
+hook asks once an hour when a turn ends that way; it counts the background tasks, this
+session's subagents{{#if modules.launch}} and the tracked runs under `runs/` (`bin/bg-run --running runs/`){{/if}}.{{#if modules.launch}}{{#if modules.experiments}}
+A detached experiment counts only when started as
+`bin/bg-run --runs runs/ --detach -- bin/exp-run ...`.{{/if}}{{/if}}
+The session-start context repeats the mandate after every summary, and a message that reads
+like one with none recorded gets a reminder to record it.{{/if}}
+
+*Why:* an owner who leaves for hours with "keep everything running" otherwise comes back to
+one line done and the rest never started, because the mandate was in a message the summary
+dropped. *Anti-scope:* a mandate never covers {{owner}}'s levers; those still wait in
+`bin/needs-you`.
+
+## 2. Live dispatches are on disk
+
+{{#if harness.coordinator_file}}
+Every agent the main session dispatches is written to `logs/state/dispatches-live.jsonl` by
+the `dispatch-record` hook: when it was sent, its description and brief, and when it
+returned or finished. A dispatch with neither is open: still running, or lost to a usage
+limit, an outage or a closed session. The session-start context and `bin/status` list the
+open ones; after an owner message, newly lost ones are listed once.
+{{else}}
+This harness's hooks do not record dispatches, so the record is yours: name each agent you
+have running, with its brief, in the work folder's RESUME HERE line, and remove it when the
+agent returns. After a compaction, list your agents before spawning.
+{{/if}}
+
+**Rule.** At a session start, after a summary and when you wake after a limit or an outage,
+read the open dispatches{{#if !harness.coordinator_file}} (the RESUME HERE lines){{/if}} before dispatching anything. A running one is not dispatched again.
+For a lost one, look for its output on disk (the file its brief names, its report, a
+`runs/` record); re-dispatch what has none, with the same brief.
+
+*Why:* background agents are lost to limits and outages, and after a summary the coordinator
+no longer knows what it sent: it either waits for an agent that died or sends a duplicate.
+
+## 3. After a summary, re-read the records
+
+**Rule.** A summary of the conversation is not the record. After one (and on a resumed
+session), before you act on a status, verdict, decision or count the summary gives, re-read
+the file that holds it: {{#if modules.conjectures}}the conjecture ledger (`wiki/conjectures/`), {{/if}}{{#if modules.questions}}the questions, {{/if}}{{#if modules.attempts}}the principle registry, {{/if}}the work
+folder's README, `bin/needs-you list` for what waits on {{owner}}{{#if modules.commit_gate}}, and `bin/gate-state <file>` for
+review state{{/if}}. Run `bin/status` first: it gives one screen of them.{{#if harness.coordinator_file}} The session-start
+context prints it after each summary, so the first read is already there.{{/if}}
+
+*Why:* a model-written summary is where state is lost (a verdict becomes "reviewed", an open
+question becomes "settled"); the raw records recover it. *Anti-scope:* what the summary says
+you were doing is a fine guide to which file to open; it is the file's content that counts.
+
+## 4. Draft through workers
+
+**Rule.** Drafting, ingesting and rewriting go to a worker with a brief. The coordinator's own
+writes are records (the ledger, a README's RESUME HERE, an index), briefs, and a batch of
+reviewer minor points.{{#if harness.coordinator_file}} The `delegation-nudge` hook says so once per turn after you have
+written more than 80 lines of drafted text (Markdown or LaTeX under `wiki/`, `writeups/` or
+`work/`, records and scratch files not counted); bypass `DELEGATION_OK=1`.{{/if}}
+
+*Why:* every line drafted in the coordinator's context is paid for again at each later turn,
+and a worker drafts it from a brief at a fraction of the cost. *Anti-scope:* a fix the owner
+asked you to make yourself is yours.
+
+## 5. Two coordinator sessions in one checkout
+
+Two sessions sometimes work in the same folder at once (one drafting a paper, one running
+research). They share the working tree, the git index and {{owner}}.{{#if harness.coordinator_file}} The session-start
+context says when another main session worked here in the last hour.{{/if}}
+
+1. **One record of owner decisions.** Record each decision {{owner}} gives in the file it
+   changes and with `bin/needs-you answered` the same turn; read `bin/needs-you list` and
+   `notes/standing-views.md` before putting a decision to {{owner}}, since the other session
+   may already have it.
+2. **Review committed text, not the other session's working copy.** A review of a document
+   the other session is editing reads a frozen copy of the committed version
+   (`git show HEAD:<file> > <scratch>/<name>-<commit>.md`), named with its commit.
+3. **A peer's status report is a claim.** Before a peer's "reviewed" or "passed" enters a
+   record, check it{{#if modules.commit_gate}} with `bin/gate-state <file>`{{/if}}.
+4. **The index is shared.** Stage exact paths only and commit with an explicit path list. If
+   a commit is refused, unstage its files at once (`git restore --staged <paths>`), or the
+   other session's next commit carries them.
+5. **Append-only files are appended to, never edited by position.** Two sessions append to
+   `logs/`{{#if modules.commit_gate}} and `.gates/`{{/if}} at once; a line you wrote by mistake is withdrawn by its id{{#if modules.commit_gate}}
+   (`bin/gate-stamp --withdraw-cycle <id>` for a review-cycle marker){{/if}}, never deleted as
+   "the last line", which may be the other session's.
+6. **Tell the other session about an inconsistency** with the file, the line and the quoted
+   text, checked yourself.
+
+*Anti-scope:* a single session needs none of this beyond rule 1.
+
+## 6. Parallel coordinators in git worktrees
+
+When {{owner}} wants two lines coordinated at once for long, the second runs in its own git
+worktree on its own branch rather than in this folder.
+
+- **Why a worktree:** one folder means one index, so one session's staged files land in the
+  other's commit{{#if modules.commit_gate}} or trip its commit gate{{/if}}; and both sessions' hooks write the same
+  `logs/state/` files. A worktree gives each session its own.
+- **Setting it up:** commit what the new session must see (a worktree starts from the last
+  commit and carries no uncommitted or git-ignored files: no `scratch/` briefs, no
+  downloaded sources); `git worktree add ../<project>-<slug> -b <branch>`; put the brief in
+  the new tree's `work/<slug>/scratch/` (absolute paths into this tree for ignored files,
+  marked read-only); the brief says to commit only on `<branch>` and never write into this
+  tree, and to report when a merge is due.
+- **What it shares:** the repository's git configuration, so `core.hooksPath`{{#if modules.commit_gate}} (the commit
+  gate){{/if}} applies there too. The harness may ask {{owner}} to trust the new folder once;
+  that step is theirs: never get around it by editing trust settings.
+- **Merging back is {{owner}}'s call.** The append-only files (`logs/*.jsonl`{{#if modules.commit_gate}},
+  `.gates/*.jsonl`{{/if}}, the `_index.md` files) conflict; keep both sides, since they only grow.
+  Everything else merges cleanly when each session kept to its own work folders.

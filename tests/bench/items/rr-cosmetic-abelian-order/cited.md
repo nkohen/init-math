@@ -1,0 +1,2 @@
+- First isomorphism theorem: for any group homomorphism $\psi : G \to Q$, $G / \ker(\psi) \cong \operatorname{im}(\psi)$.
+- Subgroups of cyclic groups are cyclic; a direct product $\mathbb{Z}/m\mathbb{Z} \times \mathbb{Z}/n\mathbb{Z}$ is cyclic if and only if $\gcd(m, n) = 1$.

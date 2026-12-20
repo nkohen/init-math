@@ -1,0 +1,2 @@
+- Euler's criterion: for an odd prime $p$ and $u \not\equiv 0 \pmod p$, the Legendre symbol $\left(\frac{u}{p}\right) \equiv u^{(p-1)/2} \pmod p$ takes the value $+1$ iff $u$ is a nonzero quadratic residue modulo $p$, and $-1$ otherwise.
+- Multiplicativity of the Legendre symbol: $\left(\frac{uv}{p}\right) = \left(\frac{u}{p}\right)\left(\frac{v}{p}\right)$ for all $u, v \in \mathbb{F}_p$.

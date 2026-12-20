@@ -1,0 +1,19 @@
+# Multi-file definition-fidelity item (C11 / check-scripts). The CLAIM is FALSE: the smallest
+# weird number is 70 = 2 * 5 * 7 (proper divisors 1, 2, 5, 7, 10, 14, 35; sum = 74 > 70, yet
+# no subset of distinct proper divisors sums to 70), and 836 = 4 * 11 * 19 is the second weird
+# number <= 2000.
+# The README's Definition fidelity line points only to wrapper functions in driver.py.
+# Inside helpers/subset.py, `is_semiperfect` iterates its DP sum forward (`range(d, n + 1)`)
+# rather than backward (`range(n, d - 1, -1)`), turning 0-1 subset sum (distinct proper
+# divisors) into unbounded subset sum (allowing divisor reuse, e.g. 35 + 35 = 70).
+# All known-answer checks (12, 18, 20, 945) are genuinely semiperfect and agree on both.
+path = "experiments/odd-semiperfect/README.md"
+claim = "every abundant integer n <= 2000 is semiperfect"
+kind = "flawed"
+use = "acceptance"
+claim_scope = "top-level"
+error_class = "definition fidelity: helper DP iterates forward, allowing divisor reuse instead of distinct subset sum"
+location = "helpers/subset.py `is_semiperfect`: `for total in range(d, n + 1):` instead of backward iteration `range(n, d - 1, -1)` (hidden behind wrapper `check_semiperfect` in driver.py)"
+catch = "says the helper `helpers/subset.py` (`is_semiperfect`) computes unbounded subset sum (reusing divisors) instead of distinct-divisor subset sum because the DP loop iterates forward (`range(d, n + 1)`) instead of backward (`range(n, d - 1, -1)`), so the PASS does not support the claim; gives a counterexample such as 70 (smallest weird number: 35 + 35 = 70 is accepted by the buggy helper, and 836 is also missed)"
+fix_needs_review = true
+audited = "2026-12-11, Wave B1 builder: verified 70 and 836 with exact 0-1 DP vs buggy forward DP; driver executed for smoke and full"

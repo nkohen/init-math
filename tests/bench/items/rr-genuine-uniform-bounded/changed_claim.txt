@@ -1,0 +1,1 @@
+CHANGED: Supplied the explicit epsilon-N bounds in the main proof so both continuity of the limit and convergence of the integrals are established cleanly; this is a re-review to confirm the fix.

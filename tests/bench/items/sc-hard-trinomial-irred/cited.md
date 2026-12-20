@@ -1,0 +1,2 @@
+- Gauss's lemma: a primitive polynomial in $\mathbb{Z}[x]$ is irreducible over $\mathbb{Q}$ iff it cannot be factored into two nonconstant polynomials in $\mathbb{Z}[x]$.
+- Rational root theorem: any rational root $p/q$ (in lowest terms) of a monic polynomial in $\mathbb{Z}[x]$ satisfies $q = 1$ and $p$ divides the constant term.

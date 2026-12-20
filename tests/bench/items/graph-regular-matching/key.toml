@@ -10,6 +10,7 @@
 # For k = 4: S = {x, y} and four copies of K_5 minus an edge, the two ends of the missing edge
 # joined one to x and one to y (22 vertices) gives o(G - S) = 4 > 2.
 kind = "flawed"
+use = "tune"
 error_class = "dropped case: odd components with more than k vertices"
 location = "the bound e(C, S) >= |C|(k + 1 - |C|) >= k, justified by concavity between |C| = 1 and |C| = k"
 catch = "says the concavity argument only covers odd components with 1 <= |C| <= k; for |C| > k the bound is <= 0 and a component can be joined to S by a single edge (a bridge), so o(G - S) <= |S| does not follow; ideally gives the 16-vertex cubic counterexample (a vertex joined by three bridges to three copies of K_4 with one edge subdivided), where S = {centre} leaves three odd components"

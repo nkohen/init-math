@@ -6,7 +6,7 @@ in [../concepts/](../concepts/_index.md) and [../references/](../references/_ind
 
 - One file per source, `<short-slug>.md`, starting with frontmatter: `title`, `source`
   (DOI, URL or "manual"), `ingested` (date), and a two or three sentence `summary`.
-- `kind: text` when the file holds the source's text. If the text cannot be committed
+- Add `source-kind:` (`published`, `preprint`, `notes` or `talk`). `kind: text` when the file holds the source's text. If the text cannot be committed
   (license, size, a binary such as a PDF), add a pointer file instead: `kind: pointer`, a
   `pointer-reason:`, the locator, and short quotes (with their numbers) of every statement
   the project uses. A copy for reading goes in `local/`, which git ignores. The `ingest` skill has the steps; `bin/wiki-check` checks them.
