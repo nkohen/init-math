@@ -7,6 +7,9 @@ What a generated project contains is in [MODULES.md](MODULES.md).
 
 ## 0.4.0 (2026-12-19)
 
+Released as <https://github.com/nkohen/init-math/releases/tag/v0.4.0>
+(archived as <https://doi.org/10.5281/zenodo.25439142>).
+
 ### Google Antigravity and dual-harness projects
 
 - init-math now supports **Google Antigravity** (`agy` CLI, App, and IDE; WSL `agy` only on
