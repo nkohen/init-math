@@ -1,0 +1,12 @@
+---
+name: program-review
+description: Periodic structural review including unhobbling/pruning audit and source-bound citation checks.
+---
+
+# Program Review
+
+1. Re-read `docs/goals.md`, `docs/assumptions.md`, and `docs/design/owner/`.
+2. Run `bin/selftest --budget --strict`, `bin/journal --rules`, and (if enabled) `bin/quote-check` and `bin/wiki-check`.
+3. **Unhobbling / pruning audit:** for each active capability crutch, hook, or extra rule, ask whether the current model still needs it. Propose deleting obsolete scaffolding.
+4. Check `docs/assumptions.md` for any triggered `Falsified when:` condition.
+5. Queue recommendations via `bin/journal --propose --source program-review`.

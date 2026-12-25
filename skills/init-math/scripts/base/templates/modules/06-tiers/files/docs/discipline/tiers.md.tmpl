@@ -1,0 +1,6 @@
+# Model Tiers & Scaffolding Policy
+
+- **Policy:** Use the cheapest, most replaceable model that passes a role's bench (with real headroom), require a tested fallback per role, and keep all project state vendor-independent.
+- **Strong tier** (`{{tiers.strong}}`): synthesis, design trade-offs, and read-only review gates.
+- **Worker tier** (`{{tiers.worker}}`): bounded execution, focused edits, mechanical checks.
+- **Control vs. crutches:** Keep portability/control/audit scaffolding; bench capability crutches per model and delete them when obsolete.

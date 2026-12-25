@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,9 @@ INIT = SKILL / "scripts/init_project.py"
 FIX = ROOT / "tests/fixtures"
 sys.path.insert(0, str(SKILL / "scripts"))
 from renderer.answers import REQUIRED_KEYS  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tests"))
+import test_render as _TR  # noqa: E402  (its render and selftest-dedup helpers)
 
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
        # an isolated git identity, so the test never depends on the machine's config
@@ -63,7 +67,7 @@ class QuestionBankTests(unittest.TestCase):
         self.assertIs(validate(stored)["codex"]["network"], False)
 
     def test_review_limit_question(self):
-        """T2 (0.4.0): the review limit is set at the interview (default 3), read back, and
+        """T2 (0.4.0): the review limit is set at the interview (default 4), read back, and
         written to project.toml [review] limit; a default stays unset in the stored answers."""
         text = (SKILL / "questions.md").read_text()
         row = next(ln for ln in text.splitlines() if ln.startswith("| `review.limit` |"))
@@ -71,7 +75,7 @@ class QuestionBankTests(unittest.TestCase):
         self.assertIn("review-limit", text.split("## 5. Read-back", 1)[1].split("##", 1)[0])
         from renderer.answers import AnswersError, stored_answers, validate
         a = json.loads((FIX / "answers-codex-theory.json").read_text())
-        self.assertEqual(validate(a)["review"], {"limit": 3})
+        self.assertEqual(validate(a)["review"], {"limit": 4})
         self.assertNotIn("review", stored_answers(a, validate(a)))
         for bad in (0, -1, 2.5, True, "3"):
             with self.subTest(bad=bad), self.assertRaises(AnswersError):
@@ -214,7 +218,7 @@ class InitProjectTests(unittest.TestCase):
         self.assertEqual(out["harness"], "codex")
         self.assertEqual(out["active_question"], "Q001")
         self.assertEqual(out["seeds"], {"questions": 1, "conjectures": 0, "sources": 0, "moves": 0,
-                                        "problem_names": 0})
+                                        "problem_names": 0, "known_results": 0})
         self.assertIsNone(out["experiment_limits"])  # theory-only: experiments is off
 
     def test_check_answers_reports_error(self):
@@ -261,17 +265,38 @@ class InitProjectTests(unittest.TestCase):
             msgs[name] = subprocess.run(["git", "-C", str(out), "log", "-1", "--format=%b"],
                                         capture_output=True, text=True, env=ENV).stdout.strip()
             if name == "tarball":
-                self.assertRegex(msgs[name], r"^init-math version: \d+\.\d+\.\d+ \(content [0-9a-f]{12}\)$")
+                self.assertRegex(
+                    msgs[name],
+                    r"^init-math version: \d+\.\d+\.\d+ \(content [0-9a-f]{12}\)\n+"
+                    r"init-project version: \d+\.\d+\.\d+ \(content [0-9a-f]{12}\)$",
+                )
         short = re.search(r"content ([0-9a-f]{12})", msgs["tarball"]).group(1)
         self.assertIn(f"content {short}", msgs["checkout"])
         self.assertEqual((self.tmp / "out-tarball/docs/init-report.json").read_bytes(),
                          (self.tmp / "out-checkout/docs/init-report.json").read_bytes())
 
     def test_create_commits_and_selftests(self):
-        for fx in ("answers-claude-lean.json", "answers-codex-theory.json"):
+        fxs = ("answers-claude-lean.json", "answers-codex-theory.json")
+        # Both inits run at once. A selftest sub-job whose script and dependencies are
+        # byte-identical in the two projects runs in one of them (structural checks in both):
+        # the plan comes from a render of each fixture, which is what init writes.
+        planned = [(fx, self.tmp / f"plan-{fx}") for fx in fxs]
+        for fx, d in planned:
+            _TR._render(fx, d)
+        skips = {fx: f for fx, _, f in _TR._plan_skip_files(planned, self.tmp)}
+        inner = str(max(1, (os.cpu_count() or 4) // len(fxs)))
+
+        def init(fx: str) -> tuple[str, Path, subprocess.CompletedProcess]:
+            out = self.tmp / fx.replace(".json", "")
+            env = {**ENV, "SELFTEST_JOBS": inner, "SELFTEST_SKIP_FILE": str(skips[fx])}
+            return fx, out, subprocess.run(
+                [sys.executable, str(INIT), "--answers", str(FIX / fx), "--out", str(out)],
+                capture_output=True, text=True, env=env, timeout=600)
+
+        with ThreadPoolExecutor(max_workers=len(fxs)) as pool:
+            done = list(pool.map(init, fxs))
+        for fx, out, r in done:
             with self.subTest(fx):
-                out = self.tmp / fx.replace(".json", "")
-                r = run("--answers", str(FIX / fx), "--out", str(out))
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 log = subprocess.run(["git", "-C", str(out), "log", "--format=%s"],
                                      capture_output=True, text=True, env=ENV).stdout.split("\n")

@@ -1,0 +1,11 @@
+# Engineering Instincts
+
+These defaults counterbalance common agent failure modes:
+
+1. **Prior art first (proportional).** Before inventing a new mechanism, script, or convention, check the repo and known ecosystem tools first. Spend time proportional to the cost of being wrong.
+2. **Cheapest passing model + tested fallback.** Use the cheapest, most replaceable model that passes a role's bench with real headroom; keep a tested fallback per role and keep all project state vendor-independent.
+3. **Separate control scaffolding from capability crutches.** Keep portability/control/audit scaffolding. Bench capability crutches per model and delete them when no longer needed.
+4. **Upstream fixes beat downstream gates.** When a template, generator, or shared helper produces bad output, fix it upstream rather than adding a downstream patch or emission gate.
+5. **No silent truncation.** Never truncate owner goals, design docs, or source quotes behind the reader's back. If you must summarize, mark it as a summary and link the verbatim file.
+6. **Unverifiable is never clean.** Never report a check, citation, or build as passing if it could not be run or verified; report `unverified` and why.
+7. **Heuristic plumbing stays explicit.** Owner-judged structure without a direct bench is allowed when logged in `docs/assumptions.md` with a concrete `Falsified when:` trigger.

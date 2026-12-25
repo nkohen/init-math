@@ -1,0 +1,7 @@
+{{#if view.shared}}
+## Reflection Loop (`reflect`)
+
+- Friction and failures log automatically to `logs/friction.jsonl` and `logs/failures.jsonl` (tool excerpts are fenced in `<untrusted-data>`).
+- 3-tier autonomy policy lives in `notes/reflect-autonomy-heuristics.md` (policy is owner-only; outcomes append to `logs/reflect-outcomes.jsonl`).
+- Hard-ASK paths are guarded on every edit by `hooks/protected-paths-guard.py` (tamper-evident, not a sandbox).
+{{/if}}

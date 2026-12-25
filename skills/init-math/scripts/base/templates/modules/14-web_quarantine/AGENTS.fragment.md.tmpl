@@ -1,0 +1,6 @@
+{{#if view.shared}}
+## Web Quarantine (`web_quarantine`)
+
+- Untrusted web pages are fetched only by the `web-reader` subagent, which writes plain summaries strictly into gitignored `proposed/`.
+- Nothing from `proposed/` enters `wiki/` or code without explicit review by the coordinator or {{owner}}.
+{{/if}}

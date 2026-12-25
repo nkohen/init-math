@@ -9,6 +9,14 @@ depends = []
 
 allow_commands = ["bin/plan-check"]  # pre-approved: checks a proof plan; --reviewed records a review
 
+replace_fragments = true
+replace_depends = true
+replace_off_in_presets = true
+replace_hooks = true
+replace_per_item = true
+replace_allow_tools = true
+replace_allow_commands = true
+
 [[hooks]]
 script = "hooks/agent-brief-lint.py"
 event = "PreToolUse"

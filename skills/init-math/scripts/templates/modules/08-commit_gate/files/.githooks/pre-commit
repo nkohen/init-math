@@ -123,7 +123,7 @@ if __name__ == "__main__":
 
 DEFAULT_VERDICTS = {
     "claim-auditor": ["SOUND"], "proof-referee": ["CLEAN", "CLEAN-MINOR"], "red-team": ["SURVIVED"],
-    "cold-reader": ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"], "expositor": ["READER-READY"],
+    "cold-reader": ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"], "expositor": ["READER-READY", "READER-READY-MINOR"],
     "provenance": ["ATTRIBUTION-CLEAN"], "structure-editor": ["ON-SPINE", "ON-SPINE-MINOR"],
 }
 # A prose line that merely starts with the word ("Proofreading is next.", "Proof that X is open

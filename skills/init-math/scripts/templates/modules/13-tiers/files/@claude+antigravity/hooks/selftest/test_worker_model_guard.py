@@ -34,8 +34,10 @@ def run(root: str, payload: dict | None = None, raw: str | None = None, harness:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if not (HOOK.parent / "_payload.py").is_file():
         core_hooks = HOOK.parents[5] / "core" / "files" / "hooks"
-        if (core_hooks / "_payload.py").is_file():
-            env["PYTHONPATH"] = str(core_hooks) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        base_hooks = HOOK.parents[6] / "base" / "templates" / "core" / "files" / "hooks"
+        extra = [str(p) for p in (core_hooks, base_hooks) if p.is_dir()]
+        if extra:
+            env["PYTHONPATH"] = os.pathsep.join(extra) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     env.update(env_extra)
     data = raw if raw is not None else json.dumps(payload)
     return subprocess.run(

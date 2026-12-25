@@ -242,6 +242,50 @@ class CrossAuditTests(unittest.TestCase):
         words = self.leak.passing_words(str(self.root))
         self.assertEqual(self.leak.leaks(txt, words), [])
 
+    def test_run_config_defaults_off_and_reads_the_table(self):
+        cfg = self.ca.run_config(self.gs, self.root)
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(cfg["command"], [])
+        with (self.root / "project.toml").open("a", encoding="utf-8") as fh:
+            fh.write('[gates.cross_audit.run]\nenabled = true\ncommand = "agy -p"\n'
+                     'model = "gemini-4-neon-high"\ntimeout_s = 0\nenv_passthrough = ["X_KEY"]\n')
+        cfg = self.ca.run_config(self.gs, self.root)
+        self.assertTrue(cfg["enabled"])
+        self.assertEqual(cfg["command"], ["agy", "-p"])
+        self.assertEqual(cfg["timeout_s"], self.ca.RUN_DEFAULT_TIMEOUT)  # 0 is not a limit
+        self.assertEqual(cfg["env_passthrough"], ["X_KEY"])
+
+    def test_run_passes_a_minimal_environment_and_stamps_with_the_model(self):
+        blob = self._add_doc("work/r.md", "---\nstatus: proved\n---\n**Lemma 1.** x = x.\n*Proof.* Reflexivity. QED\n")
+        self._stamp_raw("proof-referee", "work/r.md", blob, "CLEAN", "claude-sonnet-5-5")
+        self._stamp_raw("claim-auditor", "work/r.md", blob, "SOUND", "claude-opus-5-5")
+        stub = self.root / "stub.py"
+        stub.write_text(
+            "import json, os, pathlib, sys\n"
+            "sys.stdin.read()\n"
+            "pathlib.Path(sys.argv[0]).with_suffix('.env').write_text(json.dumps(sorted(os.environ)))\n"
+            "print('Reviewed: work/r.md\\n\\nEach step follows; the proof is complete as written.\\n\\nVerdict: CLEAN')\n",
+            encoding="utf-8")
+        with (self.root / "project.toml").open("a", encoding="utf-8") as fh:
+            fh.write("[gates.cross_audit.run]\nenabled = true\n"
+                     f"command = [{json.dumps(sys.executable)}, {json.dumps(str(stub))}, \"--model={{model}}\"]\n"
+                     'model = "gemini-4-carbon-medium"\nenv_passthrough = ["CA_TEST_PASS"]\n')
+        env = {**os.environ, "CA_TEST_PASS": "1", "CA_TEST_SECRET": "x"}
+        r = subprocess.run([sys.executable, str(self.root / "bin/cross-audit"), "--root", str(self.root),
+                            "--run", "proof-referee", "work/r.md"], capture_output=True, text=True,
+                           env=env, stdin=subprocess.DEVNULL, cwd=self.root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        seen = json.loads(stub.with_suffix(".env").read_text())
+        self.assertIn("CA_TEST_PASS", seen)
+        self.assertNotIn("CA_TEST_SECRET", seen)
+        self.assertNotIn("CLAUDE_PROJECT_DIR", seen)
+        rows = self.gs.read_rows(self.root / ".gates" / "stamps.jsonl")
+        audit = [x for x in rows if x.get("kind") == "audit"]
+        self.assertEqual([(a["gate"], a["model"], a["verdict"]) for a in audit],
+                         [("proof-referee", "gemini-4-carbon-medium", "CLEAN")])
+        fam, _ = self.gs.one_family(self.root, rows, "work/r.md")
+        self.assertEqual(fam, "")
+
     def test_selftests_pass(self):
         for script in (GATE_STAMP, CROSS_AUDIT):
             r = subprocess.run([sys.executable, str(script), "--selftest"], capture_output=True, text=True)

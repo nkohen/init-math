@@ -241,6 +241,7 @@ reviewers); `bin/doctor` reports that case.
 | `launch-guard` | Long runs: launch, wait, verify | shell | probe-confirmed | not run (documented) |
 | `guard` | Safety guard | shell, search, web | shell: probe-confirmed; search, web: documented | not run (documented) |
 | `cd-drift-nudge` | Safety guard | shell | probe-confirmed | not run (documented) |
+| `protected-paths-guard` | Reflection loop | edit, shell | probe-confirmed | not run (documented) |
 | `reflect-on-failure` | Reflection loop | shell | probe-confirmed | not run (documented) |
 | `proactive-friction-nudge` | Reflection loop | Stop | probe-confirmed | not run (documented) |
 | `proposals-nudge` | Reflection loop | Stop | probe-confirmed | not run (documented) |
@@ -315,6 +316,19 @@ imports sessions from before the hook was set up, as far back as the harness sti
 them (Claude Code deletes transcripts after 30 days by default). The log is committed;
 to stop it, set `USAGE_LOG_OFF=1` or remove the module. Details:
 `docs/discipline/usage.md`.
+
+## A second opinion from another company's model
+
+When every reviewer that passed a result ran on one model family, an agent can ask a model
+from another family to audit it. By default this stays inside your own harness: an agent
+writes the review brief with `bin/cross-audit --export`, and you (or a `/swarm` worker, where
+your harness has one) hand it over. `bin/cross-audit --run <reviewer> <file>` can do the
+hand-over itself, by calling the other company's command-line tool (`agy` or `claude`, as
+`[gates.cross_audit.run]` in `project.toml` says) and recording the reply as an audit that
+never blocks a commit. That sends the file's text, its claim and the opening lines of the
+files it cites to that other company, so it is **off**. Set `enabled = true` there to let
+agents use it, or run it yourself once from a terminal with `--allow-cross-provider`.
+`--dry-run` shows what would be sent. A quota message, an error or a timeout records nothing.
 
 ## Turning a module on later
 

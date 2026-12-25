@@ -89,10 +89,10 @@ dir = "wiki/conjectures"
 labels = ["heuristic", "moral", "conditional", "model-only", "analogy"]
 
 [review]
-# Reviews of one document by one reviewer per review cycle (the re-review limit; the gate-chain
-# skill). Only A. Researcher raises it: here, and as review.limit in docs/init-answers.json so
-# that an upgrade keeps it. bin/gate-stamp reads it.
-limit = 3
+# Failing full reviews of one document by one reviewer per review cycle (the re-review limit;
+# passing reviews and fix-checks do not count; the gate-chain skill). Only A. Researcher raises it:
+# here, and as review.limit in docs/init-answers.json so that an upgrade keeps it. bin/gate-stamp reads it.
+limit = 4
 
 [hygiene]
 # House rules for proofs in this field, used by bin/math-hygiene-scan and the proof-referee.
@@ -134,12 +134,12 @@ minors_only_pass = ["claim-auditor"]
 [gates.verdicts]
 # Reviewer = the verdicts that count as passing; only these satisfy the commit gate.
 # bin/gate-stamp records the failing ones too ([gates.failing]) as review history.
-claim-auditor = ["SOUND"]
+claim-auditor = ["SOUND", "SOUND-MINOR"]
 proof-referee = ["CLEAN", "CLEAN-MINOR"]
 red-team = ["SURVIVED"]
 severity-check = ["NO-MAJOR"]
 cold-reader = ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"]
-expositor = ["READER-READY"]
+expositor = ["READER-READY", "READER-READY-MINOR"]
 provenance = ["ATTRIBUTION-CLEAN"]
 structure-editor = ["ON-SPINE", "ON-SPINE-MINOR"]
 
@@ -147,7 +147,7 @@ structure-editor = ["ON-SPINE", "ON-SPINE-MINOR"]
 # Reviewer = its non-passing verdicts. Any other word is refused as a typo.
 claim-auditor = ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"]
 proof-referee = ["NEEDS-WORK"]
-red-team = ["REFUTED", "NARROWED", "INCONCLUSIVE"]
+red-team = ["REFUTED", "NARROWED", "INCONCLUSIVE", "SUPPORT-WITHDRAWN"]
 severity-check = ["MAJOR-STANDS"]
 cold-reader = ["NEEDS-CONTEXT"]
 expositor = ["NEEDS-WORK"]
@@ -158,6 +158,29 @@ structure-editor = ["RESTRUCTURE", "SPINE-DEFECT"]
 # Reviewer = the reviewer whose failing reviews it rules on. Its passing stamp, on the content
 # that reviewer failed, counts as that reviewer's pass (the gate-chain skill: the severity check).
 severity-check = "proof-referee"
+
+[gates.cross_audit]
+# bin/cross-audit --select: one eligible result in `every` (proved, supported or role: main,
+# passed by reviewers of one model family) is picked for a second opinion from another family.
+every = 5
+
+[gates.cross_audit.run]
+# bin/cross-audit --run <gate> <path> sends that file's text, its claim and the opening lines of
+# the files it cites to ANOTHER company's model, through that company's command-line tool, and
+# records the reply as a non-blocking audit stamp. Off: nothing is sent unless you set
+# enabled = true (docs/OWNER.md, "A second opinion from another company's model").
+enabled = false
+# The tool, called with the brief in {brief_file} (`agy` does not read prompts from standard
+# input). From Claude Code, Antigravity's `agy`.
+command = ["agy", "--disable-slash-commands", "--sandbox", "--model", "{model}", "--print=Read and follow all instructions in {brief_file} exactly."]
+# The auditor's model id (its family must differ from the reviewers'); passed as `--model M`
+# unless the command holds {model}. A command that cannot read standard input can name
+# {brief_file} instead.
+model = ""
+timeout_s = 900
+# Environment variables the tool may see besides PATH, HOME and the locale (for example the
+# variable that selects its account or configuration folder).
+env_passthrough = []
 
 [gates.proof]
 # A changed line inside a proof block (\begin{proof}...\end{proof}, or a line that opens with a

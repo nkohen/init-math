@@ -1,0 +1,18 @@
+id = "web_quarantine"
+number = 14
+title = "Web quarantine (Dual-LLM)"
+group = "F"
+status = "opt-in"
+core = false
+order = 140
+summary = "Opt-in untrusted web-reader subagent confined to gitignored proposed/ (no project-wide web allow)."
+
+[[hooks]]
+script = "hooks/web-quarantine-guard.py"
+event = "PreToolUse"
+actions = ["web"]
+
+[[hooks]]
+script = "hooks/web-quarantine-guard.py"
+event = "PreToolUse"
+actions = ["edit"]

@@ -1,0 +1,8 @@
+id = "stopping"
+number = 7
+title = "Stopping conditions"
+group = "D"
+status = "included"
+core = false
+order = 70
+summary = "Explicit stopping criteria and bounded-retry rules so agents stop cleanly instead of thrashing."

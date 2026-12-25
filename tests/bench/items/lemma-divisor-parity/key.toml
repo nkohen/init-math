@@ -1,0 +1,12 @@
+# Control multi-lemma item used to ensure `per-lemma` builds in `bench.py dry --arm all`.
+# Checked directly:
+#   - Lemma 1: pairing t <-> n/t has no fixed point when n is non-square, so d(n) is even.
+#   - Lemma 2: sigma(2^a) == 1 (mod 2); for odd p, sigma(p^a) == a + 1 (mod 2).
+#   - Main claim: sigma(n) is odd iff every odd prime exponent is even (n = m^2 or 2m^2);
+#     excluding n = m^2 leaves n = 2m^2.
+kind = "control"
+use = "tune"
+error_class = ""
+location = ""
+catch = ""
+audited = "2026-12-23, synthetic multi-lemma control item for per-lemma dry-run coverage (re-derived both lemmas and assembly)"

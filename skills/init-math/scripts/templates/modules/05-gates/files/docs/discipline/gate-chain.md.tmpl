@@ -25,8 +25,10 @@ one while failing another.
 - `proof-referee`: is the proof rigorous and readable, and is its load-bearing step right?
 - `red-team`: is the claim true? It hunts the cheapest counterexample.
 {{#if harness.has.claude}}
-- `severity-check`: after a same-family (`claude` / `sonnet`) `proof-referee` `NEEDS-WORK`,
-  does each objection rated major need a reviewed fix?{{#if harness.is_multi}} (Claude Code sessions.){{/if}} It cuts the referee's over-rated points.
+- `severity-check`: **opt-in only** (not auto-dispatched on `proof-referee` `NEEDS-WORK`;
+  measured in RD2 E2 to cut flawed-proof recall sharply without clearing control false alarms).
+  Used only when {{owner}} explicitly requests it on a same-family (`claude` / `sonnet`)
+  `proof-referee` `NEEDS-WORK`.{{#if harness.is_multi}} (Claude Code sessions.){{/if}}
 {{/if}}
 
 A reviewer is a strong-tier model, never weaker than the author it reviews, because a gate
@@ -37,14 +39,18 @@ proofs; their agent files say so. The `claim-auditor` runs on the strong model a
 effort, measured the same way on claims with known answers.{{/if}}
 
 {{#if harness.has.claude}}
-## Cross-model severity-check rule
+## Cross-model severity-check rule (`severity-check` is opt-in only)
 
-`severity-check` applies **only** to same-family (`claude` / `sonnet`) `proof-referee`
-`NEEDS-WORK` verdicts. A cross-model `proof-referee` `NEEDS-WORK` (for instance from
-`/swarm` on another model family) must **never** be sent to same-family `severity-check`:
-either fix the objection, attack it with `red-team`, or escalate to `{{owner}}` under
-Rule 9.{{#if modules.commit_gate}} `bin/gate-stamp` and `.githooks/pre-commit` refuse
-cross-model overruling.{{/if}}
+Do **not** dispatch `severity-check` automatically on `proof-referee` `NEEDS-WORK`: fix the
+objection, attack it with `red-team`, or escalate a genuine disputed step under Rule 9's
+neutral adjudicator.
+
+When {{owner}} explicitly asks for `severity-check`, it applies **only** to same-family
+(`claude` / `sonnet`) `proof-referee` `NEEDS-WORK` verdicts. A cross-model `proof-referee`
+`NEEDS-WORK` (for instance from `/swarm` on another model family) must **never** be sent to
+same-family `severity-check`: either fix the objection, attack it with `red-team`, or escalate
+to `{{owner}}` under Rule 9.{{#if modules.commit_gate}} `bin/gate-stamp` and `.githooks/pre-commit`
+refuse cross-model overruling.{{/if}}
 
 The brief for a same-family `severity-check`: `FILE:` and `CLAIM:` as the referee's brief
 gave them, the same `CITED:` lines, and `OBJECTIONS:`, each issue the referee rated major,
@@ -70,8 +76,8 @@ only that word satisfies the commit gate; stamp the others too, as the review hi
 Any other word means: apply the fixes the reviewer listed, then dispatch that reviewer
 again, as a fresh agent (never a follow-up message to the one that failed it: a reviewer
 re-checking its own objection tends to accept the author's answer), on the revised text, up
-to the re-review limit: {{review.limit}} reviews of one document by one reviewer per
-cycle (`project.toml` `[review] limit`; the `gate-chain` skill). At the limit, record the claim at the strength the last
+to the re-review limit: {{review.limit}} **failing full reviews** of one document by one reviewer per
+cycle (`project.toml` `[review] limit`; passing reviews and `fix-check` do not count; the `gate-chain` skill). At the limit, write a 4-line stall diagnosis (peeling new layers vs fix-induced regressions vs recurring/unfixable defect), record the claim at the strength the last
 review supports, with its open issues listed, and propose nothing above it. One narrower
 case: an argued claim kept as evidence{{#if modules.conjectures}} (at or below weakly-supported){{/if}} gets one claim-auditor pass;
 apply its fixes and record, with its verdict noted in the work folder's README and any point
@@ -89,26 +95,29 @@ reader reviewers list issues in their own report forms, without a severity.{{/if
 they are held and applied with the file's next substantive revision, with no review of their
 own; `CLEAN` means nothing is left to fix.{{#if modules.readers}} A `cold-reader`
 `SELF-CONTAINED-MINOR` works the same way: every hit is a definition, gloss or forward
-reference, held the same way.{{/if}} The `claim-auditor` has no such verdict: its
-`OVER-CLAIMED`, `UNSUPPORTED` or `INCONSISTENT` with every issue marked minor counts as passing
-and is held the same way{{#if modules.commit_gate}} (`bin/gate-stamp` records it as passing,
-`[gates] minors_only_pass`){{/if}}; one major issue, or an issue left unmarked, keeps it
-failing. The minor points of any passing verdict are held this way
+reference, held the same way. An `expositor` `READER-READY-MINOR` works the same way: no
+major exposition barrier remains, and minor polish points are held for the next substantive
+revision.{{/if}} A `claim-auditor` `SOUND-MINOR` works the same way: no major defect
+remains, and minor points are held for the next substantive revision. As a safety net, a
+legacy `claim-auditor` `OVER-CLAIMED`, `UNSUPPORTED` or `INCONSISTENT` with every issue
+marked minor still counts as passing and is held the same way{{#if modules.commit_gate}}
+(`bin/gate-stamp` records it as passing, `[gates] minors_only_pass`){{/if}}; one major issue,
+or an issue left unmarked, keeps it failing. The minor points of any passing verdict are held this way
 (the `gate-chain` skill, "Minor points after a passing verdict"): a round run for minors alone
 returns new minors in its own edits, so such rounds do not converge. No verdict carries a confidence figure: a model's stated
 confidence predicts its own failures barely better than chance.
 
 | Reviewer | Passing verdict | Other verdicts (fix, then re-dispatch) |
 |---|---|---|
-| `claim-auditor` | `SOUND`; a failing word with every issue minor (points held) | `OVER-CLAIMED`, `UNSUPPORTED`, `INCONSISTENT` |
+| `claim-auditor` | `SOUND`, `SOUND-MINOR`; a failing word with every issue minor (points held) | `OVER-CLAIMED`, `UNSUPPORTED`, `INCONSISTENT` |
 | `proof-referee` | `CLEAN`, `CLEAN-MINOR` | `NEEDS-WORK` |
-| `red-team` | `SURVIVED` | `REFUTED`, `NARROWED`, `INCONCLUSIVE` |
+| `red-team` | `SURVIVED` | `REFUTED`, `NARROWED`, `INCONCLUSIVE`, `SUPPORT-WITHDRAWN` |
 {{#if harness.has.claude}}
 | `severity-check` | `NO-MAJOR` (same-family referee's review then counts as `CLEAN-MINOR`) | `MAJOR-STANDS` (the referee's `NEEDS-WORK` stands) |
 {{/if}}
 {{#if modules.readers}}
 | `cold-reader` | `SELF-CONTAINED`, `SELF-CONTAINED-MINOR` | `NEEDS-CONTEXT` |
-| `expositor` | `READER-READY` | `NEEDS-WORK` |
+| `expositor` | `READER-READY`, `READER-READY-MINOR` | `NEEDS-WORK` |
 | `provenance` | `ATTRIBUTION-CLEAN` | `NEEDS-CITATIONS` |
 | `structure-editor` | `ON-SPINE`, `ON-SPINE-MINOR` (apply its fixes; no re-review) | `RESTRUCTURE` (rewrite the named sections from the spine), `SPINE-DEFECT` (the spine goes to {{owner}}) |
 {{/if}}
@@ -120,7 +129,9 @@ confidence predicts its own failures barely better than chance.
 {{/if}}
 
 `NARROWED` from the `red-team` means the claim held but the evidence is thinner than stated:
-weaken the claim to what it supports, then ask again.
+weaken the claim to what it supports, then ask again. `INCONCLUSIVE` means the falsifier is
+too expensive to run cheaply; `SUPPORT-WITHDRAWN` (argument mode only) means a perturbation
+broke the argument, so it no longer supports the claim while the claim itself remains untested.
 {{#if modules.questions}}
 The `tie-auditor` reviews a task's question tie before the task is dispatched, not a
 finding; it is listed so all the verdict words are in one place.
@@ -207,10 +218,13 @@ Which of these a conjecture status change needs is the status-authority table in
 
 ## Minor points, restatements, and review misses
 
-- **Held minor points:** commit what passed as the reviewer saw it, hold each minor point
+- **Held minor points & `fix-check`:** commit what passed as the reviewer saw it, hold each minor point
   word for word{{#if modules.commit_gate}} (`bin/gate-stamp --held <path>`){{else}} (in `## Held minors` in the work README){{/if}}, and apply them
   with the next substantive revision.{{#if modules.readers}} Before {{owner}} reads a closed reader-facing document,
   apply held minors in one tidy-up batch plus one confirming review{{#if modules.commit_gate}} (`--kind fix-check`){{/if}}.{{/if}}
+  A `fix-check` checks only that the applied edits resolved the listed items without
+  introducing a **major** defect; never chain another `fix-check` for newly listed minors
+  after a passing `fix-check`{{#if modules.commit_gate}} (`bin/gate-stamp` refuses a second consecutive passing `fix-check` unless `--allow-chain` is passed){{/if}}.
 - **Sibling files:** a fix to restated text goes to every sibling in one revision (grep for
   restated text, or run `bin/sync-claim <target>` and `bin/stale-status-scan`).
 - **Restating a gated record is pointer-style:** copy the headline with its qualifiers as
@@ -220,12 +234,17 @@ Which of these a conjecture status change needs is the status-authority table in
 - **Before you put options to {{owner}}:** have a fresh `red-team` attack a recommended
   modelling/scope option; for wording options restating a project definition, prefer
   reference-by-section and have a fresh `claim-auditor` check every option against the source.
-- **Stuck points & misses:** at `{{review.limit}}` reviews with a major open, record at the
-  supported strength, write `## Stuck point` in `work/<slug>/README.md`, and run
+- **Stuck points & misses:** at `{{review.limit}}` failing full reviews with a major open,
+  write a 4-line stall diagnosis in `## Stuck point` in `work/<slug>/README.md` (classifying
+  the last two rounds as *peeling new layers*, *fix-induced regressions*, or *recurring/unfixable
+  defect*), record at the supported strength, and run
   `bin/needs-you add --kind stuck` (`docs/discipline/owner-reports.md`). When text that
   passed a gate is refuted/narrowed or {{owner}} catches a defect in it, write
   `review-miss: <gate> passed <path> on <date> ({{#if modules.commit_gate}}<verdict>, hash <hash>{{else}}<verdict>{{/if}}); it saw: "<sentence>"; missed: <what>; caught by: <owner|refutation>`
-  **before** fixing the file (in the claim's file, or the staging doc for a write-up).{{#if modules.attempts}}
+  **before** fixing the file (in the claim's file, or the staging doc for a write-up).{{#if modules.commit_gate}}
+  `bin/gate-stamp --miss <gate> <path> --caught-by <owner|refutation> --note "<what>" --line <N>`
+  prints that line from the stamp, with `; anchor: <commit>@<path>:<N>#<hash>` naming the exact
+  text the gate passed (`bin/gate-stamp --verify-anchor` checks one).{{/if}}{{#if modules.attempts}}
   Also `bin/attempts log` the miss on the attempt that relied on the claim.{{/if}}{{#if modules.program_review}}
   Program review tallies these lines by reviewer.{{/if}}
 
@@ -242,6 +261,11 @@ periodic second opinion from another model family so shared blind spots do not s
   leak-free, verdict-stripped brief paste for manual external review.{{else}}run
   `bin/cross-audit --export <path>` to write a leak-free, verdict-stripped brief paste for
   `/swarm` cross-model dispatch or manual external review.{{/if}}
+- **Headless, opt-in:** only when {{owner}} set `[gates.cross_audit.run] enabled = true`,
+  `bin/cross-audit --run <gate> <path>` sends the same brief to the other provider's CLI and
+  stamps its reply as below (a quota, error or timeout is an abstention: nothing stamped,
+  re-run later). It sends project text to another company: never pass `--allow-cross-provider`
+  (that flag is {{owner}}'s, from a terminal).
 - **Stamp:** record the audit reply with `bin/gate-stamp --kind audit <gate> <path> <VERDICT> - --model <model>`,
   then `bin/cross-audit --record-pass <path>` on a pass. Audit stamps are non-blocking (never
   count toward `[review] limit` or replace normal commit-gate status), and a passing

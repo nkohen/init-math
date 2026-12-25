@@ -60,19 +60,26 @@ Specify: friction + count, change, **targets**, **scope** (agent + stage), **che
 Always-on edits (`AGENTS.md`{{#if harness.coordinator_file}}, `{{harness.coordinator_file}}`{{/if}}) must name `--cuts`; default home is a skill,
 discipline doc, script, or nudge. Route via `notes/reflect-autonomy-heuristics.md`:
 
-- **AUTO** (all five conditions hold) → apply, **replay** logged case with vs. without (`git
-  worktree add --detach scratch/replay HEAD` for prose, or selftest for hook/script; if no
-  difference or unrunnable, revert and route ASK). Run `bin/selftest`, commit, and record:
+- **AUTO** (at most 3 commits/pass — process rule, not mechanically checked; strict allowlist
+  only: `GLOSSARY.md`, `SEARCH-ALIASES.md`, `docs/discipline/*.md`, `work/TEMPLATE/*` — never
+  `skills/`, `AGENTS.md`{{#if harness.coordinator_file}}, `{{harness.coordinator_file}}`{{/if}},
+  `hooks/*` incl. new `hooks/selftest/test_*.py`, `bin/*`, settings, or policy) → apply,
+  verify (`bin/selftest --budget --strict` for doc edits; new unbaselined rule files count
+  against the total budget), and record. Use `bin/reflect-verify` when verifying
+  owner-approved script/hook fixes (not an AUTO path):
 
   ```bash
   git add -- <the fix's files>
   git commit -m 'chore(reflect auto): <what>' -- <the fix's files>
-  bin/journal --applied "<what> — <why>" --clause AUTO-n --commit <sha> --replay changed|selftest \
-    --targets "<sig>" --scope "<agent>, <stage>" --check script|reviewer|none \
+  bin/journal --applied "<what> — <why>" --clause AUTO-n --commit <sha> --replay changed \
+    --targets "<sig>" --scope "<agent>, <stage>" --check reviewer|none \
     --lens work|field --existing "none|merges ...|replaces ..."
   ```
 
-- **ASK** → do not apply; queue it (reread without session context; quote `feedback` verbatim):
+- **Batched ASK** (at most 3–4 items/pass, e.g. new `hooks/selftest/test_*.py`, `skills/`,
+  new advisory nudges, retirements, 1-offs, or untrusted-output clusters) / **Hard ASK**
+  (protected paths, proposed individually)
+  → do not apply; queue it (reread without session context; quote `feedback` verbatim):
 
   ```bash
   bin/journal --propose "<change — why — cost>" --source reflect \
@@ -82,9 +89,10 @@ discipline doc, script, or nudge. Route via `notes/reflect-autonomy-heuristics.m
 
 ## 5. Audit AUTO routing & effect verdicts
 
-Log each recent auto-applied fix in `notes/reflect-autonomy-heuristics.md` (class A/C
-objections tighten the AUTO clause). For each fix past "too early" in `bin/journal --rules`,
-record `bin/journal --verdict <R…> helped|hurt|no-observed-effect|confounded --reason "<counts, why>"`
+Outcomes are appended automatically to `logs/reflect-outcomes.jsonl` (do not edit
+`notes/reflect-autonomy-heuristics.md`). For each fix past "too early" in `bin/journal --rules`
+(rate-based per commit/event),
+record `bin/journal --verdict <R…> helped|hurt|no-observed-effect|confounded --reason "<rates, why>"`
 (`hurt` or 2× `no-observed-effect` → ASK change). For fixes flagged "re-test", replay and run
 `bin/journal --retest <R…> needed|not-needed` (`--retire <R…>` once removed).
 
@@ -96,8 +104,8 @@ bin/journal --mark-reviewed
 bin/journal --archive
 ```
 
-Commit journal, heuristics, and `notes/archive/` (`chore(reflect): pass <date>`). Report in
-one message: applied fixes (with undo), skipped items, and **all** pending proposals
+Commit journal, `logs/reflect-outcomes.jsonl`, and `notes/archive/` (`chore(reflect): pass <date>`).
+Report in one message: applied fixes (with undo), skipped items, and **all** pending proposals
 (`bin/journal --pending`) as one numbered list with ids, tradeoffs, and recommendations; then
 run `bin/journal --shown`. Record answers via `bin/journal --decide <id> yes|no` (applying
 accepted fixes in the same turn with `--commit <sha>`; `"continue"` decides nothing).

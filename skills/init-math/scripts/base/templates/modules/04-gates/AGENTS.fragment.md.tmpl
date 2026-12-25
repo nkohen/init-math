@@ -1,0 +1,6 @@
+{{#if view.shared}}
+## Review Gates (`gates`)
+
+- Important claims or high-impact changes pass fresh-context review (`claim-auditor` and/or `red-team`, configured in `project.toml [gates] reviewers`).
+- Reviewers are read-only and report findings to the coordinator.
+{{/if}}

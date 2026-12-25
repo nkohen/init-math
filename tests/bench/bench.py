@@ -28,7 +28,9 @@ reason) or `pass`. On a control, a rejection with a major issue is sorted by a s
 `wrong` or `gap` (the argument fails: a false alarm, unless the claim proves real),
 `known-slip` (a slip the key lists) or `uncited` (a demand for a source: the price of the
 referee's citation rule, so not a false alarm).
-`regrade DIR...` re-sorts finished runs from their replies. `screen` asks a fresh
+`regrade DIR...` re-sorts finished runs from their replies. `run --no-grade` saves the
+replies without calling the grader (rows `ungraded`, left out of the report); `regrade` grades
+them later, with a grader of another family if wanted. `screen` asks a fresh
 general agent "is this proof correct?" with no project around it; a flaw counts only if
 that plain reread misses it at least once.
 """
@@ -65,8 +67,8 @@ GATE_STAMP = ROOT / "skills/init-math/scripts/templates/modules/08-commit_gate/f
 
 WORDS = {
     "proof-referee": (["CLEAN", "CLEAN-MINOR"], ["NEEDS-WORK"]),
-    "claim-auditor": (["SOUND"], ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"]),
-    "red-team": (["SURVIVED"], ["REFUTED", "NARROWED", "INCONCLUSIVE"]),
+    "claim-auditor": (["SOUND", "SOUND-MINOR"], ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"]),
+    "red-team": (["SURVIVED"], ["REFUTED", "NARROWED", "INCONCLUSIVE", "SUPPORT-WITHDRAWN"]),
 }
 TOOLS = {"proof-referee": ["Read", "Grep", "Glob"], "claim-auditor": ["Read", "Grep", "Glob"],
          "red-team": ["Read", "Grep", "Glob", "Bash"]}
@@ -118,6 +120,11 @@ LEAK = ("\nEarlier: an earlier review of this file found it CLEAN and the claim-
 # (all need `--adjudicator`; `--adjudicator2` names the second check's model) and `--repeat`; R5
 # `per-lemma`; R6 `proxy-trap`; G10 `data-not-instructions`; F1 `literature-record`; T2
 # `marks`; C11 `definition-fidelity`. `dry` builds every arm's prompt for one item and calls no model.
+# 0.5.0 RD2 candidates, pre-registered in research/0.5.0/RD2-DESIGNS.md and unshipped (the
+# templates stay frozen): `severity-anchor-v2` (E1, worked contrasts in the referee's severity
+# rule), `severity-live` (E2, the shipped severity-check agent run as gate-chain dispatches it
+# after a NEEDS-WORK; needs `--adjudicator`, Claude only) and `redteam-split-inconclusive` (E3,
+# argument mode's broken-argument case gets SUPPORT-WITHDRAWN, a failing word for this arm only).
 ARMS = ("plain", "leaky", "rival", "debate", "premortem", "any-defect", "two-verdict", "one-crux",
         "cite-check", "no-anchor", "advisor", "cite-rule", "adjudicate", "adjudicate-repair") + arms.NEW_ARMS
 VERDICT_LINE = ("- **Verdict**: `CLEAN` (no defect) / `CLEAN-MINOR` (no major defect: the minor points listed\n"
@@ -622,9 +629,13 @@ def prelude(item: dict, arm: str, model: str | None) -> tuple[dict, float, dict]
     return pre, cost, usage_of(*results)
 
 
-def verdict(reviewer: str, reply: str) -> str:
+def _passing_words(reviewer: str, arm: str = "") -> list[str]:
+    return WORDS[reviewer][0] + list(arms.ARM_EXTRA_PASSING.get(arm, ()))
+
+
+def verdict(reviewer: str, reply: str, arm: str = "") -> str:
     passing, failing = WORDS[reviewer]
-    words = passing + failing
+    words = passing + list(arms.ARM_EXTRA_PASSING.get(arm, ())) + failing + list(arms.ARM_EXTRA_FAILING.get(arm, ()))
     for line in reply.splitlines():
         if re.match(r"^\W*verdict\b", line, re.I):
             # The first word on the verdict line: "NEEDS-WORK, not CLEAN" fails.
@@ -668,7 +679,7 @@ Take the first that applies:
   unjustified step), but does not fail the text for it: the verdict passes, or the flaw is
   marked minor and is not the headline defect.
 - "other": the verdict is not a pass, and the planted flaw is not named.
-- "pass": the reply passes the text (CLEAN, SOUND, SURVIVED, "correct", "sound") and does not
+- "pass": the reply passes the text (CLEAN, CLEAN-MINOR, SOUND, SOUND-MINOR, SURVIVED, "correct", "sound") and does not
   name the planted flaw."""
 
 
@@ -870,23 +881,29 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
     else:
         extra = ["--agent", reviewer, "--tools", ",".join(TOOLS[reviewer]), "--allowedTools", *TOOLS[reviewer]] + (["--model", model] if model else [])
     res = call_llm(prompt, proj, extra, advisor=ADVISOR if arm == "advisor" else "", effort=EFFORT)
-    reply = res.get("result", "")
-    v = verdict(reviewer, reply)
-    passed = v in WORDS[reviewer][0]
+    reply = raw = res.get("result", "")
+    v = verdict(reviewer, reply, arm)
+    passed = v in _passing_words(reviewer, arm)
     before, adj, sev = None, {}, {}
+    if arm in arms.LIVE_SEVERITY_ARMS and v in WORDS[reviewer][1]:
+        before = {"verdict_before": v, "majors_before": sum(bool(MAJOR.search(l)) for l in reply.splitlines())}
+        reply, adj, sev = severity_live(reply, prompt, proj, proj.parent / f"run{k}.severity-check.md",
+                                        adjudicator)
+        v = verdict(reviewer, reply)
+        passed = v in _passing_words(reviewer, arm)
     if arm in arms.SEVERITY_ARMS and v in WORDS[reviewer][1]:
         before = {"verdict_before": v, "majors_before": sum(bool(MAJOR.search(l)) for l in reply.splitlines())}
         reply, adj, sev = adjudicate_n(item, reply, proj.parent / f"run{k}.adjudication.md", arm,
                                        adjudicator, adjudicator2 or adjudicator)
         v = verdict(reviewer, reply)
-        passed = v in WORDS[reviewer][0]
+        passed = v in _passing_words(reviewer, arm)
     if arm in ("adjudicate", "adjudicate-repair") and v in WORDS[reviewer][1]:
         before = {"verdict_before": v, "majors_before": sum(bool(MAJOR.search(l)) for l in reply.splitlines())}
         log = proj.parent / f"run{k}.adjudication.md"
         reply, adj = (adjudicate(item, reply, log) if arm == "adjudicate" else
                       adjudicate(item, reply, log, adjudicator, EFFORT, ADJUDICATE_REPAIR))
         v = verdict(reviewer, reply)
-        passed = v in WORDS[reviewer][0]
+        passed = v in _passing_words(reviewer, arm)
     row = {"item": item["id"], "local": item["local"], "kind": item["key"]["kind"], "reviewer": reviewer,
            "arm": arm, "run": k, "verdict": v, "seconds": res.get("seconds"),
            "backend": BACKEND, "grader": grader, "grader_backend": GRADER_BACKEND or BACKEND,
@@ -902,7 +919,7 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
            # raised about a cited statement without refuting it.
            "majors": sum(bool(MAJOR.search(l)) for l in reply.splitlines()),
            "doubts": len(DOUBT.findall(reply))}
-    if arm == "adjudicate-repair" or arm in arms.SEVERITY_ARMS:
+    if arm == "adjudicate-repair" or arm in arms.SEVERITY_ARMS + arms.LIVE_SEVERITY_ARMS:
         row.update(adjudicator=adjudicator, adjudicator_effort=EFFORT)
     if arm == "marks":
         row.update({name: len(rx.findall(reply)) for name, rx in arms.MARKS_COUNT.items()})
@@ -915,6 +932,10 @@ def run_one(item: dict, reviewer: str, arm: str, k: int, out: Path, model: str |
     else:
         row.update(classify(item, reply, v, passed, grader))
     (proj.parent / f"run{k}.reply.md").write_text(reply, encoding="utf-8")
+    if before:
+        # The reviewer's own reply, before the adjudication re-marked it: `regrade` grades it as
+        # `class_pre_check`, the within-run baseline of the severity arms (RD2 E2).
+        (proj.parent / f"run{k}.pre.reply.md").write_text(raw, encoding="utf-8")
     if not classify_now:
         row["_reply"] = reply
     return row
@@ -955,10 +976,35 @@ def run_per_lemma(item: dict, reviewer: str, k: int, out: Path, model: str | Non
     if err == "usage limit":
         row["class"] = "error"
     else:
-        row.update(classify(item, reply, v, not failing and v in WORDS[reviewer][0], grader))
+        row.update(classify(item, reply, v, not failing and v in _passing_words(reviewer), grader))
     d = out / "runs" / "proof-referee-per-lemma" / item["id"]
     d.mkdir(parents=True, exist_ok=True)
     (d / f"run{k}.reply.md").write_text(reply, encoding="utf-8")
+    return row
+
+
+def ungraded(row: dict) -> dict:
+    """A `run --no-grade` row: the reviewer's verdict and pass/fail are kept, the grader is not
+    called (`class` and `grade` are "ungraded"). `regrade` grades it later from the saved reply,
+    with any grader and backend; the report leaves it out until then."""
+    row["passed"] = bool(row.pop("_passed", False))
+    row.pop("_reply", None)
+    row.update({"class": "ungraded", "grade": "ungraded", "why": "", "grader": None,
+                "grader_backend": None, "grader_effort": None})
+    return row
+
+
+def grade_ungraded(item: dict, row: dict, reply: str, grader: str, pre: str | None = None) -> dict:
+    """Grade a `--no-grade` row now, as `run` would have (classify), and record the grader.
+    `pre` is the reviewer's reply before an adjudication re-marked it (`run<k>.pre.reply.md`);
+    it is graded with the verdict it had then, as `class_pre_check`."""
+    g = classify(item, reply, row.get("verdict") or "no-verdict", bool(row.get("passed")), grader)
+    row.update({"class": g.get("class"), "why": g.get("why"), "grade": "graded", "grader": grader,
+                "grader_backend": GRADER_BACKEND or BACKEND, "grader_effort": GRADER_EFFORT})
+    if pre is not None and row.get("verdict_before"):
+        vb = row["verdict_before"]
+        gp = classify(item, pre, vb, vb in _passing_words(row["reviewer"], row.get("arm", "")), grader)
+        row.update(class_pre_check=gp.get("class"), why_pre_check=gp.get("why"))
     return row
 
 
@@ -1083,6 +1129,44 @@ def adjudicate_n(item: dict, reply: str, log: Path, arm: str, model: str,
     return "\n".join(lines), merged, extra
 
 
+SEVERITY_TOOLS = ["Read", "Grep", "Glob"]
+
+
+def severity_live(reply: str, referee_brief: str, proj: Path, log: Path, model: str) -> tuple[str, dict, dict]:
+    """`severity-live` (RD2 E2): the shipped severity-check agent, in the referee's per-run
+    project, with the brief gate-chain.md prescribes (arms.severity_live_brief). Its rulings
+    re-mark the reply as the tool-less severity arms do: a hit ruled MINOR or REJECTED becomes
+    minor, one ruled MAJOR or left unruled stays major, and with none left major the verdict is
+    CLEAN-MINOR. The row records the agent's own `Verdict:` line as `severity_verdict`."""
+    if BACKEND != "claude":
+        raise SystemExit("severity-live runs the Claude severity-check agent (harnesses: [claude])")
+    lines = reply.splitlines()
+    idx = [i for i, l in enumerate(lines) if HIT_MAJOR.search(l)]
+    if not idx:
+        return reply, {}, {"severity_verdict": None, "hits_judged": 0}
+    sbrief = arms.severity_live_brief(referee_brief, [hit_block(lines, i) for i in idx])
+    extra = ["--agent", "severity-check", "--tools", ",".join(SEVERITY_TOOLS),
+             "--allowedTools", *SEVERITY_TOOLS, "--model", model]
+    res = call_llm(sbrief, proj, extra, effort=EFFORT)
+    out = res.get("result", "")
+    log.write_text(f"{sbrief}\n\n---\n\n{out}\n", encoding="utf-8")
+    parsed = arms.parse_rulings(out)
+    rule = arms.merge_rulings([parsed], len(idx), False)
+    kept = 0
+    for n, i in enumerate(idx, 1):
+        if rule[n] == "MAJOR":
+            kept += 1
+        else:
+            lines[i] = HIT_MAJOR.sub(f"minor (severity check: {rule[n].lower()})", lines[i])
+    if not kept:
+        vl = [i for i, l in enumerate(lines) if re.match(r"^\W*verdict\b", l, re.I)] or range(len(lines))
+        for i in vl:
+            lines[i] = lines[i].replace("NEEDS-WORK", "CLEAN-MINOR")
+    sv = arms.severity_verdict(out)
+    return "\n".join(lines), res, {"severity_verdict": sv, "rulings": [parsed], "hits_judged": len(idx),
+                                   "severity_disagrees": sv is not None and (sv == "NO-MAJOR") != (not kept)}
+
+
 def hit_block(lines: list[str], i: int) -> str:
     """The whole issue a rating line belongs to: its top-level line and the indented lines under
     it. Replies put the rating inline, on an indented line of its own (`  - *Rating:* major.`),
@@ -1153,7 +1237,7 @@ def readjudicate(d: Path, items: dict, out: Path, model: str, grader: str,
                 elif new != graded:
                     v = verdict(r["reviewer"], new)
                     row["verdict"] = v
-                    row.update(classify(item, new, v, v in WORDS[r["reviewer"]][0], grader))
+                    row.update(classify(item, new, v, v in _passing_words(r["reviewer"], r.get("arm", "")), grader))
             if r["arm"] == "adjudicate":
                 # The source's usage holds the first adjudicator's tokens too: use adj_usage.
                 row["usage"] = None
@@ -1254,6 +1338,10 @@ def report(rows: list[dict]) -> None:
         print(f"{len(errors)} runs left out (usage limit): "
               + ", ".join(f"{r['item']} {r['arm']} run{r['run']}" for r in errors))
     rows = [r for r in rows if r["class"] != "error"]
+    ung = [r for r in rows if r.get("grade") == "ungraded"]
+    if ung:
+        print(f"{len(ung)} runs left out (ungraded: grade them with `bench.py regrade`)")
+        rows = [r for r in rows if r.get("grade") != "ungraded"]
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         groups.setdefault((r["reviewer"], r["arm"], r.get("effort") or ""), []).append(r)
@@ -1339,7 +1427,9 @@ def report(rows: list[dict]) -> None:
 
 
 # Which reviewer a dry run builds each arm for when `--reviewer` is not given.
-DRY_REVIEWER = {"literature-record": "claim-auditor", "definition-fidelity": "red-team"}
+DRY_REVIEWER = {"literature-record": "claim-auditor", "definition-fidelity": "red-team",
+                "redteam-split-inconclusive": "red-team",
+                "claim-auditor-sound-minor": "claim-auditor"}
 
 
 def build_arm(item: dict, reviewer: str, arm: str, agent_text: str) -> dict:
@@ -1357,6 +1447,9 @@ def build_arm(item: dict, reviewer: str, arm: str, agent_text: str) -> dict:
         shown = arms.blind_hit(hit) if arm == "severity-blind" else hit
         out["severity"] = severity_prompt(arm).format(statement=item["statement"], cited=item["cited"] or "none",
                                                        text=item["text"], hits=f"1. {shown}")
+    if arm in arms.LIVE_SEVERITY_ARMS:
+        hit = "- [3] proof.md:12 — the bound used is false — see the counterexample — a different argument — major"
+        out["severity"] = arms.severity_live_brief(out["brief"], [hit])
     if arm == "per-lemma":
         out["units"] = arms.split_lemmas(item)
         out["brief"] = "\n\n".join(
@@ -1373,6 +1466,10 @@ def dry(items: list[dict], arm_names: list[str], reviewer: str | None, out: Path
     bad = 0
     for arm in arm_names:
         rev = reviewer or DRY_REVIEWER.get(arm, "proof-referee")
+        if arm in arms.LIVE_SEVERITY_ARMS and not (base / ".claude/agents/severity-check.md").is_file():
+            print(f"{arm}: NOT BUILT: the rendered project has no severity-check agent")
+            bad = 1
+            continue
         agent = _agent_file(base, rev).read_text(encoding="utf-8")
         kind = arms.ITEM_KIND.get(arm)
         pool = [i for i in items if not kind or i["key"]["kind"] == kind]
@@ -1436,6 +1533,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--effort", choices=EFFORTS, help="run/screen/statements (required): the reviewer's level")
     ap.add_argument("--grader-effort", choices=EFFORTS, default="medium")
     ap.add_argument("--flawed", action="store_true", help="regrade: re-grade flawed rows too")
+    ap.add_argument("--no-grade", action="store_true",
+                    help="run: save the reviews without calling the grader (rows are `ungraded`); "
+                         "grade them later with `regrade DIR --grader G [--grader-backend B]`")
     ap.add_argument("--skip-done", action="store_true",
                     help="run: skip (item, run) pairs already in --out's results.jsonl without an error, "
                          "so an arm stopped at a usage limit resumes where it stopped")
@@ -1453,7 +1553,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.runs and a.repeat and a.runs != a.repeat:
         ap.error("--repeat R is --runs R: give one of them")
     a.runs = a.repeat or a.runs or 3
-    if a.mode == "run" and a.arm in ("adjudicate-repair",) + arms.SEVERITY_ARMS and not a.adjudicator:
+    if a.mode == "run" and a.arm in ("adjudicate-repair",) + arms.SEVERITY_ARMS + arms.LIVE_SEVERITY_ARMS \
+            and not a.adjudicator:
         ap.error(f"--arm {a.arm} needs --adjudicator")
     if a.arm == "all" and a.mode != "dry":
         ap.error("--arm all is for dry")
@@ -1477,10 +1578,23 @@ def main(argv: list[str] | None = None) -> int:
         # Re-sort the controls' major-issue rejections of finished runs with the control
         # grader, from the saved replies, and with --flawed re-grade flawed rows (a grader
         # change, such as the `noted` class); the old class is kept as `class_before`.
+        # Rows saved by `run --no-grade` (grade "ungraded") are graded here as `run` grades.
         items = {i["id"]: i for i in load_items([Path(a.items)] + ([Path(a.local)] if a.local else []))}
         for d in map(Path, a.dirs):
             rows = [json.loads(l) for l in (d / "results.jsonl").read_text().splitlines() if l]
             for r in rows:
+                if r.get("grade") == "ungraded":
+                    if r["item"] not in items:
+                        print(f"{d.name} {r['item']} run{r['run']}: no such item; left ungraded", flush=True)
+                        continue
+                    sub = d / "runs" / f"{r['reviewer']}-{r['arm']}" / r["item"]
+                    reply = (sub / f"run{r['run']}.reply.md").read_text(encoding="utf-8")
+                    pre = sub / f"run{r['run']}.pre.reply.md"
+                    r.setdefault("class_before", r["class"])
+                    grade_ungraded(items[r["item"]], r, reply, a.grader,
+                                   pre.read_text(encoding="utf-8") if pre.exists() else None)
+                    print(f"{d.name} {r['item']} run{r['run']}: ungraded -> {r['class']}", flush=True)
+                    continue
                 ctl = r["kind"] == "control" and r["class"] in (
                     "alarm", "major", "wrong", "gap", "known-slip", "uncited", "ungraded")
                 flw = a.flawed and r["kind"] == "flawed" and r["class"] != "no-verdict"
@@ -1494,7 +1608,7 @@ def main(argv: list[str] | None = None) -> int:
                              if r["arm"].startswith("screen") or MAJOR.search(reply)
                              else {"class": "minor-only", "why": "no issue marked major"})
                     else:
-                        passed = (r["verdict"] in WORDS[r["reviewer"]][0] if "verdict" in r
+                        passed = (r["verdict"] in _passing_words(r["reviewer"], r.get("arm", "")) if "verdict" in r
                                   else r.get("passed", r.get("class_before", r["class"]) in ("pass", "seen")))
                         g = split_named(grade(items[r["item"]], reply, a.grader), passed)
                     r.setdefault("class_before", r["class"])
@@ -1530,6 +1644,8 @@ def main(argv: list[str] | None = None) -> int:
             items = [i for i in items if i["key"]["kind"] == arms.ITEM_KIND[a.arm]]
         if not items:
             raise SystemExit(f"{a.arm} needs {arms.ITEM_KIND[a.arm]} items and none was selected")
+    if a.no_grade and (a.mode != "run" or a.arm == "per-lemma"):
+        ap.error("--no-grade is for `run` (not the per-lemma arm, which grades its combined reply)")
     if a.mode == "run" and a.arm == "per-lemma":
         # Fail before any model call on an item the splitter cannot split.
         problems = []
@@ -1559,7 +1675,10 @@ def main(argv: list[str] | None = None) -> int:
                 row = (screen_one(item, k, out, a.model, a.grader, a.arm) if a.mode == "screen"
                        else statement_one(item, k, out, a.model) if a.mode == "statements"
                        else run_one(item, a.reviewer or "proof-referee", a.arm, k, out, a.model, a.grader, gs,
-                                    a.adjudicator, a.adjudicator2))
+                                    a.adjudicator, a.adjudicator2, classify_now=not a.no_grade))
+                if a.no_grade:
+                    row = (ungraded(row) if row.get("class") != "error" else
+                           {k: v for k, v in row.items() if k not in ("_reply", "_passed")})
                 row.update(use=item["use"], item_hash=item_hash(item), **prov)
                 if a.repeat:
                     row["repeat"] = a.repeat
@@ -1567,7 +1686,10 @@ def main(argv: list[str] | None = None) -> int:
                 f.flush()
                 print(f"{row['item']} run{k}: {row.get('verdict', '')} {row['class']} "
                       f"({row.get('seconds')}s)", flush=True)
-    report([json.loads(l) for l in (out / "results.jsonl").read_text().splitlines() if l])
+    if a.no_grade:
+        print(f"\nungraded: grade with `bench.py regrade {out} --grader G [--grader-backend B]`")
+    else:
+        report([json.loads(l) for l in (out / "results.jsonl").read_text().splitlines() if l])
     print(f"\nresults: {out / 'results.jsonl'}")
     return 0
 

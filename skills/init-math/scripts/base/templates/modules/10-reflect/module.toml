@@ -1,0 +1,34 @@
+id = "reflect"
+number = 10
+title = "Reflection loop"
+group = "E"
+status = "included"
+core = true
+order = 100
+summary = "Hardened 3-tier reflection autonomy (AUTO, batched ASK, guarded Hard ASK) with append-only outcomes and replay verification."
+
+allow_commands = ["bin/journal"]
+
+[[hooks]]
+script = "hooks/protected-paths-guard.py"
+event = "PreToolUse"
+actions = ["edit", "shell"]
+
+[[hooks]]
+script = "hooks/reflect-on-failure.py"
+event = "PostToolUse"
+actions = ["shell"]
+
+[[hooks]]
+script = "hooks/reflect-on-failure.py"
+event = "PostToolUseFailure"
+actions = ["shell"]
+harnesses = ["claude"]
+
+[[hooks]]
+script = "hooks/proactive-friction-nudge.py"
+event = "Stop"
+
+[[hooks]]
+script = "hooks/proposals-nudge.py"
+event = "Stop"

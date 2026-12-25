@@ -7,7 +7,7 @@ driver = {{toml.stack.driver}}
 # e.g. ["python3 --version"]. Each must exit by itself within 10 s.
 # Generic examples; list the tools your drivers use:
 # version_cmds = ["gp --version-short", "python3 --version"]
-version_cmds = []
+version_cmds = [{{#each toml.stack.version_cmds}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
 
 # Watchdog limits per tier (wall seconds, resident MB of the whole process tree).
 # Start small: a misjudged run should die in seconds. 0 = no limit.

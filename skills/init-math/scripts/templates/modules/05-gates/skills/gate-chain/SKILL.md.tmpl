@@ -23,7 +23,7 @@ proof, `red-team` only for `role: main` or promotion).
 | `proof-referee` | Proof rigorous and load-bearing step right? | theorems or proofs |
 | `red-team` | Is it true? | `role: main`; every promotion |
 {{#if harness.has.claude}}
-| `severity-check` | Major referee objection needs a reviewed fix? | same-family (`claude`/`sonnet`) `proof-referee` `NEEDS-WORK` only |
+| `severity-check` | Opt-in only (not auto-dispatched; see below) | only when {{owner}} explicitly asks |
 {{/if}}
 {{#if modules.readers}}
 | `cold-reader` | Stranger with zero context can follow it? | external documents |
@@ -86,15 +86,18 @@ CHANGED: <on a re-review: what changed, and where>
 {{/if}}
 
 {{#if harness.has.claude}}
-## When the proof-referee returns NEEDS-WORK: the severity check
+## On proof-referee NEEDS-WORK (`severity-check` is opt-in only)
 
-Applies **only** to same-family (`claude` / `sonnet`) `proof-referee` `NEEDS-WORK`. Cross-model
-major objections (e.g. from `/swarm`) must **never** go to same-family `severity-check` — fix,
-attack with `red-team`, or escalate under Rule 9.
+Do **not** dispatch `severity-check` automatically on `proof-referee` `NEEDS-WORK`:
+fix the objection, attack it with `red-team`, or escalate a genuine disputed step under
+Rule 9's neutral adjudicator. (Measured in RD2 E2: automatic `severity-check` cut flawed-proof
+recall sharply without clearing control false alarms.)
 
-For same-family `NEEDS-WORK`:{{#if modules.commit_gate}} stamp first, then{{/if}} dispatch `severity-check` once with `FILE:`, `CLAIM:`,
-`CITED:`, and numbered major `OBJECTIONS:` verbatim (no verdict/minors). `NO-MAJOR` counts as
-`CLEAN-MINOR` (minors held); `MAJOR-STANDS` keeps `NEEDS-WORK`.{{#if modules.commit_gate}}
+If {{owner}} explicitly asks for `severity-check`, it applies **only** to same-family
+(`claude` / `sonnet`) `proof-referee` `NEEDS-WORK` — cross-model major objections (e.g.
+from `/swarm`) must **never** go to same-family `severity-check`. Dispatch once with
+`FILE:`, `CLAIM:`, `CITED:`, and numbered major `OBJECTIONS:` verbatim (no verdict/minors).
+`NO-MAJOR` counts as `CLEAN-MINOR` (minors held); `MAJOR-STANDS` keeps `NEEDS-WORK`.{{#if modules.commit_gate}}
 Stamp: `bin/gate-stamp severity-check <path> <NO-MAJOR|MAJOR-STANDS> -`.{{/if}}
 
 {{/if}}
@@ -105,11 +108,14 @@ Stamp: `bin/gate-stamp severity-check <path> <NO-MAJOR|MAJOR-STANDS> -`.{{/if}}
   ignored; name file, require `Reviewed: <path>`).{{#if modules.commit_gate}} Stamp `--kind last-look` (required before `proved`).{{/if}}
 - **Fresh reviewer:** every re-review is a **new dispatch**, never a follow-up message (except
   clarification{{#if modules.commit_gate}}, unstamped{{/if}}).
-- **Limit:** **{{review.limit}} reviews** per reviewer, file, cycle (`[review] limit`; only {{owner}} raises it).{{#if modules.commit_gate}}
+- **Limit:** **{{review.limit}} failing full reviews** per reviewer, file, cycle (`[review] limit`; passes and `fix-check` do not count; only {{owner}} raises it).{{#if modules.commit_gate}}
   Check `bin/gate-stamp --list <path>`; new evidence/proof uses `--new-cycle`.{{/if}} At limit with major open:
-  record at supported strength, write `## Stuck point`, run `bin/needs-you add --kind stuck`.
-- **Minor points & restatements:** hold minors{{#if modules.commit_gate}} (`bin/gate-stamp --held <path>`){{/if}} until the next substantive
-  revision (incl. minors-only `claim-auditor` replies). Sync restated siblings in one edit
+  write a 4-line stall diagnosis in `## Stuck point` (peeling new layers vs fix-induced regressions
+  vs recurring/unfixable defect), record at supported strength, and run `bin/needs-you add --kind stuck`.
+- **Minor points, `fix-check`, & restatements:** hold minors{{#if modules.commit_gate}} (`bin/gate-stamp --held <path>`){{/if}} until the next substantive
+  revision (incl. minors-only `claim-auditor` replies). A `fix-check` checks only that the applied
+  edits resolved the listed items without introducing a **major** defect; never chain another
+  `fix-check` for newly listed minors after a passing `fix-check`. Sync restated siblings in one edit
   (`bin/sync-claim <target>`), and restate gated records pointer-style.
 
 ## Rules while running the chain

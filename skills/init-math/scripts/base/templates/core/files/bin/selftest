@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Check that this project's agent setup is healthy. Run it after cloning and after
+changing any hook, script or AGENTS.md.
+
+    bin/selftest            run every check, print one line each, exit 1 on any FAIL
+                            (WARN, e.g. a check this machine cannot run, does not fail)
+    bin/selftest -v         print a failing check's whole output (else its FAIL lines and last 10)
+    bin/selftest --budget   run only the rule-file word budget check (below)
+
+What it runs (by convention, so a new script or hook is picked up automatically):
+  * every hook script under hooks/ must compile;
+  * every test file under hooks/selftest/test_*.py (run with unittest);
+  * every executable in bin/ whose first 15 lines contain the marker `selftest: yes`
+    is run as `bin/<name> --selftest` and must exit 0 (these runs go in parallel);
+  * AGENTS.md stays under the size the harness reads (Codex truncates past 32 KiB);
+  * COORDINATOR.md, where the project has one, fits in the parts its SessionStart hook can
+    show (hooks/coordinator-context.py);
+  * notes/procedures.md, the owner's standing procedures, exists and is not empty (the
+    coordinator reads it at session start);
+  * the rule files (AGENTS.md, COORDINATOR.md, docs/discipline/*.md) have not grown more than
+    15% in words over the counts recorded at render time in docs/init-report.json
+    (`rule_words`): a WARN, which the reflection loop answers with a consolidation that
+    removes at least as much as it adds;
+  * git's hooksPath points at .githooks (the commit gate), if .githooks/ exists;
+  * once work has been committed, the harness has run the project's hooks at least once
+    (a WARN otherwise: the agent is being started somewhere else).
+
+On a slow or busy machine, set SELFTEST_TIMEOUT_SCALE (e.g. 4) to multiply each check's
+time limit; it is passed on to the checks, so their own inner limits scale too.
+"""
+from __future__ import annotations
+
+try:  # started by a python3 older than 3.11: re-run under a newer one (bin/_py311.py)
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+AGENTS_LIMIT = 32 * 1024
+AGENTS_LIMIT_AG = 24_000  # Antigravity skips rules over 24,000 bytes
+AGENTS_TIERS = {"inherit", "pro", "flash", "flash_lite"}
+DEFAULT_SINGLE_HARNESS = frozenset({"skill-log.py", "antigravity-drain.py"})
+
+
+def _scale() -> float:
+    try:
+        return max(1.0, float(os.environ.get("SELFTEST_TIMEOUT_SCALE", "1")))
+    except ValueError:
+        return 1.0
+
+AGENTS_WARN = 24 * 1024
+RULE_GROWTH = 0.15  # a rule file this much over its recorded word count draws a WARN
+RULE_FILE_FLOOR = 25  # small files get at least 25 words headroom; total remains capped at 15%
+TAIL_LINES = 10  # lines of a failing check's output shown without -v
+
+results: list[tuple[str, str, str]] = []  # (status, name, detail)
+
+
+def check(name: str, ok: bool, detail: str = "", warn: bool = False) -> None:
+    results.append(("PASS" if ok else ("WARN" if warn else "FAIL"), name, detail))
+
+
+def run(cmd: list[str], timeout: int = 120) -> tuple[int, str]:
+    timeout = int(timeout * _scale())
+    try:
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, "HOOKS_QUIET": "1"})
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout}s"
+    except OSError as e:
+        return 126, str(e)
+
+
+def hooks_never_ran(root: Path, min_commits: int) -> str | None:
+    """A warning if this copy has at least `min_commits` commits but the harness has never
+    run one of its hooks here (hooks/_payload.py writes logs/state/harness-hooks-seen), else None."""
+    if (root / "logs" / "state" / "harness-hooks-seen").exists():
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(root), "rev-list", "--count", "HEAD"],
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0 or int(r.stdout.strip() or 0) < min_commits:
+            return None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return ("the agent has never run this project's hooks (its automatic checks) in this copy, "
+            "although work has been committed. It was probably started outside this folder: in "
+            "a folder above it, in Windows outside Linux, or in a session that was already "
+            "running before this project existed; or Codex's hooks are not trusted (type /hooks "
+            "in Codex). Until then the project's skills, automatic checks, reviewers and model "
+            f"settings are not in effect. Start the agent again here (cd {root}, then start it) "
+            "and ask it to run bin/doctor.")
+
+
+def rule_files(root: Path) -> list[str]:
+    """The project's rule files, as paths relative to root: kept in sync with render.py's
+    `rule_words`. Explicitly excludes notes/procedures.md and notes/reflect-autonomy-heuristics.md."""
+    found: set[str] = set()
+    for n in ("AGENTS.md", "CLAUDE.md", "COORDINATOR.md"):
+        if (root / n).is_file():
+            found.add(n)
+    d = root / "docs" / "discipline"
+    if d.is_dir():
+        for p in d.rglob("*.md"):
+            if p.is_file():
+                found.add(p.relative_to(root).as_posix())
+    for base in (".claude/skills", ".agents/skills"):
+        sd = root / base
+        if sd.is_dir():
+            for p in sd.glob("*/SKILL.md"):
+                if p.is_file():
+                    found.add(p.relative_to(root).as_posix())
+    for pat in (".claude/agents/*.md", ".codex/agents/*.toml", ".agents/plugins/*/agents/*.md"):
+        for p in root.glob(pat):
+            if p.is_file():
+                found.add(p.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def words(path: Path) -> int:
+    return len(path.read_text(encoding="utf-8", errors="replace").split())
+
+
+def rule_budget_detail(root: Path) -> tuple[list[str], list[str]] | None:
+    """Return (over_budget_lines, unbaselined_files) against docs/init-report.json's rule_words.
+
+    ALL current rule files (including new unbaselined ones) count toward `total_now` so a
+    new discipline/rule file cannot bypass the total budget. Returns None when no counts
+    were recorded."""
+    try:
+        recorded = json.loads((root / "docs" / "init-report.json").read_text(encoding="utf-8"))["rule_words"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(recorded, dict) or not recorded:
+        return None
+    over, unbaselined = [], []
+    total_now, baselined_was = 0, 0
+    for name in rule_files(root):
+        n = words(root / name)
+        total_now += n
+        was = recorded.get(name)
+        if not isinstance(was, int):
+            unbaselined.append(name)
+            continue
+        baselined_was += was
+        if n > was + max(was * RULE_GROWTH, RULE_FILE_FLOOR):
+            over.append(f"{name}: {n} words, {round(100 * (n - was) / max(was, 1))}% over the {was} at render")
+    if baselined_was > 0 and total_now > baselined_was * (1 + RULE_GROWTH):
+        over.append(f"total rule files: {total_now} words, "
+                    f"{round(100 * (total_now - baselined_was) / baselined_was)}% over the {baselined_was} at render")
+    return over, unbaselined
+
+
+def rule_budget(root: Path) -> list[str] | None:
+    """Over-budget lines only (backwards-compatible shape); None when no baseline exists."""
+    res = rule_budget_detail(root)
+    return None if res is None else res[0]
+
+
+def budget_check(root: Path, *, strict: bool = False) -> list[str]:
+    res = rule_budget_detail(root)
+    if res is None:
+        return []
+    over, unbaselined = res
+    detail = ""
+    if over:
+        detail = ("; ".join(over) + ". Consolidate: the reflection loop proposes a change that "
+                  "removes at least as much as it adds (docs/discipline/reflection-loop.md)")
+    check("rule files within their word budget", not over, detail, warn=not strict)
+    if unbaselined:
+        print(f"INFO  rule files with no baseline ({len(unbaselined)}): {', '.join(unbaselined)}")
+    return over
+
+
+def procedures_check(root: Path) -> None:
+    proc = root / "notes" / "procedures.md"
+    ok = proc.is_file() and bool(proc.read_text(encoding="utf-8", errors="replace").strip())
+    check("notes/procedures.md present", ok,
+          "missing or empty: it holds the owner's standing procedures, which the coordinator "
+          "reads at session start; restore it from git (git log -- notes/procedures.md)")
+
+
+def _check_antigravity_files(root: Path) -> None:
+    """Validate .agents/hooks.json and .agents/plugins/*-agents/{plugin.json,agents/*.md}."""
+    import re
+    hf = root / ".agents" / "hooks.json"
+    try:
+        data = json.loads(hf.read_text(encoding="utf-8"))
+        ok_json = (isinstance(data, dict) and bool(data)
+                   and all(isinstance(v, dict) for v in data.values()))
+        hooks_map = data if ok_json else None
+    except (OSError, ValueError):
+        hooks_map, ok_json = None, False
+    if not ok_json:
+        check(".agents/hooks.json valid", False, "invalid JSON or missing top-level hook group map")
+    else:
+        missing: list[str] = []
+        cmds: list[str] = []
+        for _key, by_ev in hooks_map.items():
+            if not isinstance(by_ev, dict):
+                continue
+            for _ev, items in by_ev.items():
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    if isinstance(item.get("command"), str):
+                        cmds.append(item["command"])
+                    for sub in item.get("hooks") or []:
+                        if isinstance(sub, dict) and isinstance(sub.get("command"), str):
+                            cmds.append(sub["command"])
+        for c in cmds:
+            m = re.search(r"(?:\.\./)?hooks/([A-Za-z0-9_.-]+\.py)\b", c)
+            if m and not (root / "hooks" / m.group(1)).is_file():
+                missing.append(m.group(1))
+        check(".agents/hooks.json valid", not missing,
+              f"missing hook script(s): {', '.join(sorted(set(missing)))}" if missing else "")
+
+    pdir = root / ".agents" / "plugins"
+    plugs = sorted(pdir.glob("*-agents")) if pdir.is_dir() else []
+    bad_plugs: list[str] = []
+    for plug in plugs:
+        pj = plug / "plugin.json"
+        try:
+            meta = json.loads(pj.read_text(encoding="utf-8"))
+            if not (isinstance(meta, dict) and meta.get("name") and meta.get("version")):
+                bad_plugs.append(f"{pj.relative_to(root)}: missing name or version")
+        except (OSError, ValueError) as e:
+            bad_plugs.append(f"{pj.relative_to(root)}: {e}")
+        adir = plug / "agents"
+        for af in sorted(adir.glob("*.md")) if adir.is_dir() else []:
+            txt = af.read_text(encoding="utf-8", errors="replace")
+            if not txt.startswith("---\n"):
+                bad_plugs.append(f"{af.relative_to(root)}: missing frontmatter")
+                continue
+            end = txt.find("\n---", 4)
+            fm = txt[4:end] if end != -1 else ""
+            m_mod = re.search(r"^model:\s*(\S+)", fm, re.M)
+            if not m_mod or m_mod.group(1).strip("\"'") not in AGENTS_TIERS:
+                bad_plugs.append(f"{af.relative_to(root)}: invalid model tier")
+            has_tools = bool(re.search(r"^tools:\s*\[\s*[^\]\s]", fm, re.M)
+                             or re.search(r"^tools:\s*\n\s*-\s+\S", fm, re.M))
+            if not has_tools:
+                bad_plugs.append(f"{af.relative_to(root)}: missing non-empty tools list")
+    check(".agents/plugins agents valid", not bad_plugs, "; ".join(bad_plugs[:5]))
+
+
+def _check_dual_harness_parity(root: Path) -> None:
+    """In dual claude + antigravity or codex + antigravity projects, warn on unlisted one-sided items."""
+    import re
+    import tomllib
+    cl_settings = root / ".claude" / "settings.json"
+    cx_hooks = root / ".codex" / "hooks.json"
+    ag_hooks = root / ".agents" / "hooks.json"
+    if cx_hooks.is_file() and ag_hooks.is_file() and not cl_settings.is_file():
+        cx_agents = ({f.stem for f in (root / ".codex" / "agents").glob("*.toml")}
+                     if (root / ".codex" / "agents").is_dir() else set())
+        ag_agents_cx: set[str] = set()
+        if (root / ".agents" / "plugins").is_dir():
+            for adir in (root / ".agents" / "plugins").glob("*-agents/agents"):
+                if adir.is_dir():
+                    ag_agents_cx.update(f.stem for f in adir.glob("*.md"))
+        diffs_cx: list[str] = []
+        if cx_agents - ag_agents_cx:
+            diffs_cx.append(f"codex-only agents: {', '.join(sorted(cx_agents - ag_agents_cx))}")
+        if ag_agents_cx - cx_agents:
+            diffs_cx.append(f"antigravity-only agents: {', '.join(sorted(ag_agents_cx - cx_agents))}")
+        check("dual-harness agent parity (.codex vs .agents)", not diffs_cx,
+              "; ".join(diffs_cx), warn=True)
+        return
+    if not (cl_settings.is_file() and ag_hooks.is_file()):
+        return
+
+    allowed = set(DEFAULT_SINGLE_HARNESS)
+    pt = root / "project.toml"
+    if pt.is_file():
+        try:
+            cfg = tomllib.loads(pt.read_text(encoding="utf-8"))
+            extra = (cfg.get("selftest") or {}).get("single_harness") or []
+            if isinstance(extra, list):
+                allowed.update(str(x).strip() for x in extra if str(x).strip())
+            overrules = (cfg.get("gates") or {}).get("overrules") or {}
+            if isinstance(overrules, dict):
+                allowed.update(f"{str(k).strip()}.md" for k in overrules if str(k).strip())
+        except (OSError, ValueError):
+            pass
+
+    def _hook_names(path: Path) -> set[str]:
+        try:
+            txt = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+        return set(re.findall(r"hooks/([A-Za-z0-9_.-]+\.py)\b", txt))
+
+    def _skill_names(sdir: Path) -> set[str]:
+        if not sdir.is_dir():
+            return set()
+        return {d.name for d in sdir.iterdir() if d.is_dir() and (d / "SKILL.md").is_file()}
+
+    cl_hooks = _hook_names(cl_settings) - allowed
+    ag_hooks_set = _hook_names(ag_hooks) - allowed
+    cl_skills = _skill_names(root / ".claude" / "skills") - allowed
+    ag_skills = _skill_names(root / ".agents" / "skills") - allowed
+    cl_adir = root / ".claude" / "agents"
+    cl_agents = ({f.name for f in cl_adir.glob("*.md")} if cl_adir.is_dir() else set()) - allowed
+    pdir = root / ".agents" / "plugins"
+    ag_agents: set[str] = set()
+    if pdir.is_dir():
+        for adir in pdir.glob("*-agents/agents"):
+            if adir.is_dir():
+                ag_agents.update(f.name for f in adir.glob("*.md"))
+    ag_agents -= allowed
+
+    diffs: list[str] = []
+    for label, cl_set, ag_set in (
+        ("hooks", cl_hooks, ag_hooks_set),
+        ("skills", cl_skills, ag_skills),
+        ("agents", cl_agents, ag_agents),
+    ):
+        if cl_set - ag_set:
+            diffs.append(f"claude-only {label}: {', '.join(sorted(cl_set - ag_set))}")
+        if ag_set - cl_set:
+            diffs.append(f"antigravity-only {label}: {', '.join(sorted(ag_set - cl_set))}")
+
+    check("dual-harness parity (.claude vs .agents)", not diffs,
+          "; ".join(diffs) + " (mirror both sides or list intentional exceptions in "
+          "project.toml [selftest] single_harness = [...])" if diffs else "", warn=True)
+
+
+def main() -> int:
+    verbose = "-v" in sys.argv[1:]
+    if sys.version_info < (3, 11):
+        print("bin/selftest needs Python >= 3.11", file=sys.stderr)
+        return 2
+    if "--budget" in sys.argv[1:]:
+        strict = "--strict" in sys.argv[1:]
+        over = budget_check(ROOT, strict=strict)
+        for status, name, detail in results:
+            print(f"{status:4}  {name}" + (f"  {detail}" if status != "PASS" else ""))
+        if not results:
+            print("SKIP  rule files within their word budget: no counts in docs/init-report.json")
+        return 1 if (strict and over) else 0
+
+    for p in sorted((ROOT / "hooks").glob("*.py")):
+        try:
+            compile(p.read_text(encoding="utf-8"), str(p), "exec")
+            check(f"compile {p.relative_to(ROOT)}", True)
+        except SyntaxError as e:
+            check(f"compile {p.relative_to(ROOT)}", False, str(e))
+
+    # The test runs below are independent, so they run in parallel; results print in order.
+    jobs: list[tuple[str, list[str]]] = []
+    tdir = ROOT / "hooks" / "selftest"
+    for t in sorted(tdir.glob("test_*.py")) if tdir.is_dir() else []:
+        jobs.append((f"hook selftest {t.relative_to(ROOT)}",
+                     [sys.executable, "-m", "unittest", "discover", "-s", str(tdir), "-p", t.name]))
+
+    for p in sorted((ROOT / "bin").iterdir()):
+        if p.name == "selftest" or not p.is_file() or not os.access(p, os.X_OK):
+            continue
+        try:
+            head = "".join(p.read_text(encoding="utf-8", errors="replace").splitlines(True)[:15])
+        except OSError:
+            continue
+        if "selftest: yes" in head:
+            jobs.append((f"bin/{p.name} --selftest", [str(p), "--selftest"]))
+
+    skip_jobs: set[str] = set()
+    skip_file = os.environ.get("SELFTEST_SKIP_FILE", "").strip()
+    if skip_file:
+        try:
+            with open(skip_file, encoding="utf-8") as fh:
+                skip_jobs = {ln.strip() for ln in fh if ln.strip() and not ln.lstrip().startswith("#")}
+        except OSError:
+            pass
+    if skip_jobs:
+        jobs = [j for j in jobs if j[0] not in skip_jobs]
+
+    workers = min(8, os.cpu_count() or 2)
+    raw_jobs = os.environ.get("SELFTEST_JOBS", "").strip()
+    if raw_jobs:
+        try:
+            if int(raw_jobs) >= 1:
+                workers = int(raw_jobs)
+        except ValueError:
+            pass
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for (name, _), (rc, out) in zip(jobs, pool.map(lambda j: run(j[1]), jobs)):
+            # A script prints `SKIP <check>: <reason>` for a check this machine cannot run;
+            # that is not a failure, but it is shown so nobody assumes the check passed.
+            skips = [ln for ln in out.splitlines() if ln.startswith("SKIP ")]
+            if rc == 0 and skips:
+                check(name, False, "; ".join(skips), warn=True)
+            else:
+                check(name, rc == 0, out)
+
+    agents = ROOT / "AGENTS.md"
+    has_ag = (ROOT / ".agents" / "hooks.json").exists()
+    if agents.exists():
+        n = len(agents.read_bytes())
+        if has_ag and n > AGENTS_LIMIT_AG:
+            check("AGENTS.md size", False,
+                  f"{n} bytes > {AGENTS_LIMIT_AG}: Antigravity skips rules over 24,000 bytes")
+        elif n > AGENTS_LIMIT:
+            check("AGENTS.md size", False, f"{n} bytes > {AGENTS_LIMIT}: Codex would truncate it")
+        else:
+            check("AGENTS.md size", n <= AGENTS_WARN, f"{n} bytes (keep under {AGENTS_WARN})", warn=True)
+
+    if has_ag:
+        _check_antigravity_files(ROOT)
+        _check_dual_harness_parity(ROOT)
+
+    coord, hook = ROOT / "COORDINATOR.md", ROOT / "hooks" / "coordinator-context.py"
+    if coord.exists() and hook.exists():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("coordinator_context", hook)
+        cc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cc)
+        n = len(cc.parts(coord.read_text(encoding="utf-8"), cc.LIMIT - 200))
+        check("COORDINATOR.md fits its hook", n <= cc.PARTS,
+              f"{n} parts > {cc.PARTS}: the rest is only pointed to; shorten it or add a "
+              "`--part` registration (and raise PARTS)", warn=True)
+
+    procedures_check(ROOT)
+    budget_check(ROOT)
+
+    if (ROOT / ".githooks").is_dir():
+        rc, top = run(["git", "rev-parse", "--show-toplevel"])
+        if rc != 0 or Path(top).resolve() != ROOT.resolve():
+            # Not its own git repository yet (e.g. rendered but not initialized): nothing to check.
+            check("git core.hooksPath = .githooks", False,
+                  "not a git repository; run `git init` then bin/setup-hooks", warn=True)
+        else:
+            rc, out = run(["git", "config", "--get", "core.hooksPath"])
+            check("git core.hooksPath = .githooks", rc == 0 and out == ".githooks",
+                  "run bin/setup-hooks" if out != ".githooks" else "")
+
+    never = hooks_never_ran(ROOT, 2)
+    check("harness has run the hooks", never is None, never or "", warn=True)
+
+    width = max((len(n) for _, n, _ in results), default=0)
+    for status, name, detail in results:
+        line = f"{status:4}  {name:<{width}}"
+        if status != "PASS" and detail and (verbose or status == "WARN" or "\n" not in detail):
+            line += f"  {detail}"
+        print(line)
+        if status == "FAIL" and "\n" in detail:
+            # a failure that came and went must leave something to diagnose it by: the end of
+            # the output without -v, all of it with -v
+            lines = detail.splitlines()
+            if not verbose and len(lines) > TAIL_LINES:
+                early = lines[:-TAIL_LINES]  # a script's own `FAIL <check>` lines are always kept
+                fails = [ln for ln in early if ln.startswith("FAIL")]
+                lines = [f"... ({len(early) - len(fails)} earlier lines hidden; -v shows all)",
+                         *fails, *lines[-TAIL_LINES:]]
+            print("      " + "\n      ".join(lines))
+    fails = sum(1 for s, _, _ in results if s == "FAIL")
+    print(f"\n{len(results)} checks, {fails} failed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

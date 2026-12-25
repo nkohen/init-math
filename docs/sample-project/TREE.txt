@@ -79,6 +79,7 @@ bin/prose-words
 bin/question-check
 bin/quote-check
 bin/record-map
+bin/reflect-verify
 bin/replace
 bin/residues
 bin/scope-estimate-scan
@@ -176,6 +177,7 @@ hooks/owner-lever-check.py
 hooks/proactive-friction-nudge.py
 hooks/program-review-nudge.py
 hooks/proposals-nudge.py
+hooks/protected-paths-guard.py
 hooks/reflect-on-failure.py
 hooks/relay-check-nudge.py
 hooks/selftest/_scans_fixture.py
@@ -209,6 +211,7 @@ hooks/selftest/test_post_commit_push.py
 hooks/selftest/test_proactive_friction_nudge.py
 hooks/selftest/test_program_review_nudge.py
 hooks/selftest/test_proposals_nudge.py
+hooks/selftest/test_protected_paths_guard.py
 hooks/selftest/test_py311_reexec.py
 hooks/selftest/test_reflect_on_failure.py
 hooks/selftest/test_relay_check_nudge.py

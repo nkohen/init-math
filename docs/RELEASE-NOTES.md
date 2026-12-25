@@ -5,6 +5,102 @@ earlier version keeps working as it is; to bring it up to date, see
 [Upgrading a project made with an older init-math](../SETUP-GUIDE.md#upgrading-a-project-made-with-an-older-init-math).
 What a generated project contains is in [MODULES.md](MODULES.md).
 
+## 0.5.0 (2026-12-24)
+
+### Reviewer verdicts and calibration
+
+- **`claim-auditor` adds `SOUND-MINOR`.** A repair-based passing verdict for local wording slips,
+  stale prose already superseded elsewhere in the same file, or narrow hedges whose fix changes
+  no headline conclusion or stated status; minor points are held for the next substantive revision.
+  On a 26-item cross-family bench (`claude-opus-5-5` @ `medium`, Gemini grader, 104 runs), control
+  failing verdicts dropped from **15/16 (93.8%) to 0/16 (0.0%)**, control false alarms dropped from
+  3/16 to 0/16, minor-only failing verdicts fell from 12/12 to 8/12 (flaw-naming retention 11/12 →
+  10/12), and strict major catch held within guard (11/24 → 10/24, zero `2/2 → 0/2` drops).
+  `minors_only_pass = ["claim-auditor"]` stays on as a legacy safety net.
+- **`red-team` adds `SUPPORT-WITHDRAWN`.** Splits argument mode's broken-argument case (perturbation
+  broke the argument; claim itself untested) out of `INCONCLUSIVE`, which now means only "the
+  falsifier is too expensive to run cheaply". On 8 public items (`claude-opus-5-5` @ `high`, Gemini
+  grader, 48 runs): **12/12** broken-argument runs returned `SUPPORT-WITHDRAWN`, **0%** of
+  non-argument computational runs used it, and **6/6** controls returned `SURVIVED`.
+- **`expositor` adds `READER-READY-MINOR`.** Passing verdict for manuscripts with no remaining major
+  exposition barrier; minor polish points are held rather than forcing another round.
+- **`severity-check` is now opt-in only.** Cross-family live evaluation (E2, 96 runs on
+  `claude-sonnet-5-5` @ `high`) showed `severity-check` lowered flawed keyed recall from 0.657 to
+  0.353 (Δ = −0.333, 95% CI [−0.583, −0.111]) and cleared 0/6 screened control false alarms. It is
+  no longer auto-dispatched after `proof-referee` `NEEDS-WORK`; the agent file and
+  `[gates.overrules]` cross-model overrule guard stay intact for opt-in use and reproducibility.
+
+### Review-limit and workflow fixes
+
+- **Default review limit raised to 4 failing full reviews** per reviewer, file, and cycle (was 3
+  total reviews). Passing reviews and `fix-check` rounds no longer count toward the limit;
+  `review_counts()` stays for display.
+- **4-line stall diagnosis warning** prints when a document hits the limit, helping distinguish
+  new defects from oscillating or minor-only rounds.
+- **No consecutive passing `fix-check` chains.** `bin/gate-stamp` refuses a `fix-check` right
+  after a passing `fix-check` unless `--allow-chain` is passed, and `minors-round-nudge.py` nudges
+  against it.
+
+### Cross-provider audit, review-miss anchors, and lesson export
+
+- **Opt-in headless `bin/cross-audit --run`.** Off by default (`[gates.cross_audit.run] enabled =
+  false`), gated by `--allow-cross-provider` in an interactive terminal, with minimal env
+  passthrough and abstention on errors/timeouts. Verified live in both directions (`claude → agy`
+  using `{brief_file}` and `agy → claude -p`), stamping `kind="audit"` and clearing `one_family()`.
+- **Anchored `review-miss:` lines.** New `bin/gate-stamp --miss` and `--verify-anchor` emit and
+  verify content-hashed anchors (`<commit12|blob>@<path>[:<line>]#<sha256[:12]>`) for the exact
+  text that passed review.
+- **Dual-mode lesson export.** `bin/journal --export-lessons` defaults to `--private` (scrubbed,
+  fail-closed, `"redacted": true`) and offers `--no-redact` / `--unredacted` (`"redacted": false`)
+  for sharing with trusted recipients. `tools/harvest-lessons.py` refuses unredacted bundles unless
+  `--allow-unredacted` is passed.
+
+### Harnesses and interview additions
+
+- **Dual `codex + antigravity` projects are now supported** (lifting the `0.4.0` deferral). Codex
+  split-mode `AGENTS.md` instructs reading `COORDINATOR.md` manually (no Codex hook), and
+  `bin/selftest` checks `.codex` vs `.agents` agent parity.
+- **Optional interview questions `Q4` and `Q5`.** `Q4` captures `stack.version_cmds` and
+  `cache.key_columns`; `Q5` seeds `seeds.known_results` (`wiki/known-results/{id}-{slug}.md`,
+  default `[]`).
+- **Live Antigravity verification.** Probed and verified `tool_allowlist`, `background_callback`,
+  and `resume_subagent` (`AG4`; interactive `/compact` remains unprobed headlessly); added and
+  verified `tests/behavior/run.py --backend antigravity` (5/5 core scenarios passing).
+- **`bin/doctor`** documents the optional `[work] dir` override (`T13`).
+
+### Reflection-loop hardening and shared `init-project` base
+
+- **Tamper-evident reflection guardrails.** New `hooks/protected-paths-guard.py` blocks unapproved
+  edits to hooks, scripts, skills, `.githooks/`, and config (logging owner-approved edits to
+  `logs/protected-edits.jsonl`). New `bin/reflect-verify` runs two-worktree replay verification
+  for `--check script` fixes. `bin/journal` enforces a strict `--applied` allowlist, fences
+  logged tool output in `<untrusted-data>` blocks, and normalizes `Rules.audit()` to per-commit
+  rates. `bin/selftest --budget --strict` counts unbaselined rule files in the total, and
+  `answers.py` rejects unknown keys strictly on create (warning on upgrade).
+- **Composed on `init-project` via `git subtree`.** `init-math` now supplies its math overlay
+  (`overlay.toml`, `schema.py`, math templates and modules) on top of the vendored `init-project`
+  base renderer and shared templates (`skills/init-math/scripts/base/`), with
+  `.githooks/pre-commit` enforcing the one-way subtree boundary. New renders emit two-line
+  `init-math version:` and `init-project version:` commit trailers and composite
+  `generator`/`overlay` stamps in `docs/init-report.json`. See
+  [MIGRATION-WIKI.md](MIGRATION-WIKI.md) for projects that later opt into `init-project`'s
+  3-layer wiki.
+
+### Testing and verification
+
+- Added `bench.py run --no-grade` + cross-family `regrade`, judged-clause coordinator tasks
+  (`tests/bench/coordinator/judged.py`), the `lemma-divisor-parity` multi-lemma item
+  (`bench.py dry --arm all` exits 0 across all 37 arms), a 4-checkpoint discovery backtest (with
+  large-prompt `agy` judge spillover fix), and test-suite speedup pass 2.
+
+### Upgrading from 0.4.0
+
+Existing projects keep working as they are. To pull in the new verdict words (`SOUND-MINOR`,
+`SUPPORT-WITHDRAWN`, `READER-READY-MINOR`), opt-in `severity-check`, `review.limit = 4` default,
+and reflection-loop hardening, follow `upgrade.md` (your local `project.toml` and
+`docs/init-answers.json` settings are preserved; new render commits record both
+`init-math version:` and `init-project version:` trailers).
+
 ## 0.4.0 (2026-12-19)
 
 Released as <https://github.com/nkohen/init-math/releases/tag/v0.4.0>

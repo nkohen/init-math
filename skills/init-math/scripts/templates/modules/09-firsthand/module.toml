@@ -10,6 +10,14 @@ summary = "Search the project's own record, then the literature, before building
 allow_tools = ["web_search", "web_fetch"]
 allow_commands = ["bin/number-check", "bin/quote-check"]  # pre-approved: checks only
 
+replace_fragments = true
+replace_depends = true
+replace_off_in_presets = true
+replace_hooks = true
+replace_per_item = true
+replace_allow_tools = true
+replace_allow_commands = true
+
 [[hooks]]
 script = "hooks/lit-search-predispatch.py"
 event = "PreToolUse"
@@ -20,6 +28,7 @@ script = "hooks/lit-search-gate.py"
 event = "PreToolUse"
 actions = ["shell"]
 
+heavy = true
 [[hooks]]
 script = "hooks/durable-ack-guard.py"
 event = "Stop"

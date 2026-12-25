@@ -81,11 +81,18 @@ one line per fault, `<location> — <what the record says> — <what the source 
 - **First line**: `Reviewed: <path>` naming the project-relative path of each document
   you were asked to review (the commit gate records which file was reviewed from it).
 {{/if}}
-- **Verdict**: `SOUND` (the chain holds at the stated strength) / `OVER-CLAIMED` (one or
-  more conclusions exceed their evidence) / `UNSUPPORTED` (a conclusion has no cited
-  support) / `INCONSISTENT` (the artifact contradicts itself).
+- **Verdict**: `SOUND` (the chain holds at the stated strength, no defect) / `SOUND-MINOR`
+  (no major defect: the minor points listed are for the author to apply without another review) /
+  `OVER-CLAIMED` (at least one major conclusion exceeds its evidence) / `UNSUPPORTED` (at least
+  one major conclusion has no cited support) / `INCONSISTENT` (at least one major contradiction).
 - **For each flagged claim**, one line: `<location> — <the claim and its gap> — <why it
   fails> — <the minimal fix>` (the hedge to add, the scope to name, or the measurement still
   owed), marked **major** or **minor** (minor: an expert could fix it without anyone reviewing
-  the fix).
+  the fix). Rate by the repair, not by how wrong the line looks: a local wording slip, stale
+  prose that another section of the same file already supersedes, or a narrow hedge whose fix
+  can be read off the page and changes no headline conclusion or stated status is **minor**; a
+  fix that weakens a headline result, changes a conjecture's status, relies on an unverified
+  computation or unstated premise, or needs new evidence or review is **major**. Any issue
+  marked **major** requires a failing verdict (`OVER-CLAIMED`, `UNSUPPORTED`, or `INCONSISTENT`);
+  a minor point is still listed.
 - Nothing else: no re-dumping the file, no praise, no attack on the mathematics.

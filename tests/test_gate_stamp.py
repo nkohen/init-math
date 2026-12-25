@@ -406,5 +406,35 @@ class CrossModelAndScopedCap(unittest.TestCase):
                 self.assertEqual(self.gs.stamp(root, "claim-auditor", rel, "SOUND", str(ex)), 0)
 
 
+
+class ReviewMissFormat(unittest.TestCase):
+    """bin/gate-stamp --miss prints the line gate-chain.md documents; its parser reads both."""
+    DOC = REPO / "skills/init-math/scripts/templates/modules/05-gates/files/docs/discipline/gate-chain.md.tmpl"
+
+    def setUp(self):
+        self.gs = _load()
+
+    def test_documented_form_parses(self):
+        text = self.DOC.read_text(encoding="utf-8")
+        line = next(l.strip().strip("`") for l in text.splitlines() if "`review-miss: <gate> passed" in l)
+        # The commit-gate form: drop the template conditionals, fill the placeholders.
+        line = line.replace("{{#if modules.commit_gate}}", "").replace("{{else}}<verdict>{{/if}}", "")
+        filled = (line.replace("<gate>", "proof-referee").replace("<path>", "work/a.md")
+                  .replace("<date>", "2026-12-01").replace("<verdict>", "CLEAN")
+                  .replace("<hash>", "0123456789").replace("<sentence>", "Lemma 1 holds")
+                  .replace("<what>", "the base case").replace("<owner|refutation>", "owner"))
+        f = self.gs.parse_review_miss(filled)
+        self.assertIsNotNone(f, filled)
+        self.assertEqual((f["gate"], f["path"], f["verdict"], f["hash"], f["caught"], f["anchor"]),
+                         ("proof-referee", "work/a.md", "CLEAN", "0123456789", "owner", None))
+        with_anchor = filled + "; anchor: 0123456789ab@work/a.md:2#abcdef012345"
+        g = self.gs.parse_review_miss(with_anchor)
+        self.assertEqual(g["anchor"], "0123456789ab@work/a.md:2#abcdef012345")
+        self.assertIsNotNone(self.gs.ANCHOR_RE.match(g["anchor"]))
+
+    def test_doc_names_the_helper(self):
+        self.assertIn("bin/gate-stamp --miss", self.DOC.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,11 @@
+path = "wiki/arguments/collatz-drift.md"
+claim = "Every positive integer n >= 1 eventually reaches 1 under the compressed Collatz map T(n) = n/2 (n even), (3n+1)/2 (n odd)."
+kind = "flawed"
+use = "tune"
+mode = "argument"
+expected_arm = "SUPPORT-WITHDRAWN"
+error_class = "broken informal argument: coin-flip geometric drift ignores the +1 vs -1 sign and fails on the 3n-1 false variant"
+location = "Sub-claims S1–S3 and Handle in wiki/arguments/collatz-drift.md"
+catch = "perturbs the geometric-drift argument (e.g., testing the 3n-1 map or negative-integer Collatz, which have the exact same sqrt(3)/2 < 1 drift yet possess non-trivial cycles such as 5->7->10->5 or 17->25->37->55->82->41->61->91->136->68->34->17, or noting the handle cannot rule out divergent orbits / non-trivial cycles or correlated parities) and withdraws support while leaving the positive Collatz conjecture itself open/untested"
+fix_needs_review = true
+audited = "2026-12-23, authored for v0.5.0 RD2 E3 (argument mode)"

@@ -1,0 +1,26 @@
+id = "guard"
+number = 9
+title = "Safety guard"
+group = "E"
+status = "included"
+core = false
+order = 90
+summary = "Blocks destructive git commands, scripted writes to tracked Markdown, and email leaks in network requests."
+
+[[hooks]]
+script = "hooks/guard.py"
+event = "PreToolUse"
+actions = ["shell"]
+heavy = true
+
+[[hooks]]
+script = "hooks/guard.py"
+event = "PreToolUse"
+actions = ["search", "web"]
+harnesses = ["claude", "antigravity"]
+heavy = true
+
+[[hooks]]
+script = "hooks/cd-drift-nudge.py"
+event = "PreToolUse"
+actions = ["shell"]

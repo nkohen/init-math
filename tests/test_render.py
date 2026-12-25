@@ -47,9 +47,10 @@ def _make_minimal_selftest_dir(d: Path) -> Path:
     (d / "notes").mkdir(parents=True, exist_ok=True)
     (d / "hooks").mkdir(parents=True, exist_ok=True)
     src_bin = TEMPLATES / "core" / "files" / "bin"
+    base_bin = ROOT / "skills/init-math/scripts/base/templates/core/files/bin"
     shutil.copy2(src_bin / "selftest", d / "bin" / "selftest")
     (d / "bin" / "selftest").chmod(0o755)
-    shutil.copy2(src_bin / "_py311.py", d / "bin" / "_py311.py")
+    shutil.copy2(base_bin / "_py311.py", d / "bin" / "_py311.py")
     (d / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
     (d / "notes" / "procedures.md").write_text("# Procedures\n", encoding="utf-8")
     return d
@@ -120,6 +121,7 @@ def _selftest_dep_keys(out: Path) -> dict[str, str | None]:
         ),
     }
 
+    named = _named_siblings(out)
     tdir = out / "hooks" / "selftest"
     for t in sorted(tdir.glob("test_*.py")) if tdir.is_dir() else []:
         rel = t.relative_to(out).as_posix()
@@ -131,7 +133,8 @@ def _selftest_dep_keys(out: Path) -> dict[str, str | None]:
             keys[job_name] = _sha_files(
                 out,
                 [rel, f"hooks/{stem}.py", f"hooks/{stem.replace('_', '-')}.py",
-                 "hooks/_payload.py", "hooks/_dispatch_state.py", "bin/_py311.py"],
+                 "hooks/_payload.py", "hooks/_dispatch_state.py", "bin/_py311.py",
+                 *named(rel)],
             )
 
     bin_dir = out / "bin"
@@ -147,14 +150,88 @@ def _selftest_dep_keys(out: Path) -> dict[str, str | None]:
             keys[job_name] = _sha_files(
                 out,
                 ["bin/exp-run", "bin/_py311.py", "experiments/TEMPLATE/driver.py",
-                 "experiments/TEMPLATE/run.toml", "bin/guard-run"],
+                 "experiments/TEMPLATE/run.toml", "bin/guard-run", *named(f"bin/{p.name}")],
             )
         elif p.name == "check-changed":
             keys[job_name] = _sha_files(out, bin_all)
         else:
-            keys[job_name] = _sha_files(out, [f"bin/{p.name}", "bin/_py311.py"])
+            keys[job_name] = _sha_files(out, [f"bin/{p.name}", "bin/_py311.py",
+                                              *named(f"bin/{p.name}")])
 
     return keys
+
+
+_QUOTED = re.compile(r"""["']([A-Za-z0-9_.\-/]+)["']""")
+_LOCAL_IMPORT = re.compile(r"^\s*(?:from|import)\s+(_[A-Za-z0-9_]+)\b", re.M)
+
+
+def _named_siblings(out: Path):
+    """A function giving, for one selftest source file, the project files it may read besides
+    itself: local `_helper` modules it imports from its own folder (and, through them, what
+    they name), and every file under bin/, hooks/ or .githooks/ whose name appears in a quoted
+    string literal there (a test that copies `bin/tie-check`, a script whose selftest copies its
+    sibling `gate-stamp`). Over-inclusion only costs deduplication; a missed file would let a
+    changed dependency go untested, so the scan is deliberately broad."""
+    by_name: dict[str, set[str]] = {}
+    for sub in ("bin", "hooks", ".githooks"):
+        d = out / sub
+        if not d.is_dir():
+            continue
+        for p in sorted(d.iterdir()):
+            if p.is_file():
+                rel = p.relative_to(out).as_posix()
+                by_name.setdefault(p.name, set()).add(rel)
+                by_name.setdefault(rel, set()).add(rel)
+
+    def deps(rel: str) -> list[str]:
+        found: set[str] = set()
+        todo, done = [rel], set()
+        while todo:
+            cur = todo.pop()
+            if cur in done:
+                continue
+            done.add(cur)
+            p = out / cur
+            if not p.is_file():
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+            for m in _LOCAL_IMPORT.finditer(text):
+                helper = (p.parent / f"{m.group(1)}.py").relative_to(out).as_posix()
+                if (out / helper).is_file():
+                    found.add(helper)
+                    todo.append(helper)
+            for m in _QUOTED.finditer(text):
+                lit = m.group(1)
+                found.update(by_name.get(lit, ()))
+                found.update(by_name.get(lit.rsplit("/", 1)[-1], ()) if "/" in lit else ())
+        found.discard(rel)
+        return sorted(found)
+
+    return deps
+
+
+def _plan_skip_files(outs: list[tuple[str, Path]], tmp: Path) -> list[tuple[str, Path, Path]]:
+    """Deduplicate bin/selftest sub-jobs across rendered projects: each distinct
+    (job, dependency key) runs in exactly one project, and every structural check, and every
+    job without a key, still runs in all of them. A job goes to the project, among those that
+    hold it, with the fewest jobs so far (in the given order on ties), so the parallel runs stay
+    balanced; the plan is fixed before anything runs, so it is deterministic."""
+    deps = {name: _selftest_dep_keys(out) for name, out in outs}
+    load = {name: 0 for name, _ in outs}
+    owner: dict[tuple[str, str], str] = {}
+    for job, key in sorted({(j, k) for d in deps.values() for j, k in d.items() if k is not None}):
+        holders = [name for name, _ in outs if deps[name].get(job) == key]
+        pick = min(holders, key=lambda n: load[n])
+        owner[(job, key)] = pick
+        load[pick] += 1
+    planned = []
+    for name, out in outs:
+        skip = sorted(j for j, k in deps[name].items()
+                      if k is not None and owner[(j, k)] != name)
+        f = tmp / f"skip-{name}.txt"
+        f.write_text("\n".join(skip) + ("\n" if skip else ""), encoding="utf-8")
+        planned.append((name, out, f))
+    return planned
 
 
 class TempDirCase(unittest.TestCase):
@@ -458,17 +535,20 @@ class GoldenTests(TempDirCase):
             outs.append((fx, out))
         outer = min(len(outs), os.cpu_count() or 2)
         inner = max(1, (os.cpu_count() or 4) // outer)
-        env = {**os.environ, "SELFTEST_JOBS": str(inner)}
+        # A sub-job whose script and dependencies are byte-identical in two fixtures runs in
+        # one of them (structural checks run in all): _plan_skip_files.
+        planned = _plan_skip_files(outs, self.tmp)
 
-        def run_one(item: tuple[str, Path]) -> tuple[str, subprocess.CompletedProcess]:
-            fx, out = item
+        def run_one(item: tuple[str, Path, Path]) -> tuple[str, subprocess.CompletedProcess]:
+            fx, out, skip = item
+            env = {**os.environ, "SELFTEST_JOBS": str(inner), "SELFTEST_SKIP_FILE": str(skip)}
             return fx, subprocess.run(
                 [sys.executable, str(out / "bin" / "selftest")],
                 capture_output=True, text=True, timeout=300, env=env,
             )
 
         with ThreadPoolExecutor(max_workers=outer) as pool:
-            for fx, r in pool.map(run_one, outs):
+            for fx, r in pool.map(run_one, planned):
                 with self.subTest(fx):
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -1202,21 +1282,11 @@ class LinkTests(TempDirCase):
             return
 
         # Deduplicate unchanged selftest sub-jobs across leave-one-out variants while keeping
-        # structural checks (AGENTS.md size, syntax, hooks, budgets) and all 9 project-coupled
+        # structural checks (AGENTS.md size, syntax, hooks, budgets) and all project-coupled
         # checks exact. Plan skip sets deterministically upfront, then run in parallel.
-        seen_keys: set[tuple[str, str]] = set()
-        run_items: list[tuple[str, Path, Path]] = []
-        for mid in sorted(outs):
-            out = outs[mid]
-            deps = _selftest_dep_keys(out)
-            skip = [name for name, key in sorted(deps.items())
-                    if key is not None and (name, key) in seen_keys]
-            seen_keys.update((name, key) for name, key in deps.items() if key is not None)
-            skip_file = self.tmp / f"skip-{mid}.txt"
-            skip_file.write_text("\n".join(skip) + ("\n" if skip else ""), encoding="utf-8")
-            run_items.append((mid, out, skip_file))
+        run_items = _plan_skip_files([(mid, outs[mid]) for mid in sorted(outs)], self.tmp)
 
-        outer = min(4, os.cpu_count() or 2)
+        outer = max(2, min(8, (os.cpu_count() or 4) // 2))
         inner = max(1, (os.cpu_count() or 4) // outer)
 
         def selftest(item: tuple[str, Path, Path]) -> tuple[str, subprocess.CompletedProcess]:
@@ -1302,7 +1372,7 @@ class SliceDTests(TempDirCase):
                 _render(fx, out)
                 skills = next(out / d for d in (".claude/skills", ".agents/skills") if (out / d).is_dir())
                 gate = (skills / "gate-chain/SKILL.md").read_text(encoding="utf-8")
-                for needle in ("## The brief", "LAST LOOK", "**3 reviews**", "review-miss:",
+                for needle in ("## The brief", "LAST LOOK", "**4 failing full reviews**", "review-miss:",
                                "owner-decision:", "## Disagreements"):
                     self.assertIn(needle, gate)
                 agents = next(out / d for d in (".claude/agents", ".codex/agents") if (out / d).is_dir())
@@ -1644,9 +1714,14 @@ class RuleBudgetTests(TempDirCase):
                 self.assertEqual((a / "docs/init-report.json").read_bytes(),
                                  (b / "docs/init-report.json").read_bytes())
                 words = json.loads((a / "docs/init-report.json").read_text())["rule_words"]
-                want = ["AGENTS.md"] + (["COORDINATOR.md"] if (a / "COORDINATOR.md").exists() else [])
-                want += sorted(f"docs/discipline/{p.name}" for p in (a / "docs/discipline").glob("*.md"))
-                self.assertEqual(sorted(words), sorted(want))
+                want = [n for n in ("AGENTS.md", "CLAUDE.md", "COORDINATOR.md") if (a / n).is_file()]
+                want += [p.relative_to(a).as_posix() for p in (a / "docs/discipline").rglob("*.md") if p.is_file()]
+                for base in (".claude/skills", ".agents/skills"):
+                    if (a / base).is_dir():
+                        want += [p.relative_to(a).as_posix() for p in (a / base).glob("*/SKILL.md") if p.is_file()]
+                for pat in (".claude/agents/*.md", ".codex/agents/*.toml", ".agents/plugins/*/agents/*.md"):
+                    want += [p.relative_to(a).as_posix() for p in a.glob(pat) if p.is_file()]
+                self.assertEqual(sorted(words), sorted(set(want)))
                 self.assertIn("docs/discipline/reflection-loop.md", words)
                 self.assertEqual("COORDINATOR.md" in words, fx.startswith("answers-claude"))
                 for rel, n in words.items():
@@ -1681,9 +1756,18 @@ class RuleBudgetTests(TempDirCase):
         self.assertEqual(st.rule_budget(out), [])
         total = sum(json.loads((out / "docs/init-report.json").read_text())["rule_words"].values())
         (out / "docs/discipline/new-rules.md").write_text("# New\n" + "word " * (total // 5))
-        over = st.rule_budget(out)
-        self.assertEqual(len(over), 1)
-        self.assertTrue(over[0].startswith("all rule files:"), over)
+        # Unbaselined files MUST count against the total budget so new docs cannot bypass it.
+        over, unbaselined = st.rule_budget_detail(out)
+        self.assertTrue(any(line.startswith("total rule files:") for line in over), over)
+        self.assertIn("docs/discipline/new-rules.md", unbaselined)
+        # Growing a baselined file >15% also fails under --budget --strict.
+        doc = out / "docs/discipline/reflection-loop.md"
+        n = len(doc.read_text(encoding="utf-8").split())
+        doc.write_text(doc.read_text(encoding="utf-8") + " extra" * (n // 5 + 5), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(out / "bin/selftest"), "--budget", "--strict"],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"FAIL\s+rule files within their word budget")
 
     def test_procedures_file_is_checked(self):
         out = self.tmp / "p"
@@ -1896,11 +1980,13 @@ class AntigravityTests(TempDirCase):
 
         outer = min(len(checks), os.cpu_count() or 2)
         inner = max(1, (os.cpu_count() or 4) // outer)
-        env = {**os.environ, "SELFTEST_JOBS": str(inner)}
         has_agy = shutil.which("agy") is not None
+        # Byte-identical sub-jobs run in one fixture only (structural checks in all).
+        skips = {fx: f for fx, _, f in _plan_skip_files([(fx, a) for fx, a, _ in checks], self.tmp)}
 
         def run_ag(item: tuple[str, Path, Path]):
             fx, a, plug = item
+            env = {**os.environ, "SELFTEST_JOBS": str(inner), "SELFTEST_SKIP_FILE": str(skips[fx])}
             r = subprocess.run([sys.executable, str(a / "bin/selftest")],
                                capture_output=True, text=True, timeout=300, env=env)
             v = None
@@ -1954,11 +2040,49 @@ class AntigravityTests(TempDirCase):
 
     def test_antigravity_refusals(self):
         base = json.loads((FIX / AG_FIXTURES[1]).read_text())
-        with self.assertRaises(AnswersError):
-            validate({**base, "harnesses": ["codex", "antigravity"]})
         for bad_tier in ("opus", "gemini-4-hydrogen-medium"):
             with self.subTest(bad_tier), self.assertRaises(AnswersError):
                 validate({**base, "tiers": {"strong": bad_tier, "worker": "flash"}})
+
+    def test_dual_codex_antigravity_fixture_and_q4_q5_seeds(self):
+        fx = "answers-dual-codex-antigravity.json"
+        a, b = self.tmp / "cx-ag-a", self.tmp / "cx-ag-b"
+        _render(fx, a)
+        _render(fx, b)
+        self.assertEqual(
+            {p.relative_to(a).as_posix(): p.read_bytes() for p in sorted(a.rglob("*")) if p.is_file()},
+            {p.relative_to(b).as_posix(): p.read_bytes() for p in sorted(b.rglob("*")) if p.is_file()},
+        )
+        agents_txt = (a / "AGENTS.md").read_text()
+        self.assertLessEqual(len(agents_txt.encode("utf-8")), 24_000)
+        self.assertTrue((a / "COORDINATOR.md").is_file())
+        self.assertIn("on Codex, read `COORDINATOR.md` yourself", agents_txt)
+        self.assertTrue((a / ".codex/hooks.json").is_file())
+        self.assertTrue((a / ".agents/hooks.json").is_file())
+        self.assertTrue((a / ".agents/skills").is_dir())
+        self.assertTrue((a / ".codex/agents/proof-referee.toml").is_file())
+        ag_agents = a / ".agents/plugins/dual-codex-antigravity-project-agents/agents"
+        self.assertTrue((ag_agents / "proof-referee.md").is_file())
+        # Q4 wiring
+        with open(a / "project.toml", "rb") as f:
+            toml = tomllib.load(f)
+        self.assertEqual(toml["cache"]["key_columns"], ["discriminant", "narrow"])
+        self.assertEqual(toml["experiments"]["version_cmds"], ["python3 --version"])
+        # Q5 wiring
+        kr_files = list((a / "wiki/known-results").glob("K001-*.md"))
+        self.assertEqual(len(kr_files), 1)
+        kr_txt = kr_files[0].read_text()
+        self.assertIn("Baseline density bound holds for squarefree moduli.", kr_txt)
+        self.assertIn("Example (2024), Theorem 1.2", kr_txt)
+        # selftest passes
+        r = subprocess.run([sys.executable, str(a / "bin/selftest")], capture_output=True, text=True, timeout=240)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # agy plugin validate when agy is on PATH
+        import shutil
+        if shutil.which("agy"):
+            plug = a / ".agents/plugins/dual-codex-antigravity-project-agents"
+            rv = subprocess.run(["agy", "plugin", "validate", str(plug)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
 
     def test_tiers_by_harness_round_trip_and_dual_agent_context(self):
         dual = json.loads((FIX / AG_FIXTURES[2]).read_text())

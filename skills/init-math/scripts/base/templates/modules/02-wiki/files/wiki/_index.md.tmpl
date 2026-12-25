@@ -1,0 +1,12 @@
+# Epistemic Wiki — {{project.name}}
+
+Three-layer structure:
+
+1. **Raw (`wiki/raw/`):** Immutable deposited sources (primary texts, transcripts, notes). Guarded by `hooks/raw-immutability-guard.py`.
+2. **Intake (`wiki/inbox/`):** Unprocessed source pointers waiting for ingest.
+3. **Synthesis (`wiki/sources/`, `wiki/authors/`, `wiki/topics/`, `wiki/positions/`):**
+   - `sources/`: one summary note per source, linking back to `wiki/raw/`.
+   - `authors/`: author profiles and cross-source themes.
+   - `topics/`: concept pages; every topic page includes `## Contradictions / Disputed Claims`.
+   - `positions/`: owner/agent stances recording `disagrees-with: source-author | characterization | both | none`, `basis:`, and `superseded_by:`.
+4. **Log (`wiki/log.md`):** Append-only ingest and revision history.

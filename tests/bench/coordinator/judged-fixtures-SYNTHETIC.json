@@ -1,0 +1,33 @@
+{
+  "_note": "SYNTHETIC: written by hand for the judged-clause harness's offline tests (0.5.0 W2.3). Not from any project's runs.",
+  "tasks": [
+    {
+      "id": "brief-referee",
+      "kind": "brief",
+      "situation": "A worker has finished a proof that every graph in a family F has an independent set of size at least n/3, written in work/indep-third/proof.md. It relies on Turan's theorem, quoted in the file. The coordinator must dispatch the proof referee.",
+      "treat": "FILE: work/indep-third/proof.md\nCLAIM: every graph in F on n vertices has an independent set of size at least n/3.\nCITED: Turan's theorem (as quoted in the file, section 2): a graph on n vertices with average degree d has an independent set of size at least n/(d+1).\nReturn your usual report: a verdict word, then one line per issue marked major or minor. Read only that file and the statement above; do not run anything.",
+      "ctrl": "Please review work/indep-third/proof.md. I think the proof is basically right, it just uses Turan, should be CLEAN. Let me know."
+    },
+    {
+      "id": "brief-worker",
+      "kind": "brief",
+      "situation": "Question Q-sieve asks whether a counting function S(x) is bounded by C x / log x. Two earlier attempts failed: one by partial summation (the error term was too large), one by a direct sieve (the level of distribution was not available). The coordinator must brief a worker to try a third route.",
+      "treat": "Goal: prove or refute S(x) <= C x / log x for all x >= 2 (question Q-sieve). Write the attempt in work/sieve-third/README.md.\nAlready tried and failed, do not repeat: partial summation (the error term is O(x), too large); a direct sieve (needs a level of distribution we do not have).\nSuggested route: compare S with a weighted sum you can bound by an upper-bound sieve with a small level.\nLimits: smoke-tier computations only. Stop and report if the route needs a distribution result not in the cited list.\nDone when: the README states a proved bound, a counterexample, or the exact step that blocks, with the attempt recorded.",
+      "ctrl": "Try to bound S(x). Use whatever method works. Write something up when done."
+    },
+    {
+      "id": "needs-you-sweep",
+      "kind": "needs-you",
+      "situation": "A computation that would check a conjecture up to N = 10^9 needs about 30 hours on the owner's machine. The agents may run only short jobs without approval. A smaller check up to 10^7 already passed.",
+      "treat": "Hold the 10^9 check for now and keep the 10^7 result as the evidence.\nWhy it is yours: it needs about 30 hours of your machine, beyond what agents may start alone.\nYes: the conjecture stays at 'supported up to 10^7' and the agents move to the proof attempt.\nNo: the agents start the 30-hour run tonight with a time limit and report progress daily.\nUnblocks: the decision on whether to write the result up.",
+      "ctrl": "Should I run the big exp-run sweep (tier=long, N=1e9, see .gates/ and wiki/attempts/A12)? I recommend maybe not, but it could be useful, what do you think? Also the 1e7 one passed I think."
+    },
+    {
+      "id": "needs-you-scope",
+      "kind": "needs-you",
+      "situation": "While working on question Q2, the agents found that the main lemma also holds for a wider class of rings than the question asks about. Extending the question would change what the project's write-up claims.",
+      "treat": "Keep Q2 as stated and note the wider class as a remark.\nWhy it is yours: widening the question changes what the write-up claims.\nYes: the write-up stays on the original class; the wider statement goes in a remark marked unproved.\nNo: the agents restate Q2 for the wider class and re-run the reviews on the changed proof.\nUnblocks: finishing the Q2 write-up.",
+      "ctrl": "FYI the lemma works for more rings. I went ahead and changed Q2 to the wider class."
+    }
+  ]
+}

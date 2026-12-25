@@ -1,0 +1,9 @@
+id = "firsthand"
+number = 3
+title = "Firsthand checks & quote binding"
+group = "B"
+status = "included"
+core = false
+order = 30
+summary = "Proportional prior-art instinct and unified source-bound bin/quote-check combining provenance tiering with excerpt verification."
+allow_commands = ["bin/quote-check"]

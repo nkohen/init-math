@@ -25,10 +25,13 @@ Start with the page for what you want to do.
 
 **Changing init-math**
 
-- [ARCHITECTURE.md](ARCHITECTURE.md): how the interview, the answers file, the renderer and
-  the harness adapters fit together, and the rules that hold for everything generated.
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the interview, the answers file, the `init-project`
+  base + math overlay (`git subtree`), the renderer facade, and the harness adapters fit
+  together, and the rules that hold for everything generated.
 - [AUTHORING-MODULES.md](AUTHORING-MODULES.md): the format of a module, the template
   language, and the checks a module must pass.
+- [MIGRATION-WIKI.md](MIGRATION-WIKI.md): migrating `04-literature` (`concepts/`, `references/`)
+  onto `init-project`'s 3-layer `wiki/` if a project opts to adopt it.
 - [TESTING.md](TESTING.md): the test suite, the behavioral scenarios, the reviewer
   bench, which measures whether a reviewer catches real errors, and the telemetry kit for a
   user's Codex session export.

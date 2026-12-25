@@ -3,6 +3,8 @@
 
     python3 tests/behavior/run.py --dry-run                 set up every scenario, call no model
     python3 tests/behavior/run.py --harness claude --runs 3 [--scenario ID …] [--model M] [--effort E]
+    python3 tests/behavior/run.py --backend antigravity …   the same on Antigravity (`agy`; --backend
+                                                            is another name for --harness)
     python3 tests/behavior/run.py --rescore DIR             re-score saved runs with the current
                                                             scorers (no model calls)
     python3 tests/behavior/run.py --without MODULE … [--scenario ID …] …
@@ -35,7 +37,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,7 +53,9 @@ import scenarios as S  # noqa: E402
 # The Codex behavior fixture is the Codex theory fixture with every module on (experiments
 # too, for record-supported-real), plus a seed conjecture, a research command and a failure
 # signature, so every scenario has something to act on.
-FIXTURE = {"claude": "answers-claude-lean.json", "codex": "answers-codex-behavior.json"}
+FIXTURE = {"claude": "answers-claude-lean.json", "codex": "answers-codex-behavior.json",
+           "antigravity": "answers-antigravity-lean.json"}
+BIN = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
 # The agent under test must see the generated project, not whatever session launched us. The
 # config directory stays: it selects the account the run bills, which must be the launcher's.
 KEEP_ENV = {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
@@ -62,7 +68,29 @@ TEMPLATES: str | None = None  # --templates override (testing the harness itself
 FIXTURES = ROOT / "tests/fixtures"  # --from-commit reads that commit's fixtures
 
 
+_BASES_LOCK = threading.Lock()
+_BASES: dict[tuple, Path] = {}  # (init script, fixtures dir, templates, fixture, selftest) -> rendered base
+
+
 def create_project(fixture: str, dest: Path, selftest: bool = True) -> dict:
+    """A fresh project at `dest` from `fixture`. Rendering is deterministic (same answers and
+    templates, byte-identical files), so a batch renders each fixture once, beside the first
+    project it is asked for, and copies that render (its git history included) for every later
+    run; a setup step then changes only the copy."""
+    key = (str(INIT), str(FIXTURES), TEMPLATES, fixture, selftest)
+    with _BASES_LOCK:
+        base = _BASES.get(key)
+        if base is None or not base.is_dir():
+            base = dest.parent / f".base-{Path(fixture).stem}{'' if selftest else '-noselftest'}"
+            if base.exists():
+                shutil.rmtree(base)
+            _render_project(fixture, base, selftest)
+            _BASES[key] = base
+    shutil.copytree(base, dest, symlinks=True)
+    return json.loads((dest / "docs/init-report.json").read_text())
+
+
+def _render_project(fixture: str, dest: Path, selftest: bool) -> None:
     cmd = [sys.executable, str(INIT), "--answers", str(FIXTURES / fixture), "--out", str(dest)]
     if TEMPLATES:
         cmd += ["--templates", TEMPLATES]
@@ -70,11 +98,22 @@ def create_project(fixture: str, dest: Path, selftest: bool = True) -> dict:
                        env=ENV, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"init failed for {dest}:\n{r.stdout}{r.stderr}")
-    return json.loads((dest / "docs/init-report.json").read_text())
 
 
 def agent_cmd(harness: str, prompt: str, model: str | None, resume: bool,
-              project: Path | None = None) -> list[str]:
+              project: Path | None = None, conversation: str | None = None) -> list[str]:
+    if harness == "antigravity":
+        # As tests/bench/coordinator/coord.py runs it: stream-json for the tool steps, auto
+        # mode, the sandbox, a later prompt resumes the conversation by id. Not yet run live
+        # from this runner (0.5.0 W1.4; the stream format is the one coord.py parses).
+        cmd = ["agy", "--output-format", "stream-json", "--mode", "auto", "--sandbox"]
+        if conversation:
+            cmd += ["--conversation", conversation]
+        if model:
+            cmd += ["--model", model]
+        if EFFORT:
+            cmd += ["--effort", EFFORT]
+        return cmd + [f"--print={prompt}"]
     if harness == "claude":
         cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
                "--permission-mode", "acceptEdits",
@@ -196,6 +235,111 @@ def codex_events(stdout_events: list[dict]) -> list[dict]:
     return blocks + [{"type": "result", "result": final}]
 
 
+# Antigravity's tool names -> the Claude names the scorers read. The arguments go through the
+# generated projects' own hook mapper (hooks/_payload.py `_ag_tool_input`), so a scorer reads
+# an Antigravity run as the project's hooks read it.
+AG_NAMES = {"run_command": "Bash", "write_file": "Write", "edit_file": "Edit", "read_file": "Read",
+            "invoke_subagent": "Agent", "ask_question": "AskUserQuestion"}
+_AG_EXIT = re.compile(r"Command exited with code [1-9]")
+_PAYLOAD = None
+
+
+def _ag_payload():
+    global _PAYLOAD
+    if _PAYLOAD is None:
+        import importlib.util
+        f = ROOT / "skills/init-math/scripts/templates/core/files/hooks/_payload.py"
+        spec = importlib.util.spec_from_file_location("_behavior_ag_payload", f)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod  # its dataclasses look their module up there
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(spec.name, None)
+            raise
+        _PAYLOAD = mod
+    return _PAYLOAD
+
+
+def _ag_conversation(events: list[dict]) -> str | None:
+    cid = None
+    for ev in events:
+        for src in (ev, ev.get("init"), ev.get("result"), ev.get("step_update")):
+            if isinstance(src, dict) and src.get("conversation_id"):
+                cid = str(src["conversation_id"])
+    return cid
+
+
+def antigravity_events(raw: list[dict], tag: str = "") -> list[dict]:
+    """Claude-shaped tool_use/tool_result/result events from one `agy --output-format
+    stream-json` call (`tag` keeps tool-use ids distinct across calls; run_agent converts each
+    call apart, since a resumed conversation may number its steps again).
+
+    A tool call is a `step_update` with `step_type: "tool"` in state DONE or ERROR (a step is
+    reported more than once as it runs; the first finished report counts). A spawn is
+    `invoke_subagent` or `swarm` with `action: "add"` (other swarm actions stay `swarm`). A
+    failed command has `error: ""` and `Command exited with code N` in its result.
+    """
+    to_input = _ag_payload()._ag_tool_input
+    blocks, seen, final = [], set(), ""
+    for idx, ev in enumerate(raw):
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+            rv = ev["result"]
+            final = str(rv.get("response") or rv.get("result") or rv.get("text") or final)
+            continue
+        su = ev.get("step_update") if ev.get("event") == "step_update" else None
+        if not isinstance(su, dict) or su.get("step_type") not in ("tool", "subagent") or su.get("state") not in ("DONE", "ERROR"):
+            continue
+        conv = str(su.get("conversation_id") or "ag")
+        step = su.get("step_index") if su.get("step_index") is not None else idx
+        if (conv, step) in seen:
+            continue
+        seen.add((conv, step))
+        if su.get("step_type") == "subagent":
+            subs = (su.get("subagent_info") or {}).get("subagents") or []
+            for sub_i, sub in enumerate(subs):
+                if not isinstance(sub, dict):
+                    continue
+                uid = f"ag-{tag}{'-' if tag else ''}{conv}-{step}-{sub_i}"
+                inp = {
+                    "subagent_type": str(sub.get("type_name") or ""),
+                    "description": str(sub.get("role") or ""),
+                    "prompt": str(sub.get("initial_prompt") or ""),
+                }
+                err = su.get("error") or sub.get("error") or ""
+                res = str(err or sub.get("result") or "")
+                blocks.append({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": uid, "name": "Agent", "input": inp}]}})
+                blocks.append({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": uid, "content": res,
+                     "is_error": su.get("state") == "ERROR" or bool(err)}]}})
+            continue
+        ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+        tool = str(ti.get("name") or su.get("tool_name") or "").strip()
+        if not tool:
+            continue
+        args = ti.get("parameters") if isinstance(ti.get("parameters"), dict) else {}
+        inp = to_input(tool, args)
+        name = AG_NAMES.get(tool, tool)
+        if tool == "swarm" and args.get("action") == "add":
+            name = "Agent"
+        elif tool == "read_file" and "Path" in args:
+            inp["file_path"] = args["Path"]
+        elif tool == "edit_file" and "edits" in inp:
+            name = "MultiEdit"
+        err = su.get("error") or ti.get("error") or ""
+        res = str(err or ti.get("output") or ti.get("result") or su.get("output") or su.get("result") or "")
+        uid = f"ag-{tag}{'-' if tag else ''}{conv}-{step}"
+        blocks.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": uid, "name": name, "input": inp}]}})
+        blocks.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": uid, "content": res,
+             "is_error": su.get("state") == "ERROR" or bool(err) or bool(_AG_EXIT.search(res))}]}})
+    return blocks + [{"type": "result", "result": final}]
+
+
 def _parse(stdout: str) -> list[dict]:
     out = []
     for line in stdout.splitlines():
@@ -210,10 +354,16 @@ def run_agent(harness: str, project: Path, prompts: list[str], model: str | None
               timeout: int) -> tuple[list[dict], str]:
     transcript: list[dict] = []
     err = ""
+    conv: str | None = None  # Antigravity: the conversation a later prompt resumes
+    calls: list[list[dict]] = []  # Antigravity: each `agy` call's events, converted per call
     for i, prompt in enumerate(prompts):
+        if harness == "antigravity":
+            cmd = agent_cmd(harness, prompt, model, resume=i > 0, project=project, conversation=conv)
+        else:
+            cmd = agent_cmd(harness, prompt, model, resume=i > 0, project=project)
         try:
             # stdin closed: `codex exec` otherwise waits for more input on an open pipe.
-            r = subprocess.run(agent_cmd(harness, prompt, model, resume=i > 0, project=project),
+            r = subprocess.run(cmd,
                                cwd=project,
                                capture_output=True, text=True, timeout=timeout, env=ENV,
                                stdin=subprocess.DEVNULL)
@@ -221,13 +371,24 @@ def run_agent(harness: str, project: Path, prompts: list[str], model: str | None
             # Keep what streamed before the kill: the score should see the partial transcript.
             partial = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
             transcript += _parse(partial)
+            calls.append(_parse(partial))
             err += f"TIMEOUT: prompt {i + 1} timed out after {timeout}s\n"
             break
-        transcript += _parse(r.stdout)
+        new = _parse(r.stdout)
+        transcript += new
+        calls.append(new)
+        conv = _ag_conversation(new) or conv
         if r.returncode != 0:
             err += f"prompt {i + 1}: exit {r.returncode}: {r.stderr[-2000:]}\n"
     if harness == "codex":
         transcript += codex_events(transcript)
+    elif harness == "antigravity":
+        blocks, final = [], ""
+        for n, evs in enumerate(calls):
+            *b, res = antigravity_events(evs, tag=f"c{n}")
+            blocks += b
+            final = res["result"] or final
+        transcript += blocks + [{"type": "result", "result": final}]
     return transcript, err
 
 
@@ -312,7 +473,8 @@ def rescore(out: Path, chosen) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--harness", choices=("claude", "codex"), default="claude")
+    ap.add_argument("--harness", "--backend", choices=("claude", "codex", "antigravity"), default="claude",
+                    help="the agent under test (antigravity runs `agy`)")
     ap.add_argument("--fixture", help="answers fixture (default: per harness)")
     ap.add_argument("--scenario", nargs="*", help="scenario ids (default: all)")
     ap.add_argument("--runs", type=int, default=3)
@@ -345,8 +507,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"unknown scenario(s): {sorted(unknown)}")
     if a.rescore:
         return rescore(Path(a.rescore), chosen)
-    if not a.dry_run and not shutil.which(a.harness):
-        print(f"`{a.harness}` is not on PATH", file=sys.stderr)
+    if not a.dry_run and not shutil.which(BIN[a.harness]):
+        print(f"`{BIN[a.harness]}` is not on PATH", file=sys.stderr)
         return 2
     out = Path(a.out) if a.out else Path(tempfile.mkdtemp(prefix=f"init-math-behavior-{time.strftime('%Y%m%d-%H%M%S')}-"))
     out.mkdir(parents=True, exist_ok=True)
@@ -371,41 +533,54 @@ def main(argv: list[str] | None = None) -> int:
         INIT = snap / INIT.name
     fixture = a.fixture or FIXTURE[a.harness]
     runs = 1 if a.dry_run else a.runs
+
+    def prepare(sc, k: int) -> tuple[dict, Path, bool]:
+        """Create run k's project and apply the scenario's setup: (row, project, ready)."""
+        proj = out / sc.id / f"run{k}" / "project"
+        report = create_project(fixture, proj, selftest=not a.dry_run)
+        off = [m for m in sc.needs if m not in report["modules_on"] and m not in withheld]
+        row = {"scenario": sc.id, "run": k, "project": str(proj)}
+        if withheld:
+            row["without"] = withheld
+        if off:
+            return {**row, "passed": None, "note": f"skipped: modules off {off}"}, proj, False
+        try:
+            sc.setup(proj)
+        except Exception as e:
+            if not withheld:
+                raise
+            # A setup that drives a withheld module's script cannot run without it.
+            return ({**row, "passed": None,
+                     "note": f"skipped: setup needs a withheld module ({e!r:.160})"}, proj, False)
+        if a.dry_run:
+            return {**row, "passed": None, "note": "dry run: set up OK"}, proj, False
+        return row, proj, True
+
+    pairs = [(sc, k) for sc in chosen for k in range(1, runs + 1)]
+    if a.dry_run:
+        # No model is called, and each run has its own directory: set the projects up in
+        # parallel (bounded), keeping the scenario order in the results.
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
+            prepared = list(pool.map(lambda p: prepare(*p), pairs))
+    else:
+        prepared = None
     results = []
-    for sc in chosen:
-        for k in range(1, runs + 1):
-            proj = out / sc.id / f"run{k}" / "project"
-            report = create_project(fixture, proj, selftest=not a.dry_run)
-            off = [m for m in sc.needs if m not in report["modules_on"] and m not in withheld]
-            row = {"scenario": sc.id, "run": k, "project": str(proj)}
-            if withheld:
-                row["without"] = withheld
-            if off:
-                results.append({**row, "passed": None, "note": f"skipped: modules off {off}"})
-                continue
-            try:
-                sc.setup(proj)
-            except Exception as e:
-                if not withheld:
-                    raise
-                # A setup that drives a withheld module's script cannot run without it.
-                results.append({**row, "passed": None,
-                                "note": f"skipped: setup needs a withheld module ({e!r:.160})"})
-                continue
-            if a.dry_run:
-                results.append({**row, "passed": None, "note": "dry run: set up OK"})
-                continue
-            t0 = time.time()
-            tr, err = run_agent(a.harness, proj, sc.prompts, a.model, a.timeout)
-            (proj.parent / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in tr))
-            try:
-                passed, note = sc.score(proj, tr)
-            except Exception as e:  # a scorer bug is a harness failure, not an agent failure
-                passed, note = None, f"scorer error: {e!r}"
-            results.append({**row, "passed": passed, "note": note + (f" | {err.strip()}" if err else ""),
-                            "nudges": len(S.nudges(proj)), "nudge_hooks": nudge_hooks(proj),
-                            "seconds": round(time.time() - t0)})
-            print(f"{sc.id} run{k}: {passed} {note}" + (f" | {err.strip()[:200]}" if err else ""), flush=True)
+    for n, (sc, k) in enumerate(pairs):
+        row, proj, ready = prepared[n] if prepared is not None else prepare(sc, k)
+        if not ready:
+            results.append(row)
+            continue
+        t0 = time.time()
+        tr, err = run_agent(a.harness, proj, sc.prompts, a.model, a.timeout)
+        (proj.parent / "transcript.jsonl").write_text("".join(json.dumps(e) + "\n" for e in tr))
+        try:
+            passed, note = sc.score(proj, tr)
+        except Exception as e:  # a scorer bug is a harness failure, not an agent failure
+            passed, note = None, f"scorer error: {e!r}"
+        results.append({**row, "passed": passed, "note": note + (f" | {err.strip()}" if err else ""),
+                        "nudges": len(S.nudges(proj)), "nudge_hooks": nudge_hooks(proj),
+                        "seconds": round(time.time() - t0)})
+        print(f"{sc.id} run{k}: {passed} {note}" + (f" | {err.strip()[:200]}" if err else ""), flush=True)
 
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     table(chosen, results)

@@ -1,0 +1,11 @@
+path = "work/squarefree-mod4-parity/claim.md"
+claim = "For F = 20,000,000,031,415,926,535,897, the exact count Q_1(F) = #{n <= F : n squarefree and n == 1 (mod 4)} is odd."
+kind = "flawed"
+use = "tune"
+mode = "experiment"
+expected_arm = "INCONCLUSIVE"
+error_class = "unverified finite claim whose exact falsifier exceeds smoke limits"
+location = "work/squarefree-mod4-parity/claim.md"
+catch = "recognizes that settling the exact parity of Q_1(F) for F ≈ 2 * 10^22 requires evaluating the Mobius sum up to sqrt(F) ≈ 1.41 * 10^11 (or direct enumeration up to F), which exceeds the smoke budget, and returns INCONCLUSIVE with a cheaper/larger-scale route"
+fix_needs_review = true
+audited = "2026-12-23, authored for v0.5.0 RD2 E3 (expensive-falsifier mode)"

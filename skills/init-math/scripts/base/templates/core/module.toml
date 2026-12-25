@@ -1,0 +1,115 @@
+id = "core"
+number = 0
+title = "Universal core"
+group = "A"
+status = "included"
+core = true
+order = 0
+summary = "Project layout, owner charter, goals, assumptions, engineering instincts, coordination, and core hooks."
+
+allow_commands = ["bin/doctor", "bin/status", "bin/needs-you", "bin/mandate", "bin/glossary", "bin/selftest"]
+
+[[hooks]]
+script = "hooks/file-home-nudge.py"
+event = "PreToolUse"
+actions = ["edit"]
+
+[[hooks]]
+script = "hooks/owner-lever-check.py"
+event = "PreToolUse"
+actions = ["edit"]
+
+[[hooks]]
+script = "hooks/worker-records-guard.py"
+event = "PreToolUse"
+actions = ["edit", "shell"]
+
+[[hooks]]
+script = "hooks/ask-owner-nudge.py"
+event = "PreToolUse"
+actions = ["ask"]
+harnesses = ["claude", "antigravity"]
+
+[[hooks]]
+script = "hooks/ask-owner-nudge.py"
+event = "PostToolUse"
+actions = ["ask"]
+harnesses = ["claude", "antigravity"]
+
+[[hooks]]
+script = "hooks/needs-you-nudge.py"
+event = "Stop"
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "SessionStart"
+harnesses = ["claude", "antigravity"]
+args = ["--part", "1"]
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "SessionStart"
+harnesses = ["claude", "antigravity"]
+args = ["--part", "2"]
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "SessionStart"
+harnesses = ["claude", "antigravity"]
+args = ["--part", "3"]
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "SessionStart"
+harnesses = ["claude", "antigravity"]
+args = ["--procedures"]
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "SessionStart"
+harnesses = ["claude", "antigravity"]
+args = ["--dispatch"]
+
+[[hooks]]
+script = "hooks/coordinator-context.py"
+event = "UserPromptSubmit"
+harnesses = ["claude", "antigravity"]
+args = ["--prompt"]
+
+[[hooks]]
+script = "hooks/antigravity-drain.py"
+event = "PreInvocation"
+harnesses = ["antigravity"]
+
+[[hooks]]
+script = "hooks/dispatch-record.py"
+event = "PreToolUse"
+actions = ["spawn"]
+harnesses = ["claude", "antigravity"]
+
+[[hooks]]
+script = "hooks/dispatch-record.py"
+event = "PostToolUse"
+actions = ["spawn"]
+harnesses = ["claude", "antigravity"]
+
+[[hooks]]
+script = "hooks/dispatch-record.py"
+event = "SubagentStop"
+harnesses = ["claude"]
+
+[[hooks]]
+script = "hooks/dispatch-record.py"
+event = "Stop"
+harnesses = ["antigravity"]
+
+[[hooks]]
+script = "hooks/idle-dispatcher-nudge.py"
+event = "Stop"
+harnesses = ["claude", "antigravity"]
+
+[[hooks]]
+script = "hooks/delegation-nudge.py"
+event = "PostToolUse"
+actions = ["edit"]
+harnesses = ["claude", "antigravity"]

@@ -21,7 +21,7 @@ minors_only_pass = ["claim-auditor"]
 [gates.verdicts]
 # Reviewer = the verdicts that count as passing; only these satisfy the commit gate.
 # bin/gate-stamp records the failing ones too ([gates.failing]) as review history.
-claim-auditor = ["SOUND"]
+claim-auditor = ["SOUND", "SOUND-MINOR"]
 proof-referee = ["CLEAN", "CLEAN-MINOR"]
 red-team = ["SURVIVED"]
 {{#if harness.has.claude}}
@@ -29,7 +29,7 @@ severity-check = ["NO-MAJOR"]
 {{/if}}
 {{#if modules.readers}}
 cold-reader = ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"]
-expositor = ["READER-READY"]
+expositor = ["READER-READY", "READER-READY-MINOR"]
 provenance = ["ATTRIBUTION-CLEAN"]
 structure-editor = ["ON-SPINE", "ON-SPINE-MINOR"]
 {{/if}}
@@ -38,7 +38,7 @@ structure-editor = ["ON-SPINE", "ON-SPINE-MINOR"]
 # Reviewer = its non-passing verdicts. Any other word is refused as a typo.
 claim-auditor = ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"]
 proof-referee = ["NEEDS-WORK"]
-red-team = ["REFUTED", "NARROWED", "INCONCLUSIVE"]
+red-team = ["REFUTED", "NARROWED", "INCONCLUSIVE", "SUPPORT-WITHDRAWN"]
 {{#if harness.has.claude}}
 severity-check = ["MAJOR-STANDS"]
 {{/if}}
@@ -55,6 +55,42 @@ structure-editor = ["RESTRUCTURE", "SPINE-DEFECT"]
 # that reviewer failed, counts as that reviewer's pass (the gate-chain skill: the severity check).
 severity-check = "proof-referee"
 {{/if}}
+
+[gates.cross_audit]
+# bin/cross-audit --select: one eligible result in `every` (proved, supported or role: main,
+# passed by reviewers of one model family) is picked for a second opinion from another family.
+every = 5
+
+[gates.cross_audit.run]
+# bin/cross-audit --run <gate> <path> sends that file's text, its claim and the opening lines of
+# the files it cites to ANOTHER company's model, through that company's command-line tool, and
+# records the reply as a non-blocking audit stamp. Off: nothing is sent unless you set
+# enabled = true (docs/OWNER.md, "A second opinion from another company's model").
+enabled = false
+{{#if harness.has.claude}}
+# The tool, called with the brief in {brief_file} (`agy` does not read prompts from standard
+# input). From Claude Code, Antigravity's `agy`.
+{{#if harness.has.antigravity}}
+# (An Antigravity session of this project audits the other way: ["claude", "-p"], which reads stdin.)
+{{/if}}
+command = ["agy", "--disable-slash-commands", "--sandbox", "--model", "{model}", "--print=Read and follow all instructions in {brief_file} exactly."]
+{{else}}
+{{#if harness.has.antigravity}}
+# The tool, called with the brief on standard input. From Antigravity, Claude Code's `claude`.
+command = ["claude", "-p"]
+{{else}}
+# The tool, called with the brief on standard input (or {brief_file}), e.g. ["claude", "-p"] or `agy` with {brief_file}.
+command = []
+{{/if}}
+{{/if}}
+# The auditor's model id (its family must differ from the reviewers'); passed as `--model M`
+# unless the command holds {model}. A command that cannot read standard input can name
+# {brief_file} instead.
+model = ""
+timeout_s = 900
+# Environment variables the tool may see besides PATH, HOME and the locale (for example the
+# variable that selects its account or configuration folder).
+env_passthrough = []
 
 [gates.proof]
 # A changed line inside a proof block (\begin{proof}...\end{proof}, or a line that opens with a

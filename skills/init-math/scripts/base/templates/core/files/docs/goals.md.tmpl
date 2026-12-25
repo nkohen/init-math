@@ -1,0 +1,11 @@
+# Goals — {{project.name}}
+
+Owner-stated goals seeded at initialization. Preserved across upgrades.
+
+{{#if has.goals}}
+{{#each goals}}
+- {{.}}
+{{/each}}
+{{else}}
+- _(Add concrete project goals in {{owner}}'s words.)_
+{{/if}}

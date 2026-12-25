@@ -43,9 +43,9 @@ import tomllib  # noqa: E402  (after _payload, which re-runs an old python3)
 
 HOOK = "brief-leak-nudge"
 REVIEWERS = {"claim-auditor", "proof-referee", "red-team"}
-PASSING = ["SOUND", "CLEAN", "SURVIVED", "SELF-CONTAINED", "READER-READY", "ATTRIBUTION-CLEAN"]
+PASSING = ["SOUND", "SOUND-MINOR", "CLEAN", "SURVIVED", "SELF-CONTAINED", "READER-READY", "ATTRIBUTION-CLEAN"]
 FAILING = ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT", "NEEDS-WORK", "REFUTED", "NARROWED",
-           "INCONCLUSIVE", "NEEDS-CONTEXT", "NEEDS-CITATIONS"]
+           "INCONCLUSIVE", "SUPPORT-WITHDRAWN", "NEEDS-CONTEXT", "NEEDS-CITATIONS"]
 PHRASES = re.compile(
     r"\balready (checked|reviewed|passed|verified)\b|\bprevious (pass|round|review)\b"
     r"|\bheld up\b|\bthe (author|worker) (is confident|believes)\b", re.I)

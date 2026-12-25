@@ -1,0 +1,8 @@
+id = "program_review"
+number = 12
+title = "Program review"
+group = "E"
+status = "included"
+core = false
+order = 120
+summary = "Periodic structural and unhobbling review: audits goals, rule budgets, quote integrity, and scaffolding that can be deleted."

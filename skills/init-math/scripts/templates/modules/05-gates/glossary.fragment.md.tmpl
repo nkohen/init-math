@@ -5,7 +5,7 @@
 {{/if}}
 - **finding-bearing change**: a change that records a finding{{#if modules.conjectures}}: a conjecture status change to `weakly-supported`, `supported`, `proved`, `refuted` or `scope-tight`{{/if}}, or adding or changing a proof in a document.
 - **gate**: a review step a finding passes before it is promoted or relied on — a scan script or a reviewer agent.
-- **verdict**: a reviewer's one-word result, e.g. `SOUND`, `OVER-CLAIMED`, `CLEAN`, `CLEAN-MINOR`, `NEEDS-WORK`, `SURVIVED`, `REFUTED`, `NARROWED`, `INCONCLUSIVE`.
+- **verdict**: a reviewer's one-word result, e.g. `SOUND`, `SOUND-MINOR`, `OVER-CLAIMED`, `CLEAN`, `CLEAN-MINOR`, `NEEDS-WORK`, `SURVIVED`, `REFUTED`, `NARROWED`, `INCONCLUSIVE`, `SUPPORT-WITHDRAWN`.
 - **crux** (load-bearing step): the single condition a whole argument or proof turns on, used exactly once; the proof-referee re-derives it first and reports `CRUX-UNVERIFIED` if it cannot.
 - **proxy / target**: a cheap quantity measured in place of the quantity a claim is really about. A proxy supports a claim only where it is shown to track the target.
 - **claim-strength self-audit**: the questions an author asks before writing a status or verdict (rigorous invariant or proxy? what is the scope gap? is the sample capped?); see `docs/discipline/gate-chain.md`.

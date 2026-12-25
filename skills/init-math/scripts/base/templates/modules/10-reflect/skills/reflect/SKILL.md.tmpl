@@ -1,0 +1,14 @@
+---
+name: reflect
+description: Run a hardened 3-tier reflection pass over logged friction, failures, and feedback.
+---
+
+# Reflect
+
+Follow `docs/discipline/reflection-loop.md` and `notes/reflect-autonomy-heuristics.md`:
+
+1. Run `bin/journal --show-new` and `bin/journal --rules`.
+2. Group recurring issues; route untrusted tool-output clusters to Batched ASK.
+3. Apply at most 3 narrow AUTO prose fixes strictly inside the allowlist (`GLOSSARY.md`, `SEARCH-ALIASES.md`, `docs/discipline/*.md`, `work/TEMPLATE/*`) and pass `bin/selftest --budget --strict`.
+4. Queue Batched ASK proposals (max 3–4, including any new `hooks/selftest/test_*.py` or `skills/*/SKILL.md` edits) via `bin/journal --propose`. Use `bin/reflect-verify` when verifying owner-approved script/hook fixes.
+5. Record decisions/applications and mark reviewed via `bin/journal --mark-reviewed`.

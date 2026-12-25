@@ -78,9 +78,9 @@ one on request.
    a Lake project) before the read-back; `modules_off_why` explains every module that is
    off, for your read-back line.
 6. **Read back** as in questions.md section 5, and get an explicit go-ahead. If they change
-   something, update answers.json and check again. When running in Claude Code or
-   Antigravity, you can also ask whether they want dual support (`claude` + `antigravity`)
-   in the read-back (if they ask for `codex` + `antigravity`, say it is deferred for now).
+   something, update answers.json and check again. When running in Claude Code, Codex, or
+   Antigravity, you can also ask whether they want dual support (`claude` + `antigravity`,
+   `claude` + `codex`, or `codex` + `antigravity`) in the read-back.
    On Codex, state the network line as written there (agents can reach any website; files
    stay write-limited to the project), so a no is easy to give. On Antigravity, note that
    its terminal sandbox blocks network access by default (commands needing network ask for
@@ -114,5 +114,8 @@ one on request.
 - Only the owner makes a question `active`. In the interview, ask which ONE seeded question
   to start on and recommend one, but the pick is theirs, and "none" is allowed. Never choose
   for them, and never activate more than the one they name; the rest are written `proposed`.
+- If the person mentions tool version commands or cache key columns (`Q4`), record optional
+  `stack.version_cmds` and `cache.key_columns`; if they give known results (`Q5`), record
+  optional `seeds.known_results` (unsourced entries stay under `## Seeds to verify`).
 - If the person wants something init-math cannot do (another harness, a module marked
   "not available"), say so plainly and continue without it.

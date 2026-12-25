@@ -1,0 +1,21 @@
+---
+object: {{item.object}}
+ids: none
+---
+# {{item.id}}: {{item.object}}
+
+Seeded at project initialization.{{#if item.scope}} Scope: {{item.scope}}.{{/if}}
+
+## Results
+
+(None verified firsthand yet. Move a seed up here once its statement is read in a source.)
+
+## Seeds to verify
+
+- {{item.statement}}{{#if item.source}} (source to check: {{item.source}}){{/if}}{{#if item.note}} — {{item.note}}{{/if}} (seeded {{project.init_date}})
+{{#if modules.conjectures}}
+
+## Conjecture seeds
+
+- (None yet.)
+{{/if}}

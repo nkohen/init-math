@@ -1,0 +1,8 @@
+id = "tiers"
+number = 6
+title = "Model tiers"
+group = "D"
+status = "included"
+core = false
+order = 60
+summary = "Cheapest-passing-model policy with tested fallbacks, worker/fix-worker agents, and minimal delegation discipline."

@@ -1,0 +1,7 @@
+# Coordination
+
+- Keep durable state in files and git, not in conversation memory.
+- Delegate with a bounded brief (target files, constraints, acceptance check) that fits the agent's tools: read-only reviewers answer inline; `web-reader` cannot `Read`, so paste its inputs inline and assign a fresh filename per pass.
+- Scope parallel workers' verification checks to their own files (run shared cross-repo checks after all workers finish).
+- Workers return findings and proposed edits; the coordinator owns record files (`.gates/`, `docs/design/owner/`, and any `[records] protected_dirs`).
+- Do not modify files in another active session's work folder without noting it.

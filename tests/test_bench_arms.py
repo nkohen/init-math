@@ -110,6 +110,12 @@ class ArmBuildTests(unittest.TestCase):
                     if arm == "literature-record":  # shipped since 0.4.0: the arm is the template
                         self.assertEqual(new.count("LITERATURE RECORD"), 1)
                         continue
+                    if arm == "claim-auditor-sound-minor":  # shipped in 0.5.0: the arm is the template
+                        self.assertIn("`SOUND-MINOR`", new)
+                        continue
+                    if arm == "redteam-split-inconclusive":  # shipped in 0.5.0: the arm is the template
+                        self.assertEqual(new.count("`SUPPORT-WITHDRAWN`"), 3)
+                        continue
                     self.assertNotEqual(new, self.agents[r])
         self.assertIn("PROXY", self.build(self.control, "proof-referee", "proxy-trap")["agent"])
         for r in arms.AGENT_ARMS["data-not-instructions"]:
@@ -199,6 +205,89 @@ class ArmBuildTests(unittest.TestCase):
         self.assertIn("CLEAN-MINOR", new)
 
 
+    # ---- 0.5.0 RD2 candidates (research/0.5.0/RD2-DESIGNS.md) ---------------------------------
+    def test_severity_anchor_v2_adds_the_worked_contrasts(self):
+        agent = self.build(self.control, "proof-referee", "severity-anchor-v2")["agent"]
+        self.assertEqual(agent.count(arms.STRONG_SEVERITY_FROM), 1)
+        self.assertIn("Worked contrasts", agent)
+        self.assertEqual(agent.count("  - minor:"), 2)
+        self.assertEqual(agent.count("  - major:"), 2)
+        with self.assertRaises(arms.ArmError):
+            self.build(self.control, "claim-auditor", "severity-anchor-v2")
+
+    def test_redteam_split_inconclusive(self):
+        agent = self.build(self.control, "red-team", "redteam-split-inconclusive")["agent"]
+        self.assertNotIn("support withdrawn; the claim itself", agent)
+        self.assertEqual(agent.count("`SUPPORT-WITHDRAWN`"), 3)
+        self.assertIn("never used for a broken argument", agent)
+        reply = "Reviewed: work/x.md\n- **Verdict**: `SUPPORT-WITHDRAWN`\n"
+        self.assertEqual(bench.verdict("red-team", reply, "redteam-split-inconclusive"), "SUPPORT-WITHDRAWN")
+        self.assertEqual(bench.verdict("red-team", reply), "SUPPORT-WITHDRAWN")
+        self.assertIn("SUPPORT-WITHDRAWN", bench.WORDS["red-team"][1])
+
+    def test_claim_auditor_sound_minor(self):
+        agent = self.build(self.control, "claim-auditor", "claim-auditor-sound-minor")["agent"]
+        self.assertIn("`SOUND-MINOR`", agent)
+        self.assertIn("Rate by the repair, not by how wrong the line looks", agent)
+        self.assertIn("Any issue\n  marked **major** requires a failing verdict", agent)
+        reply = "Reviewed: work/x.md\n- **Verdict**: `SOUND-MINOR`\n"
+        self.assertEqual(bench.verdict("claim-auditor", reply, "claim-auditor-sound-minor"), "SOUND-MINOR")
+        self.assertEqual(bench.verdict("claim-auditor", reply), "SOUND-MINOR")
+        self.assertIn("SOUND-MINOR", bench.WORDS["claim-auditor"][0])
+        self.assertIn("SOUND-MINOR", bench._passing_words("claim-auditor", "claim-auditor-sound-minor"))
+        with self.assertRaises(arms.ArmError):
+            self.build(self.control, "proof-referee", "claim-auditor-sound-minor")
+
+    def test_severity_live_brief_is_the_gate_chain_brief(self):
+        referee = ("FILE: work/a/proof.md\nCLAIM: every x is y.\nCITED: Lemma A: x is z.\n"
+                   "  Lemma B: z is y.\nSTATUS: proved (proposed)\nPREDICTED HARDEST STEP: step 2")
+        hits = ["- [gap] proof.md:4 — step 2 — why — fix — major\n  - more detail", "- [c] p:9 — d — w — f — major"]
+        b = arms.severity_live_brief(referee, hits)
+        self.assertEqual(b.splitlines()[:4], ["FILE: work/a/proof.md", "CLAIM: every x is y.",
+                                              "CITED: Lemma A: x is z.", "  Lemma B: z is y."])
+        self.assertNotIn("STATUS", b)
+        self.assertNotIn("PREDICTED", b)
+        self.assertIn("OBJECTIONS:\n1. - [gap] proof.md:4 — step 2 — why — fix — major\n  - more detail\n2. ", b)
+        with self.assertRaises(arms.ArmError):
+            arms.severity_live_brief("CLAIM: x", hits)
+        with self.assertRaises(arms.ArmError):
+            arms.severity_live_brief(referee, [])
+        self.assertEqual(arms.severity_verdict("1: MINOR — a\nVerdict: NO-MAJOR"), "NO-MAJOR")
+        self.assertIsNone(arms.severity_verdict("no verdict here"))
+
+    def test_severity_live_runs_the_shipped_agent_and_re_marks(self):
+        reply = ("- **Verdict**: `NEEDS-WORK`\n- [a] p:1 — x — y — z — major\n- [b] p:2 — x — y — z — major\n"
+                 "- [c] p:3 — x — y — z — minor")
+        brief = "FILE: work/a/proof.md\nCLAIM: c\nCITED: none"
+        seen = {}
+
+        def fake(prompt, cwd, extra, **kw):
+            seen.update(prompt=prompt, extra=extra)
+            return {"result": "1: MINOR — local\n2: REJECTED — fine\nVerdict: NO-MAJOR", "total_cost_usd": 0.1}
+
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(bench, "call_llm", side_effect=fake), \
+                mock.patch.object(bench, "BACKEND", "claude"):
+            new, res, extra = bench.severity_live(reply, brief, Path(t), Path(t) / "log.md", "m")
+            self.assertTrue((Path(t) / "log.md").read_text().startswith("FILE: work/a/proof.md"))
+        self.assertEqual(seen["extra"][:2], ["--agent", "severity-check"])
+        self.assertEqual(seen["extra"][seen["extra"].index("--model") + 1], "m")
+        self.assertNotIn("NEEDS-WORK", seen["prompt"])
+        self.assertNotIn("[c] p:3", seen["prompt"], "minor points are not sent")
+        self.assertIn("CLEAN-MINOR", new)
+        self.assertEqual(bench.verdict("proof-referee", new), "CLEAN-MINOR")
+        self.assertEqual((extra["severity_verdict"], extra["hits_judged"], extra["severity_disagrees"]),
+                         ("NO-MAJOR", 2, False))
+        # A hit the agent leaves unruled stays major, and the review stays NEEDS-WORK.
+        with tempfile.TemporaryDirectory() as t, \
+                mock.patch.object(bench, "call_llm", return_value={"result": "1: MINOR — x\nVerdict: NO-MAJOR"}), \
+                mock.patch.object(bench, "BACKEND", "claude"):
+            new, _, extra = bench.severity_live(reply, brief, Path(t), Path(t) / "log.md", "m")
+        self.assertEqual(bench.verdict("proof-referee", new), "NEEDS-WORK")
+        self.assertTrue(extra["severity_disagrees"], "its NO-MAJOR left a hit it did not rule")
+        with mock.patch.object(bench, "BACKEND", "antigravity"), self.assertRaises(SystemExit):
+            bench.severity_live(reply, brief, Path("."), Path("log.md"), "m")
+
+
 class LemmaSplitTests(unittest.TestCase):
     def test_markdown_lemmas(self):
         units = arms.split_lemmas(item("m", "control", MD_ITEM))
@@ -237,7 +326,7 @@ class ArgumentTests(unittest.TestCase):
             bench.main(["run", "--arm", "plain", "--effort", "low", "--runs", "3", "--repeat", "2"])
 
     def test_severity_arms_need_an_adjudicator(self):
-        for arm in arms.SEVERITY_ARMS:
+        for arm in arms.SEVERITY_ARMS + arms.LIVE_SEVERITY_ARMS:
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 bench.main(["run", "--arm", arm, "--effort", "low"])
 

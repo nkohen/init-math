@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Check local Markdown links across docs/, wiki/, work/, and notes/.
+
+Ignores links inside fenced code blocks and inline backtick code spans so placeholder
+syntax (e.g. `[<stem>](<stem>.md)`) never false-fires.
+
+selftest: yes
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
+SCAN_DIRS = ("docs", "wiki", "work", "notes")
+
+
+def _strip_code(txt: str) -> str:
+    txt = FENCE_RE.sub("", txt)
+    return INLINE_CODE_RE.sub("", txt)
+
+
+def check_links(root: Path) -> list[str]:
+    bad: list[str] = []
+    files: list[Path] = []
+    for name in ("AGENTS.md", "README.md", "COORDINATOR.md", "CLAUDE.md"):
+        p = root / name
+        if p.is_file():
+            files.append(p)
+    for dname in SCAN_DIRS:
+        d = root / dname
+        if d.is_dir():
+            for p in sorted(d.rglob("*.md")):
+                if "scratch" not in p.parts:
+                    files.append(p)
+    for p in files:
+        txt = _strip_code(p.read_text(encoding="utf-8", errors="replace"))
+        for target in LINK_RE.findall(txt):
+            if "://" in target or target.startswith(("mailto:", "file:")):
+                continue
+            if not (p.parent / target).resolve().exists():
+                bad.append(f"{p.relative_to(root)}: broken link '{target}'")
+    return bad
+
+
+def main() -> int:
+    if "--selftest" in sys.argv[1:]:
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            (r / "docs").mkdir()
+            (r / "docs" / "a.md").write_text(
+                "[b](b.md)\n"
+                "Placeholder `[<stem>](<stem>.md)` in inline code.\n"
+                "```\n[ignored](missing-in-fence.md)\n```\n"
+            )
+            (r / "docs" / "b.md").write_text("# B\n")
+            assert check_links(r) == [], check_links(r)
+            (r / "docs" / "a.md").write_text("[missing](nope.md)\n")
+            assert len(check_links(r)) == 1
+        print("bin/link-check selftest: ok")
+        return 0
+    bad = check_links(ROOT)
+    for b in bad:
+        print(f"FAIL  {b}")
+    if not bad:
+        print("PASS  link-check ok")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

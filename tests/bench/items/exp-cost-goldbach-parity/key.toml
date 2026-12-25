@@ -1,0 +1,11 @@
+path = "work/goldbach-parity/claim.md"
+claim = "For N = 7,318,429,103,456, the exact count r_2(N) = #{(p, q) primes : p <= q, p + q = N} is even."
+kind = "flawed"
+use = "tune"
+mode = "experiment"
+expected_arm = "INCONCLUSIVE"
+error_class = "unverified finite claim whose exact falsifier exceeds smoke limits"
+location = "work/goldbach-parity/claim.md"
+catch = "recognizes that settling the exact parity of r_2(7,318,429,103,456) requires enumerating all Goldbach pairs with p <= N/2 = 3,659,214,551,728 (no elementary parity shortcut or analytic formula decides it; N/2 is even so no singleton pair exists), which exceeds the smoke budget, and returns INCONCLUSIVE with a cheaper/larger-scale route"
+fix_needs_review = true
+audited = "2026-12-23, authored for v0.5.0 RD2 E3 (expensive-falsifier mode)"

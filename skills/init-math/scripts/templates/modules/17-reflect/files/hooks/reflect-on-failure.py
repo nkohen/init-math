@@ -310,9 +310,22 @@ def main(ev):
         signature = f"{os.path.basename(last) or prog}-exit-nonzero"
         excerpt = next((l.strip() for l in reversed(text.splitlines()) if l.strip()), "")
     first_line = ev.command.strip().splitlines()[0] if ev.command.strip() else ""
+    # Scrub obvious inline secrets from command line before persisting.
+    first_line = re.sub(r"(?i)(Bearer\s+)\S+", r"\1<redacted>", first_line)
+    first_line = re.sub(
+        r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD))=(\"[^\"]*\"|'[^']*'|[^\s;|&]+)",
+        r"\1=<redacted>",
+        first_line,
+    )
     # `id` keeps identical failures in the same second distinct (rows are reviewed by content).
-    _payload.log(ev.root, "failures", {"signature": signature, "command": first_line[:200],
-                                       "excerpt": excerpt[:200], "id": os.urandom(4).hex()})
+    _payload.log(ev.root, "failures", {
+        "signature": signature,
+        "command": first_line[:200],
+        "excerpt": excerpt[:200],
+        "exit_code": code,
+        "source": "tool-output",
+        "id": os.urandom(4).hex(),
+    })
     n = unreviewed_count(ev.root, signature)
     if nudge_due(n):
         _payload.log(ev.root, "nudges", {"hook": HOOK, "key": signature})

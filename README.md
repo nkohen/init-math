@@ -13,7 +13,7 @@ that turns recurring friction into fixes. The project is plain files, and it is 
 does not need init-math after the interview, though a newer init-math can upgrade it.
 [docs/MODULES.md](docs/MODULES.md) describes every part.
 
-> Status: v1 (version 0.4.0; [what changed](docs/RELEASE-NOTES.md)). Expect rough edges;
+> Status: v1 (version 0.5.0; [what changed](docs/RELEASE-NOTES.md)). Expect rough edges;
 > please report what got in your way.
 
 ## Install
@@ -80,7 +80,7 @@ Nadav directly, as before.
 If init-math helped your work, please cite it ("Cite this repository" on GitHub, from
 [CITATION.cff](CITATION.cff)):
 
-> Nadav Kohen, *init-math*, version 0.4.0, https://doi.org/10.5281/zenodo.23973379
+> Nadav Kohen, *init-math*, version 0.5.0, https://doi.org/10.5281/zenodo.23973379
 
 That DOI covers every release and resolves to the latest; version 0.4.0 on its own is
 https://doi.org/10.5281/zenodo.25439142 (0.3.0: https://doi.org/10.5281/zenodo.24449455,

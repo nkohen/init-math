@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Show a concise project status snapshot (branch, dirty files, pending proposals, wiki/work).
+
+selftest: yes
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def summary(root: Path) -> list[str]:
+    lines: list[str] = []
+    br = subprocess.run(["git", "-C", str(root), "branch", "--show-current"],
+                        capture_output=True, text=True)
+    st = subprocess.run(["git", "-C", str(root), "status", "--porcelain"],
+                        capture_output=True, text=True)
+    branch = br.stdout.strip() or "(detached)"
+    dirty = len([ln for ln in st.stdout.splitlines() if ln.strip()])
+    lines.append(f"Branch: {branch} ({dirty} dirty file(s))")
+    prop = root / "logs" / "proposals.jsonl"
+    if prop.is_file():
+        rows = []
+        for ln in prop.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rows.append(json.loads(ln))
+            except ValueError:
+                continue
+        decided = {r.get("of") for r in rows if r.get("kind") == "decision"}
+        pend = [r for r in rows if r.get("kind") == "proposal" and r.get("id") not in decided]
+        lines.append(f"Pending proposals: {len(pend)}")
+    wdir = root / "work"
+    if wdir.is_dir():
+        active = [p.name for p in sorted(wdir.iterdir())
+                  if p.is_dir() and not p.name.startswith(("_", ".")) and p.name != "TEMPLATE"]
+        lines.append(f"Work folders: {len(active)}")
+    return lines
+
+
+def main() -> int:
+    if "--selftest" in sys.argv[1:]:
+        out = summary(ROOT)
+        assert isinstance(out, list) and out
+        print("bin/status selftest: ok")
+        return 0
+    print("\n".join(summary(ROOT)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

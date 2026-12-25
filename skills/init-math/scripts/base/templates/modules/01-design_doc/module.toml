@@ -1,0 +1,8 @@
+id = "design_doc"
+number = 1
+title = "Living design doc"
+group = "B"
+status = "included"
+core = false
+order = 10
+summary = "Superpowers-inspired lazy-loaded /brainstorm skill for living architectural/design specs alongside verbatim owner design docs."

@@ -1,0 +1,1 @@
+If n is a positive integer that is not a perfect square, then the number of positive divisors d(n) is even, and the sum of positive divisors sigma(n) is odd if and only if n = 2m^2 for some positive integer m.

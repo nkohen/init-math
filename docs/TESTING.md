@@ -13,10 +13,19 @@ How the pieces being tested fit together is in [ARCHITECTURE.md](ARCHITECTURE.md
 ## 1. The test suite
 
 ```bash
-bin/test                     # everything below, about six minutes
+bin/test                     # everything below, about two minutes on 16 cores
 bin/test --fast              # skip leave-one-out selftests during iteration
 python3 -m unittest tests.test_render -k golden    # one part
 ```
+
+`bin/test` with no arguments runs `tests/parallel.py`. It discovers what `python3 -m unittest
+discover -s tests` discovers, runs it in a few worker processes (the slowest tests first, each
+on its own), and fails unless every worker passed and together they ran exactly the
+discovered tests. `INIT_MATH_SERIAL_TESTS=1 bin/test` runs the suite serially;
+`INIT_MATH_TEST_WORKERS=N` sets the number of workers. Where several rendered projects run
+their `bin/selftest` (the fixtures, the leave-one-out variants, the two inits), a sub-job whose
+script and dependencies are byte-identical in two of them runs in one only (`_plan_skip_files`
+in `tests/test_render.py`). The structural checks run in every project.
 
 | File | What it checks |
 |---|---|
@@ -71,7 +80,15 @@ python3 tests/behavior/run.py --harness claude --runs 3 --model M --effort high 
 python3 tests/behavior/run.py --rescore DIR                   # re-score saved runs, no model
 python3 tests/behavior/run.py --without MODULE … [same options]   # projects without MODULE
 python3 tests/behavior/run.py --compare WITH WITHOUT          # two batches side by side, no model
+python3 tests/behavior/run.py --backend antigravity …         # the agent is `agy` (= --harness)
 ```
+
+On Antigravity the runner reads `agy --output-format stream-json` and maps its tool steps to
+the Claude names the scorers read (`run_command` → Bash, `invoke_subagent` and `swarm` add →
+Agent, `write_file`/`edit_file`/`read_file` → Write/Edit/Read, `ask_question` →
+AskUserQuestion). The arguments go through the generated hooks' own mapper. This mapping is
+tested offline against a synthetic stream (`tests/payloads/antigravity/behavior-stream-SYNTHETIC.jsonl`);
+no live Antigravity batch has been run through it yet.
 
 Each run creates a project from a fixture with `init_project.py`, prepares the situation
 the scenario needs, sends the agent one or more prompts in the harness's headless mode, and
@@ -144,6 +161,10 @@ python3 tests/bench/bench.py screen --effort high --items DIR --out OUT   # a pl
 python3 tests/bench/bench.py dry --arm all [--items DIR] [--local DIR]   # build every arm's prompt for one item; no model call
 python3 tests/bench/bench.py report OUT [OUT …]   # splits major/minor, flags CEILING-SATURATED and CONFOUND:
 python3 tests/bench/bench.py regrade OUT [OUT …] --items DIR  # re-grade saved replies
+python3 tests/bench/bench.py run … --no-grade --out OUT   # save replies ungraded; grade them later with
+    # `regrade OUT --grader M --grader-backend B` (generation and grading on different quotas)
+    # (an adjudicated run also saves the reviewer's own reply, `run<k>.pre.reply.md`; regrade
+    # grades it as `class_pre_check`, the severity arms' within-run baseline)
 python3 tests/bench/bench.py readjudicate OUT --adjudicator MODEL --effort high --items DIR --out NEW
     # rule on a finished run's failing replies with the repair-rule adjudicator
 ```
@@ -153,6 +174,12 @@ Two companion benches live beside the reviewer bench:
 - **Coordinator bench (`tests/bench/coordinator/coord.py`)**: supports `--backend claude|antigravity`
   (with `stream-json` tool/conversation capture on `agy`), `--suite milestone` (`MILESTONE_TASKS`),
   `--compaction compact|fresh`, and `ladder.py --metric tokens|api_usd|quota`.
+- **Judged-clause tasks (`tests/bench/coordinator/judged.py`)**: what the coordinator bench
+  cannot score by script, namely the brief it writes for a worker or reviewer (clauses B1–B5)
+  and the question it puts to the owner (N1–N5). Two candidates are shown to a judge of another
+  model family in both orders, as in the backtest. A candidate wins a clause only if it wins
+  in both orders. `--dry-run` builds the prompts from the synthetic fixtures and calls no
+  model; real candidates come from saved coordinator runs (`extract_brief`, `extract_needs_you`).
 - **Discovery checkpoint backtest (`tests/backtest/run.py`)**: paired matched-compute runs on
   truncated pre-resolution checkpoints, scrubbed of harness/skill identifiers (`scrubber.py`) and
   scored by a position-swapped cross-family judge (`judge.py`) over `M1`–`M5` milestones.

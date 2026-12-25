@@ -28,9 +28,9 @@ note = "Opus 5.5 medium bench (45 items); the prompt text is unchanged since 202
 [[prompt]]
 agent = "severity-check"
 hash = "cec5bb737d14c4a8"
-status = "unmeasured"
-progress = "Sonnet high with severity-check (2026-11-11)"
-note = "The rating rule is the measured ADJUDICATE_REPAIR text, but the agent file as shipped differs from the bench prompt: the bench pasted the proof into a tool-less prompt, while the agent reads the file itself and sees CLAIM and CITED. Adopted with a waiver."
+status = "measured"
+progress = "v0.5.0 Phase B: RD2 E1 and E2 Cross-Family Measurement (2026-12-23)"
+note = "Measured live in E2 (96 rows, claude-sonnet-5-5 high, Gemini carbon-medium grader, 2026-12-23): flawed keyed recall dropped 0.657 -> 0.353 (delta -0.333, 95% CI [-0.583, -0.111], MDE 0.505) and cleared 0/6 screened control false alarms (48/48 repo controls passed). Demoted to opt-in only in gate-chain; agent file kept intact for bench/overrule-guard compatibility."
 
 [[prompt]]
 agent = "red-team"
@@ -52,3 +52,17 @@ hash = "c7202f61f6c07f07"
 status = "measured"
 progress = "The literature-record brief (0.4.0, 2026-11-24)"
 note = "The `LITERATURE RECORD` paragraph added word for word as benched (arms.LITERATURE_RECORD); the rest of the prompt is the medium-effort one registered above."
+
+[[prompt]]
+agent = "claim-auditor"
+hash = "1f0ee8018499f34c"
+status = "measured"
+progress = "v0.5.0 Wave 4: claim-auditor SOUND-MINOR Adoption (E4, 2026-12-23)"
+note = "Repair-based SOUND-MINOR verdict added verbatim as benched in RD2 E4 (d7875cc, 26x2x2=104 rows, claude-opus-5-5 medium, Gemini carbon-medium grader); all 4 pre-registered criteria passed (minor fail 12/12->8/12, minor named 11/12->10/12, major keyed 11/24->10/24 with 0 2/2->0/2 drops, control FA 3/16->0/16 and control failing 15/16->0/16)."
+
+[[prompt]]
+agent = "red-team"
+hash = "ecaf9869d878842f"
+status = "measured"
+progress = "v0.5.0 Wave 4: red-team SUPPORT-WITHDRAWN Adoption (E3 / Q10, 2026-12-23)"
+note = "Argument mode broken-argument verdict split to SUPPORT-WITHDRAWN (Q10) verbatim as benched in RD2 E3 (d1aabbd, 8x3x2=48 rows, claude-opus-5-5 high, Gemini carbon-medium grader); 12/12 SUPPORT-WITHDRAWN on arg-broken-*, 0% on exp-cost-*, 6/6 SURVIVED on arg-control-*."

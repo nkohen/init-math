@@ -77,6 +77,17 @@ Usage:
       exit 0 if the file's current content carries a valid stamp from <gate>, else 1. A
       last-look stamp counts only with --kind last-look; without it, only a review or an
       exchange counts
+  bin/gate-stamp --miss <gate> <path> --caught-by owner|refutation --note "<what it missed>"
+                 [--line N] [--saw "<sentence>"]
+      print the `review-miss:` line for the latest passing stamp of <gate> on <path>
+      (docs/discipline/gate-chain.md, "Stuck points & misses"), with the stamp's date, verdict
+      and hash, the passed line N (or --saw) as what it saw, and an anchor naming the exact text
+      it passed: <commit>@<path>[:<line>]#<sha256[:12]>, the commit the latest one holding that
+      text (12 hex digits), or `blob@...` when none does. It writes nothing: paste the line into
+      the claim's file before fixing it. Refused (exit 1) when the gate never passed the file.
+  bin/gate-stamp --verify-anchor <anchor>
+      exit 0 if the anchor's hash matches the text it names (that commit's file; for `blob@`,
+      the working file or any committed version) and its line exists, else 1.
   bin/gate-stamp --root DIR ...     act on the project at DIR (default: this script's project)
   Exit codes: 0 recorded (or shown), 1 refused or paused, 2 usage, 3 an abstention (nothing
   recorded).
@@ -156,18 +167,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 DEFAULT_VERDICTS = {
-    "claim-auditor": ["SOUND"],
+    "claim-auditor": ["SOUND", "SOUND-MINOR"],
     "proof-referee": ["CLEAN", "CLEAN-MINOR"],
     "red-team": ["SURVIVED"],
     "cold-reader": ["SELF-CONTAINED", "SELF-CONTAINED-MINOR"],
-    "expositor": ["READER-READY"],
+    "expositor": ["READER-READY", "READER-READY-MINOR"],
     "provenance": ["ATTRIBUTION-CLEAN"],
     "structure-editor": ["ON-SPINE", "ON-SPINE-MINOR"],
 }
 DEFAULT_FAILING = {
     "claim-auditor": ["OVER-CLAIMED", "UNSUPPORTED", "INCONSISTENT"],
     "proof-referee": ["NEEDS-WORK"],
-    "red-team": ["REFUTED", "NARROWED", "INCONCLUSIVE"],
+    "red-team": ["REFUTED", "NARROWED", "INCONCLUSIVE", "SUPPORT-WITHDRAWN"],
     "cold-reader": ["NEEDS-CONTEXT"],
     "expositor": ["NEEDS-WORK"],
     "provenance": ["NEEDS-CITATIONS"],
@@ -203,7 +214,7 @@ FAIL_EXCERPT_MAX = 8000
 # warns; it never refuses.
 SHORT_EXCERPT = 300
 ABSTAIN = 3  # exit code: an abstention, nothing recorded
-DEFAULT_REVIEW_LIMIT = 3  # reviews per reviewer, file and cycle ([review] limit)
+DEFAULT_REVIEW_LIMIT = 4  # failing full reviews per reviewer, file and cycle ([review] limit)
 # An issue line the reviewer marks minor: a list item ending in "minor" (the report forms'
 # `... — minor`), opening with a "minor" label, or whose first line tags it "(minor)",
 # "[minor]", "— minor", ", minor" or ": minor" (not a "minor or major" legend). Emphasis is
@@ -982,7 +993,7 @@ def deleted_rel(root: Path, p: str) -> str | None:
 def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str | None,
           kind: str = "review", caveat_ok: list[str] | str | None = None,
           agent: str | None = None, model: str | None = None,
-          scope: str | None = None) -> int:
+          scope: str | None = None, allow_chain: bool = False) -> int:
     v = verdicts(root)
     if gate == "tie-auditor" and gate not in v:
         print("gate-stamp: Nothing to record: the tie-auditor is not part of the commit check, so "
@@ -1179,6 +1190,22 @@ def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str | No
               f"there is none. Dispatch a full {gate} review and stamp it as --kind review.",
               file=sys.stderr)
         return 1
+    if kind == "fix-check" and not allow_chain:
+        since = cycle_start(root, rel)
+        _, latest_cycle = _latest_matching(
+            stamps,
+            lambda r: (r.get("gate") == gate and r.get("path") == rel
+                       and r.get("ts", "") >= since
+                       and r.get("kind", "review") not in ("last-look", "interrupted", "audit")),
+        )
+        if (latest_cycle is not None and latest_cycle.get("kind") == "fix-check"
+                and row_passed(latest_cycle, v)):
+            print(f"gate-stamp: refused. The latest {gate} stamp on {rel} in this cycle is "
+                  f"already a passing fix-check; do not chain fix-checks for newly listed "
+                  f"minors. Commit as reviewed, run a full review (--kind review) for "
+                  f"substantive changes, or pass --allow-chain if the owner asked for another "
+                  f"fix-check.", file=sys.stderr)
+            return 1
     if passed and kind != "audit":
         failed = [r for r in stamps
                   if r.get("gate") == gate and r.get("path") == rel and same_content(r, blob, key)
@@ -1247,15 +1274,17 @@ def stamp(root: Path, gate: str, path: str, verdict: str, excerpt_file: str | No
         print(f"held: {len(held)} minor point(s) from this reply (bin/gate-stamp --held {rel}). "
               f"Commit the text as {gate} saw it; apply them with the file's next substantive "
               f"revision, not in a review round of their own.")
-    if kind == "review":
-        n = review_counts(stamps + [row], rel, cycle_start(root, rel)).get(gate, 0)
+    if kind == "review" and not passed:
+        n = failing_review_counts(stamps + [row], rel, cycle_start(root, rel), v).get(gate, 0)
         lim = review_limit(root)
         if n >= lim:
-            print(f"gate-stamp: review {n} of {lim} by {gate} on {rel} this cycle: "
+            print(f"gate-stamp: failing review {n} of {lim} by {gate} on {rel} this cycle: "
                   + ("the limit" if n == lim else "past the limit")
-                  + " (project.toml [review] limit). Unless this one passed, record the claim at "
-                  "the strength the last review supports, list its open issues in the file and "
-                  "propose nothing above it. Only the owner raises the limit.", file=sys.stderr)
+                  + " (project.toml [review] limit). Before continuing or downgrading, write a "
+                  "4-line stall diagnosis in ## Stuck point / bin/needs-you: (a) peeling new "
+                  "layers (prior majors resolved), (b) fix-induced regressions (edits broke other "
+                  "lines), or (c) recurring/unfixable defect. Record at the strength the last "
+                  "review supports unless the owner raises the limit.", file=sys.stderr)
     if len(excerpt.strip()) < SHORT_EXCERPT:
         print(f"gate-stamp: WARNING: the stamped text is {len(excerpt.strip())} characters. A "
               "reviewer's reply is usually much longer; the stamp holds the full reply, word "
@@ -1313,10 +1342,21 @@ def cycle_start(root: Path, rel: str) -> str:
 
 
 def review_counts(rows: list[dict], rel: str, since: str) -> dict[str, int]:
-    """Each gate's `review`-kind stamps on `rel` since `since` (the re-review count)."""
+    """Each gate's `review`-kind stamps on `rel` since `since` (the total display count)."""
     counts: dict[str, int] = {}
     for r in rows:
         if r.get("path") == rel and r.get("kind", "review") == "review" and r.get("ts", "") >= since:
+            counts[r["gate"]] = counts.get(r["gate"], 0) + 1
+    return counts
+
+
+def failing_review_counts(rows: list[dict], rel: str, since: str,
+                          v: dict[str, list[str]]) -> dict[str, int]:
+    """Each gate's failing `review`-kind stamps on `rel` since `since` (the re-review limit count)."""
+    counts: dict[str, int] = {}
+    for r in rows:
+        if (r.get("path") == rel and r.get("kind", "review") == "review"
+                and r.get("ts", "") >= since and not row_passed(r, v)):
             counts[r["gate"]] = counts.get(r["gate"], 0) + 1
     return counts
 
@@ -1514,11 +1554,14 @@ def list_stamps(root: Path, path: str | None) -> int:
                   f"{rel}  {str(d.get('blob', ''))[:10]}")
     since = cycle_start(root, rel)
     counts = review_counts(mine, rel, since)
+    fcounts = failing_review_counts(mine, rel, since, v)
     if counts:
         start = f"since {since}" if since else "no --new-cycle yet"
         lim = review_limit(root)
-        print(f"reviews this cycle ({start}; limit {lim}): "
-              + ", ".join(f"{g} {n}" + (" (at the limit)" if n >= lim else "")
+        print(f"reviews this cycle ({start}; limit {lim} failing): "
+              + ", ".join(f"{g} {n}"
+                          + (f" ({fcounts.get(g, 0)} failing)" if fcounts.get(g, 0) else "")
+                          + (" (at the limit)" if fcounts.get(g, 0) >= lim else "")
                           for g, n in sorted(counts.items())))
     held = held_minors(root, rel)
     if held:
@@ -1707,6 +1750,91 @@ def selftest() -> int:
         rc, out = call("no-such-gate", "notes.md", "SOUND", str(ex))
         if rc == 0:
             fails.append("unknown gate should refuse")
+        # W3.2: limit counts failing full reviews only (default 4) + stall diagnosis message
+        (root / "lim.md").write_text("Theorem. Every n >= 1 works.\n")
+        lb = blob_of(root, "lim.md")
+        ts0 = "2026-06-01T00:00:"
+        # 3 passing full reviews must NOT warn
+        for idx in range(3):
+            (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+                {"id": f"lp{idx}", "gate": "proof-referee", "path": "lim.md", "blob": lb,
+                 "ts": f"{ts0}{idx:02d}"}) + "\n")
+            rc, out = call("proof-referee", "lim.md", "CLEAN-MINOR", "-",
+                           stdin="Reviewed: lim.md\nVerdict: CLEAN-MINOR\n1. minor — minor\n")
+            if rc != 0 or "failing review" in out:
+                fails.append(f"passing review should not hit failing limit: {rc} {out}")
+        # 4 failing full reviews hit the default limit of 4 on the 4th failure
+        for idx in range(4):
+            t_cur = time.strftime("%Y-%m-%dT%H:%M:%S")
+            (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+                {"id": f"lf{idx}", "gate": "proof-referee", "path": "lim.md", "blob": lb,
+                 "ts": t_cur}) + "\n")
+            rc, out = call("proof-referee", "lim.md", "NEEDS-WORK", "-",
+                           stdin="Reviewed: lim.md\nVerdict: NEEDS-WORK\n1. major — major\n")
+            if rc != 0:
+                fails.append(f"failing review {idx + 1} should record: {rc} {out}")
+            if idx < 3 and "4-line stall diagnosis" in out:
+                fails.append(f"failing review {idx + 1} warned before limit 4: {out}")
+            if idx == 3 and "4-line stall diagnosis" not in out:
+                fails.append(f"4th failing review should emit stall diagnosis: {out}")
+            if idx < 3:
+                time.sleep(1.05)
+        # W3.2: consecutive passing fix-check refused unless --allow-chain
+        (root / "fc.md").write_text("Theorem. A.\n")
+        fcb0 = blob_of(root, "fc.md")
+        (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+            {"id": "fc0", "gate": "proof-referee", "path": "fc.md", "blob": fcb0, "ts": old}) + "\n")
+        rc, out = call("proof-referee", "fc.md", "CLEAN-MINOR", "-",
+                       stdin="Reviewed: fc.md\nVerdict: CLEAN-MINOR\n1. typo — minor\n")
+        if rc != 0:
+            fails.append(f"initial review for fix-check failed: {rc} {out}")
+        (root / "fc.md").write_text("Theorem. A (fixed typo).\n")
+        fcb1 = blob_of(root, "fc.md")
+        (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+            {"id": "fc1", "gate": "proof-referee", "path": "fc.md", "blob": fcb1, "ts": old}) + "\n")
+        rc, out = call("--kind", "fix-check", "proof-referee", "fc.md", "CLEAN-MINOR", "-",
+                       stdin="Reviewed: fc.md\nVerdict: CLEAN-MINOR\n1. wording — minor\n")
+        if rc != 0:
+            fails.append(f"first fix-check should succeed: {rc} {out}")
+        (root / "fc.md").write_text("Theorem. A (fixed wording).\n")
+        fcb2 = blob_of(root, "fc.md")
+        (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+            {"id": "fc2", "gate": "proof-referee", "path": "fc.md", "blob": fcb2, "ts": old}) + "\n")
+        rc, out = call("--kind", "fix-check", "proof-referee", "fc.md", "CLEAN", "-",
+                       stdin="Reviewed: fc.md\nVerdict: CLEAN\nAll applied edits hold cleanly.\n")
+        if rc == 0 or "already a passing fix-check" not in out:
+            fails.append(f"chained passing fix-check should refuse: {rc} {out}")
+        rc, out = call("--kind", "fix-check", "--allow-chain", "proof-referee", "fc.md", "CLEAN", "-",
+                       stdin="Reviewed: fc.md\nVerdict: CLEAN\nAll applied edits hold cleanly.\n")
+        if rc != 0:
+            fails.append(f"--allow-chain should permit second fix-check: {rc} {out}")
+        # W3.2: expositor READER-READY-MINOR passes
+        (root / "exp.md").write_text("# Section\n\nSome exposition.\n")
+        eb = blob_of(root, "exp.md")
+        (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+            {"id": "ex1", "gate": "expositor", "path": "exp.md", "blob": eb, "ts": old}) + "\n")
+        rc, out = call("expositor", "exp.md", "READER-READY-MINOR", "-",
+                       stdin="Reviewed: exp.md\nVerdict: READER-READY-MINOR\n1. tighten intro — minor\n")
+        if rc != 0 or not valid(root, "expositor", "exp.md", eb):
+            fails.append(f"expositor READER-READY-MINOR should pass: {rc} {out}")
+        # W4: claim-auditor SOUND-MINOR passes and holds minors; red-team SUPPORT-WITHDRAWN fails
+        (root / "ca-sm.md").write_text("# Claim\n\nSome claim.\n")
+        cb = blob_of(root, "ca-sm.md")
+        (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+            {"id": "casm1", "gate": "claim-auditor", "path": "ca-sm.md", "blob": cb, "ts": old}) + "\n")
+        rc, out = call("claim-auditor", "ca-sm.md", "SOUND-MINOR", "-",
+                       stdin="Reviewed: ca-sm.md\nVerdict: SOUND-MINOR\n1. local wording — minor\n")
+        if rc != 0 or not valid(root, "claim-auditor", "ca-sm.md", cb) or "local wording" not in call("--held", "ca-sm.md")[1]:
+            fails.append(f"claim-auditor SOUND-MINOR should pass and hold minors: {rc} {out}")
+        (root / "rt-sw.md").write_text("# Argument\n\nSome argument.\n")
+        rb = blob_of(root, "rt-sw.md")
+        (root / ".gates" / "dispatches.jsonl").open("a").write(json.dumps(
+            {"id": "rtsw1", "gate": "red-team", "path": "rt-sw.md", "blob": rb, "ts": old}) + "\n")
+        rc, out = call("red-team", "rt-sw.md", "SUPPORT-WITHDRAWN", "-",
+                       stdin="Reviewed: rt-sw.md\nVerdict: SUPPORT-WITHDRAWN\nPerturbation broke the handle.\n")
+        st_rows = read_rows(root / ".gates" / "stamps.jsonl")
+        if rc != 0 or valid(root, "red-team", "rt-sw.md", rb) or failing_review_counts(st_rows, "rt-sw.md", "", verdicts(root)).get("red-team", 0) != 1:
+            fails.append(f"red-team SUPPORT-WITHDRAWN should record as failing and count toward limit: {rc} {out}")
         # an interrupted review: neither pass nor fail, listed until a verdict follows
         (root / "notes.md").write_text("Theorem. Every x is z.\n")
         rc, out = call("--interrupted", "red-team", "notes.md", "the session hit its usage limit")
@@ -1724,10 +1852,279 @@ def selftest() -> int:
         if rc != 0 or "not re-run yet" in call("--list")[1]:
             fails.append(f"a verdict after an interruption should stamp and close it: {rc} {out}")
         fails += _selftest_more(root, call)
+    miss_selftest(fails)
     for f in fails:
         print("FAIL", f)
     print("gate-stamp selftest:", "FAIL" if fails else "ok")
     return 1 if fails else 0
+
+
+# --- review misses: an immutable anchor on the text a gate passed (--miss, --verify-anchor) ----
+# The `review-miss:` line the gate-chain discipline asks for when passed text is refuted or the
+# owner catches a defect in it ("Stuck points & misses"), with an anchor that names the exact
+# content the gate passed: <commit>@<path>[:<line>]#<sha256[:12]>, the commit being the latest
+# one that holds that content (12 hex digits), or `blob` when no commit does (passed and
+# changed before a commit). The sha256 is of the whole file as the gate passed it.
+MISS_CAUGHT_BY = ("owner", "refutation")
+MISS_RE = re.compile(
+    r"^review-miss:\s*(?P<gate>\S+)\s+passed\s+(?P<path>\S+)\s+on\s+(?P<date>\d{4}-\d{2}-\d{2})"
+    r"\s*\((?P<verdict>[A-Z][A-Z-]*)(?:,\s*hash\s+(?P<hash>[0-9a-f]+))?\);"
+    r"\s*it saw:\s*\"(?P<saw>[^\"]*)\";\s*missed:\s*(?P<missed>.+?);"
+    r"\s*caught by:\s*(?P<caught>owner|refutation)(?:;\s*anchor:\s*(?P<anchor>\S+))?\s*$")
+ANCHOR_RE = re.compile(
+    r"^(?P<commit>[0-9a-f]{12}|blob)@(?P<path>[^:#\s]+)(?::(?P<line>\d+))?#(?P<sha>[0-9a-f]{12})$")
+
+
+def parse_review_miss(line: str) -> dict | None:
+    """The fields of a `review-miss:` line (program review tallies them), or None."""
+    m = MISS_RE.match(line.strip())
+    return m.groupdict() if m else None
+
+
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def stamped_content(root: Path, rel: str, blob: str) -> bytes | None:
+    """The bytes of `rel` as the stamp with this blob saw them: the working file if unchanged,
+    else the blob from git's object store (any version ever committed or staged)."""
+    p = root / rel
+    if p.is_file() and blob_of(root, rel) == blob:
+        return p.read_bytes()
+    if re.fullmatch(r"[0-9a-f]{40,64}", blob or ""):
+        return _git_bytes(root, "cat-file", "blob", blob)
+    return None
+
+
+def _commits_with(root: Path, rel: str, blob: str) -> list[str]:
+    """Commits (newest first) whose tree holds `rel` at exactly `blob`."""
+    out = _git_bytes(root, "log", "--format=%H", "--", rel)
+    hits = []
+    for c in (out or b"").decode().split():
+        b = _git_bytes(root, "rev-parse", f"{c}:{rel}")
+        if b is not None and b.decode().strip() == blob:
+            hits.append(c)
+    return hits
+
+
+def make_anchor(root: Path, rel: str, blob: str, content: bytes, line: int | None) -> str:
+    commits = _commits_with(root, rel, blob)
+    where = commits[0][:12] if commits else "blob"
+    return f"{where}@{rel}{f':{line}' if line else ''}#{hashlib.sha256(content).hexdigest()[:12]}"
+
+
+def miss(root: Path, gate: str, path: str, caught_by: str | None, note: str | None,
+         line: int | None, saw: str | None) -> int:
+    """Print the `review-miss:` line for the latest passing stamp of `gate` on `path`."""
+    if caught_by not in MISS_CAUGHT_BY:
+        print(f"gate-stamp: --miss needs --caught-by {' or '.join(MISS_CAUGHT_BY)}.", file=sys.stderr)
+        return 2
+    note = " ".join((note or "").split()).replace(";", ",")
+    if not note:
+        print("gate-stamp: --miss needs --note \"<what the review missed>\".", file=sys.stderr)
+        return 2
+    rel = rel_path(root, path)
+    v = verdicts(root)
+    if gate not in v:
+        print(f"gate-stamp: unknown gate '{gate}'. Known: {', '.join(sorted(v))}.", file=sys.stderr)
+        return 1
+    rows = read_rows(root / ".gates" / "stamps.jsonl")
+    _, last = _latest_matching(rows, lambda r: r.get("gate") == gate and r.get("path") == rel
+                               and r.get("kind", "review") != "interrupted" and row_passed(r, v))
+    if last is None:
+        print(f"gate-stamp: {gate} never passed {rel}: there is no review miss to record. A defect "
+              f"in text no gate passed is a note in the report, not a review-miss: line.",
+              file=sys.stderr)
+        return 1
+    blob = str(last.get("blob") or "")
+    content = stamped_content(root, rel, blob)
+    if content is None:
+        print(f"gate-stamp: the text {gate} passed ({blob[:10]}) is no longer on disk or in git, so "
+              f"it cannot be anchored. Write the review-miss: line by hand (docs/discipline/"
+              f"gate-chain.md) and say the passed version was not kept.", file=sys.stderr)
+        return 1
+    lines = content.decode("utf-8", errors="replace").splitlines()
+    if line is not None and not 1 <= line <= len(lines):
+        print(f"gate-stamp: --line {line} is outside the passed text (1-{len(lines)}).", file=sys.stderr)
+        return 2
+    seen = " ".join((saw or (lines[line - 1] if line else "")).split()).replace('"', "'")
+    if not seen:
+        print("gate-stamp: --miss needs --line N (the passed line it saw) or --saw \"<sentence>\".",
+              file=sys.stderr)
+        return 2
+    if len(seen) > 240:
+        seen = seen[:237] + "..."
+    anchor = make_anchor(root, rel, blob, content, line)
+    print(f"review-miss: {gate} passed {rel} on {str(last.get('ts', ''))[:10]} "
+          f"({str(last.get('verdict', '')).upper()}, hash {blob[:10]}); it saw: \"{seen}\"; "
+          f"missed: {note}; caught by: {caught_by}; anchor: {anchor}")
+    return 0
+
+
+def verify_anchor(root: Path, anchor: str) -> int:
+    """Exit 0 if the anchor's hash matches the content it names (and its line exists)."""
+    m = ANCHOR_RE.match(anchor.strip())
+    if not m:
+        print(f"gate-stamp: not an anchor: {anchor!r} (form <commit12|blob>@<path>[:<line>]#<sha12>).",
+              file=sys.stderr)
+        return 2
+    rel, want, line = m.group("path"), m.group("sha"), m.group("line")
+    cands: list[tuple[str, bytes]] = []
+    if m.group("commit") != "blob":
+        got = _git_bytes(root, "show", f"{m.group('commit')}:{rel}")
+        if got is not None:
+            cands.append((f"commit {m.group('commit')}", got))
+    else:
+        if (root / rel).is_file():
+            cands.append(("the working file", (root / rel).read_bytes()))
+        for c in (_git_bytes(root, "log", "--format=%H", "--", rel) or b"").decode().split():
+            got = _git_bytes(root, "show", f"{c}:{rel}")
+            if got is not None:
+                cands.append((f"commit {c[:12]}", got))
+    for where, data in cands:
+        if hashlib.sha256(data).hexdigest()[:12] == want:
+            n = len(data.decode("utf-8", errors="replace").splitlines())
+            if line and not 1 <= int(line) <= n:
+                print(f"anchor names line {line}, but {rel} at {where} has {n} lines.", file=sys.stderr)
+                return 1
+            print(f"anchor ok: {rel} at {where} has sha256 {want}" + (f", line {line}" if line else ""))
+            return 0
+    print(f"anchor mismatch: no version of {rel} " + (f"at commit {m.group('commit')} "
+          if m.group("commit") != "blob" else "on disk or in its history ") + f"has sha256 {want}.",
+          file=sys.stderr)
+    return 1
+
+
+def miss_main(argv: list[str], root: Path) -> int:
+    """`--miss <gate> <path> --caught-by C --note N [--line N] [--saw S]` and
+    `--verify-anchor <anchor>`; `--root DIR` anywhere."""
+    opts: dict[str, str] = {}
+    pos: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--root", "--caught-by", "--note", "--line", "--saw"):
+            if i + 1 >= len(argv):
+                print(f"gate-stamp: {a} needs a value", file=sys.stderr)
+                return 2
+            opts[a] = argv[i + 1]
+            i += 2
+            continue
+        pos.append(a)
+        i += 1
+    if "--root" in opts:
+        root = Path(opts["--root"]).resolve()
+    if pos[:1] == ["--verify-anchor"] and len(pos) == 2:
+        return verify_anchor(root, pos[1])
+    if pos[:1] != ["--miss"] or len(pos) != 3:
+        print("usage: bin/gate-stamp --miss <gate> <path> --caught-by owner|refutation --note \"<what>\" "
+              "[--line N] [--saw \"<sentence>\"]\n       bin/gate-stamp --verify-anchor <anchor>",
+              file=sys.stderr)
+        return 2
+    line = None
+    if "--line" in opts:
+        if not opts["--line"].isdigit():
+            print("gate-stamp: --line takes a line number", file=sys.stderr)
+            return 2
+        line = int(opts["--line"])
+    return miss(root, pos[1], pos[2], opts.get("--caught-by"), opts.get("--note"), line,
+                opts.get("--saw"))
+
+
+def miss_selftest(fails: list[str]) -> None:
+    """--miss and --verify-anchor in a temporary git repository."""
+    me = Path(__file__).resolve()
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def git(*a: str) -> None:
+            subprocess.run(["git", *a], cwd=root, check=True, capture_output=True, env=env)
+
+        def call(*a: str) -> tuple[int, str]:
+            r = subprocess.run([sys.executable, str(me), "--root", str(root), *a],
+                               capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+                               cwd=root)
+            return r.returncode, r.stdout + r.stderr
+
+        git("init", "-q")
+        (root / "project.toml").write_text(
+            '[gates.verdicts]\nproof-referee = ["CLEAN", "CLEAN-MINOR"]\n'
+            '[gates.failing]\nproof-referee = ["NEEDS-WORK"]\n', encoding="utf-8")
+        (root / ".gates").mkdir()
+        doc = root / "work" / "m.md"
+        doc.parent.mkdir()
+        doc.write_text("# Lemma 1\n**Lemma 1.** For n >= 1, f(n) > 0.\n*Proof.* By step 2. QED\n",
+                       encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "lemma")
+        blob = blob_of(root, "work/m.md")
+        with (root / ".gates" / "stamps.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": "m1", "ts": "2026-12-01T10:00:00", "gate": "proof-referee",
+                                 "path": "work/m.md", "blob": blob, "verdict": "CLEAN", "pass": True,
+                                 "kind": "review"}) + "\n")
+        # The owner finds the defect after the text changed: the anchor still names the passed text.
+        doc.write_text(doc.read_text(encoding="utf-8") + "\nA later note.\n", encoding="utf-8")
+        git("commit", "-qam", "later")
+        rc, out = call("--miss", "proof-referee", "work/m.md", "--caught-by", "owner",
+                       "--note", "f(0) is not covered; the base case is missing", "--line", "2")
+        f = parse_review_miss(out.strip())
+        if rc != 0 or f is None:
+            fails.append(f"--miss should print a parseable review-miss line: rc={rc} {out}")
+        else:
+            want = {"gate": "proof-referee", "path": "work/m.md", "date": "2026-12-01",
+                    "verdict": "CLEAN", "hash": blob[:10], "caught": "owner",
+                    "saw": "**Lemma 1.** For n >= 1, f(n) > 0."}
+            bad = {k: (f.get(k), w) for k, w in want.items() if f.get(k) != w}
+            if bad or ";" in f["missed"]:
+                fails.append(f"--miss fields wrong: {bad} {f}")
+            a = ANCHOR_RE.match(f.get("anchor") or "")
+            first = _git_bytes(root, "rev-list", "--max-parents=0", "HEAD").decode().strip()
+            if not a or a.group("commit") != first[:12] or a.group("line") != "2":
+                fails.append(f"--miss anchor should name the commit holding the passed text: {f}")
+            rc, out = call("--verify-anchor", f["anchor"])
+            if rc != 0 or "anchor ok" not in out:
+                fails.append(f"--verify-anchor should accept its own anchor: rc={rc} {out}")
+            tampered = f["anchor"][:-1] + ("0" if f["anchor"][-1] != "0" else "1")
+            rc, out = call("--verify-anchor", tampered)
+            if rc != 1 or "mismatch" not in out:
+                fails.append(f"--verify-anchor should refuse a wrong hash: rc={rc} {out}")
+        # Passed and changed before any commit: the anchor falls back to `blob@`.
+        (root / "work" / "n.md").write_text("**Lemma 2.** x = x.\n*Proof.* Trivial. QED\n", encoding="utf-8")
+        nblob = blob_of(root, "work/n.md")
+        with (root / ".gates" / "stamps.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": "n1", "ts": "2026-12-02T10:00:00", "gate": "proof-referee",
+                                 "path": "work/n.md", "blob": nblob, "verdict": "CLEAN-MINOR",
+                                 "pass": True, "kind": "review"}) + "\n")
+        rc, out = call("--miss", "proof-referee", "work/n.md", "--caught-by", "refutation",
+                       "--note", "x is not defined", "--saw", "Lemma 2 \"as stated\"")
+        f = parse_review_miss(out.strip()) or {}
+        if rc != 0 or not str(f.get("anchor", "")).startswith("blob@work/n.md#") \
+                or f.get("saw") != "Lemma 2 'as stated'":
+            fails.append(f"--miss on uncommitted text should anchor to blob@: rc={rc} {out}")
+        elif call("--verify-anchor", f["anchor"])[0] != 0:
+            fails.append(f"--verify-anchor should accept a blob@ anchor on the working file: {f}")
+        # Refusals: no passing stamp; a missing --caught-by; a line outside the text.
+        with (root / ".gates" / "stamps.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": "f1", "ts": "2026-12-03T10:00:00", "gate": "proof-referee",
+                                 "path": "project.toml", "blob": blob_of(root, "project.toml"),
+                                 "verdict": "NEEDS-WORK", "pass": False, "kind": "review"}) + "\n")
+        for args, code, word in (
+                (("--miss", "proof-referee", "project.toml", "--caught-by", "owner", "--note", "x",
+                  "--line", "1"), 1, "never passed"),
+                (("--miss", "proof-referee", "work/m.md", "--note", "x", "--line", "1"), 2, "--caught-by"),
+                (("--miss", "proof-referee", "work/m.md", "--caught-by", "owner", "--note", "x",
+                  "--line", "99"), 2, "outside"),
+                (("--verify-anchor", "not-an-anchor"), 2, "not an anchor")):
+            rc, out = call(*args)
+            if rc != code or word not in out:
+                fails.append(f"{' '.join(args)} should exit {code} naming {word!r}: rc={rc} {out}")
 
 
 VALUE_OPTIONS = ("--kind", "--caveat-ok", "--from-agent", "--model", "--scope", "--root")
@@ -2026,10 +2423,16 @@ def main(argv: list[str]) -> int:
     if argv[0] == "--selftest":
         return selftest()
     root = Path(__file__).resolve().parent.parent
+    if "--miss" in argv or "--verify-anchor" in argv:
+        return miss_main(argv, root)
     # Options may come anywhere among the arguments; a lone `-` is the excerpt positional.
-    kind, caveat_ok, agent, model, scope, rest, i = "review", [], None, None, None, [], 0
+    kind, caveat_ok, agent, model, scope, allow_chain, rest, i = "review", [], None, None, None, False, [], 0
     while i < len(argv):
         a = argv[i]
+        if a == "--allow-chain":
+            allow_chain = True
+            i += 1
+            continue
         if a in VALUE_OPTIONS:
             if i + 1 >= len(argv):
                 print(f"gate-stamp: {a} needs a value", file=sys.stderr)
@@ -2092,7 +2495,8 @@ def main(argv: list[str]) -> int:
         return 2
     gate, path, verdict = argv[:3]
     return stamp(root, gate, path, verdict, argv[3] if agent is None else None, kind=kind,
-                 caveat_ok=caveat_ok, agent=agent, model=model, scope=scope)
+                 caveat_ok=caveat_ok, agent=agent, model=model, scope=scope,
+                 allow_chain=allow_chain)
 
 
 if __name__ == "__main__":

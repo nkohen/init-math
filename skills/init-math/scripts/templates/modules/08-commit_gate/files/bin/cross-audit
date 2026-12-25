@@ -18,6 +18,21 @@ Usage:
   bin/cross-audit --export <out-path> [--target <doc>] [--gate G] [--root DIR]
       Write a leak-free, verdict-stripped, `% source:`-stripped brief paste to <out-path>
       (or `-` for stdout) suitable for `/swarm` cross-model dispatch or external review.
+  bin/cross-audit --run <gate> <path> [--model M] [--dry-run] [--allow-cross-provider] [--root DIR]
+      Send the --export brief for <path> to another provider's headless CLI
+      ([gates.cross_audit.run] command, e.g. `agy` with `{brief_file}` from Claude Code or
+      `claude -p` from Antigravity on standard input, never the brief in argv) and stamp a reply
+      that names a
+      verdict as `bin/gate-stamp --kind audit <gate> <path> <VERDICT> - --model M` (a pass is
+      also recorded as with --record-pass). Off by default: this sends the file's text, its
+      claim and the opening lines of the files it cites to that other company. It refuses
+      unless [gates.cross_audit.run] enabled = true, or the owner passes --allow-cross-provider
+      from an interactive terminal (an agent cannot). It refuses a model whose family is unknown
+      or is the family that already passed the file. A CLI error, a quota or usage-limit reply,
+      a timeout ([gates.cross_audit.run] timeout_s) or a reply with no verdict is an
+      abstention: nothing is stamped (exit 3). The CLI gets a minimal environment (PATH, HOME,
+      locale) plus the variables named in env_passthrough. --dry-run prints the command and the
+      brief's size and sends nothing.
   bin/cross-audit --selftest
       Run built-in self-tests in a temporary directory.
 """
@@ -34,9 +49,11 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 AUDIT_GATES = ("proof-referee", "claim-auditor")
@@ -197,6 +214,7 @@ def _empty_state() -> dict:
         "pending_queue": [],
         "pending": None,
         "passes": [],
+        "abstentions": [],
     }
 
 
@@ -218,6 +236,8 @@ def load_state(root: Path) -> dict:
         base["pending_queue"] = []
     if not isinstance(base["passes"], list):
         base["passes"] = []
+    if not isinstance(base["abstentions"], list):
+        base["abstentions"] = []
     return base
 
 
@@ -236,6 +256,7 @@ def _preview_sync(state: dict, candidates: list[dict], every: int) -> dict:
         "pending_queue": list(state.get("pending_queue") or []),
         "pending": dict(state["pending"]) if isinstance(state.get("pending"), dict) else None,
         "passes": list(state.get("passes") or []),
+        "abstentions": list(state.get("abstentions") or []),
     }
     eligible_map = {(c["path"], c["blob"]): c for c in candidates}
     if st["pending"] is not None:
@@ -403,7 +424,7 @@ def build_export_brief(gs, root: Path, rel: str, gate: str | None = None) -> str
     lines.extend(cited or ["- none: no local cited files detected"])
     lines.append("TEXT:")
     lines.extend(f"{idx}: {ln}" for idx, ln in enumerate(san_lines, 1))
-    lines.append(f"VERDICT: end with exactly one of: passing {passing}; other {failing}")
+    lines.append(f"VERDICT: end with a line `Verdict: <word>` using exactly one of: passing {passing}; other {failing}")
     return "\n".join(lines) + "\n"
 
 
@@ -531,6 +552,193 @@ def cmd_export(gs, root: Path, out_arg: str, target: str | None, gate: str | Non
     return 0
 
 
+RUN_DEFAULT_TIMEOUT = 900
+# A minimal environment for the other provider's CLI: enough to find the program and its
+# login; anything else must be named in [gates.cross_audit.run] env_passthrough.
+RUN_BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "LOGNAME")
+_QUOTA_RE = re.compile(
+    r"usage limit|rate[ -]?limit|quota|resource[_ ]exhausted|\b429\b|overloaded|out of credits"
+    r"|credit balance|limit reached|try again later",
+    re.I,
+)
+_AUTH_RE = re.compile(r"not logged in|please log in|unauthori[sz]ed|\b401\b|authenticat", re.I)
+
+
+def run_config(gs, root: Path) -> dict:
+    """[gates.cross_audit.run], with defaults. A project without the table (one made before it
+    existed, or one that removed it) has the headless run switched off."""
+    ca = gs.load_cfg(root).get("gates", {}).get("cross_audit") or {}
+    raw = ca.get("run") if isinstance(ca.get("run"), dict) else {}
+    cmd = raw.get("command", [])
+    if isinstance(cmd, str):
+        cmd = cmd.split()
+    try:
+        timeout = int(raw.get("timeout_s", RUN_DEFAULT_TIMEOUT))
+    except (TypeError, ValueError):
+        timeout = RUN_DEFAULT_TIMEOUT
+    passthrough = raw.get("env_passthrough", [])
+    return {
+        "enabled": raw.get("enabled") is True,
+        "command": [str(c) for c in cmd] if isinstance(cmd, list) else [],
+        "model": str(raw.get("model") or ""),
+        "timeout_s": timeout if timeout >= 1 else RUN_DEFAULT_TIMEOUT,
+        "env_passthrough": [str(e) for e in passthrough] if isinstance(passthrough, list) else [],
+    }
+
+
+def _review_families(gs, root: Path, rel: str) -> set[str]:
+    """Model families of the passing non-audit reviews of `rel` as it is now."""
+    stamps = gs.read_rows(root / ".gates" / "stamps.jsonl")
+    sent = gs.read_rows(root / ".gates" / "dispatches.jsonl")
+    v = gs.verdicts(root)
+    blob = gs.blob_of(root, rel)
+    fams: set[str] = set()
+    for r in stamps:
+        if r.get("path") != rel or not gs.row_passed(r, v):
+            continue
+        if r.get("kind", "review") in ("last-look", "interrupted", "audit"):
+            continue
+        g = str(r.get("gate") or "")
+        key = gs.statement_key(root, g, rel) if r.get("pkey") else None
+        if not gs.same_content(r, blob, key):
+            continue
+        fam = gs._infer_family(r, sent, g)
+        if fam:
+            fams.add(fam)
+    return fams
+
+
+def _reply_text(stdout: str) -> str:
+    """The model's reply from a CLI's stdout: a JSON object's `result` (or `response`) when the
+    CLI printed one (claude -p --output-format json, agy --output-format json), else the text."""
+    s = stdout.strip()
+    if s.startswith("{"):
+        try:
+            data = json.loads(s)
+        except ValueError:
+            return stdout
+        if isinstance(data, dict):
+            for k in ("result", "response", "text"):
+                if isinstance(data.get(k), str):
+                    return data[k]
+    return stdout
+
+
+def _abstain(root: Path, rel: str, gate: str, model: str, why: str) -> int:
+    st = load_state(root)
+    st.setdefault("abstentions", [])
+    st["abstentions"] = (st.get("abstentions") or []) + [{
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "path": rel, "gate": gate, "model": model,
+        "why": why[:300],
+    }]
+    save_state(root, st)
+    print(f"cross-audit: abstained, nothing stamped ({why[:300]}). Run it again later, or "
+          f"use bin/cross-audit --export and a /swarm dispatch instead.", file=sys.stderr)
+    return 3
+
+
+def cmd_run(gs, root: Path, gate: str, path: str, model_arg: str | None, dry_run: bool,
+            allow_cross_provider: bool) -> int:
+    rel = gs.rel_path(root, path)
+    if gate not in gs.verdicts(root):
+        print(f"cross-audit: unknown gate '{gate}' ([gates.verdicts] in project.toml).", file=sys.stderr)
+        return 2
+    cfg = run_config(gs, root)
+    model = model_arg or cfg["model"]
+    cmd = list(cfg["command"])
+    if not cmd:
+        print("cross-audit: [gates.cross_audit.run] command is empty: name the other provider's "
+              "command-line tool (for example [\"agy\", \"--disable-slash-commands\", \"--sandbox\", "
+              "\"--model\", \"{model}\", \"--print=Read and follow all instructions in {brief_file} "
+              "exactly.\"] from Claude Code, or [\"claude\", \"-p\"] from Antigravity).", file=sys.stderr)
+        return 2
+    fam = gs.model_family(model)
+    if not fam:
+        print(f"cross-audit: refused. Give the auditor's model (--model, or [gates.cross_audit.run] "
+              f"model) as an id whose family is known (got {model or 'none'!r}): the stamp must "
+              f"say which family audited, or the one-family note cannot clear.", file=sys.stderr)
+        return 1
+    fams = _review_families(gs, root, rel)
+    if fam in fams:
+        print(f"cross-audit: refused. {model} is a {fam} model, the family that already passed "
+              f"{rel} ({', '.join(sorted(fams))}): a same-family audit is not a second opinion. "
+              f"Name a model of another family.", file=sys.stderr)
+        return 1
+    brief = build_export_brief(gs, root, rel, gate=gate)
+    argv = [c.replace("{model}", model) for c in cmd]
+    if model and not any("{model}" in c for c in cmd):
+        argv += ["--model", model]
+    if dry_run:
+        print(f"cross-audit --run (dry run, nothing sent): {gate} on {rel}")
+        delivery = "brief via {brief_file}" if any("{brief_file}" in a for a in argv) else "brief on standard input"
+        print(f"  would run: {' '.join(shlex.quote(a) for a in argv)}  ({delivery}, "
+              f"{len(brief.encode('utf-8'))} bytes)")
+        print(f"  auditor family: {fam}; reviews so far: {', '.join(sorted(fams)) or 'none recorded'}")
+        print(f"  [gates.cross_audit.run] enabled = {str(cfg['enabled']).lower()}")
+        return 0
+    if not cfg["enabled"]:
+        if not allow_cross_provider:
+            print("cross-audit: refused. --run sends this file's text, its claim and the opening "
+                  "lines of the files it cites to another company's model (through "
+                  f"`{argv[0]}`), outside this project's own provider. That is off: set "
+                  "[gates.cross_audit.run] enabled = true in project.toml if the owner agrees, or "
+                  "the owner can pass --allow-cross-provider once from a terminal. "
+                  "--dry-run shows what would be sent.", file=sys.stderr)
+            return 1
+        if not sys.stdin.isatty():
+            print("cross-audit: refused. --allow-cross-provider is the owner's one-off consent and "
+                  "is accepted only from an interactive terminal; an agent cannot give it. Ask the "
+                  "owner, or have them set [gates.cross_audit.run] enabled = true.", file=sys.stderr)
+            return 1
+    env = {k: os.environ[k] for k in RUN_BASE_ENV + tuple(cfg["env_passthrough"]) if k in os.environ}
+    brief_file = None
+    try:
+        if any("{brief_file}" in a for a in argv):
+            fd, brief_file = tempfile.mkstemp(prefix="cross-audit-brief-", suffix=".md")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(brief)
+            argv = [a.replace("{brief_file}", brief_file) for a in argv]
+        try:
+            r = subprocess.run(argv, input=brief, capture_output=True, text=True, cwd=root,
+                               env=env, timeout=cfg["timeout_s"])
+        except subprocess.TimeoutExpired:
+            return _abstain(root, rel, gate, model, f"no reply within {cfg['timeout_s']} s")
+        except OSError as e:
+            return _abstain(root, rel, gate, model, f"could not start {argv[0]}: {e}")
+    finally:
+        if brief_file:
+            Path(brief_file).unlink(missing_ok=True)
+    reply = _reply_text(r.stdout)
+    words = list(gs.verdicts(root)[gate]) + list(gs.failing(root).get(gate, []))
+    named = gs.verdict_line_words(reply, words)
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip()[-300:]
+        kind = ("quota or usage limit" if _QUOTA_RE.search(tail) or _QUOTA_RE.search(reply[:400])
+                else "not logged in" if _AUTH_RE.search(tail) else f"exit {r.returncode}")
+        return _abstain(root, rel, gate, model, f"{argv[0]}: {kind}: {tail}")
+    if not named:
+        why = ("quota or usage limit" if _QUOTA_RE.search(reply[:400]) else
+               "the reply names no verdict of " + gate)
+        return _abstain(root, rel, gate, model, why)
+    verdict = named[0]
+    gs_path = Path(__file__).resolve().parent / "gate-stamp"
+    if not gs_path.is_file():
+        gs_path = root / "bin" / "gate-stamp"
+    st = subprocess.run([sys.executable, str(gs_path), "--root", str(root), "--kind", "audit",
+                         gate, rel, verdict, "-", "--model", model],
+                        input=reply, capture_output=True, text=True, cwd=root)
+    sys.stdout.write(st.stdout)
+    sys.stderr.write(st.stderr)
+    if st.returncode != 0:
+        return st.returncode
+    if verdict in gs.verdicts(root)[gate]:
+        return cmd_record_pass(gs, root, rel, gate, model, verdict)
+    print(f"cross-audit: {model} ({fam}) returned {verdict} on {rel}: recorded as a failing "
+          f"audit. A confirmed defect is a review-miss: see docs/discipline/gate-chain.md, "
+          f"\"Cross-model audit\".")
+    return 0
+
+
 def selftest() -> int:
     me = Path(__file__).resolve()
     fails: list[str] = []
@@ -553,7 +761,7 @@ def selftest() -> int:
         def call(*args):
             r = subprocess.run(
                 [sys.executable, str(me), "--root", str(root), *args],
-                capture_output=True, text=True, cwd=root, timeout=60,
+                capture_output=True, text=True, cwd=root, timeout=60, stdin=subprocess.DEVNULL,
             )
             return r.returncode, r.stdout + r.stderr
 
@@ -607,7 +815,7 @@ def selftest() -> int:
                         "already checked", "previous round", "Verdict: CLEAN"):
                 if bad in txt:
                     fails.append(f"--export leaked {bad!r} in:\n{txt}")
-            if "Statement 5" not in txt or "VERDICT: end with exactly one of" not in txt:
+            if "Statement 5" not in txt or "Verdict: <word>" not in txt:
                 fails.append(f"--export missing body or verdict options:\n{txt}")
 
         # Record cross-family audit pass and verify pending clears and t5 leaves eligibility
@@ -626,10 +834,134 @@ def selftest() -> int:
         if st.get("selected") is not None or len(st.get("eligible", [])) != 4 or len(st.get("passes", [])) != 1:
             fails.append(f"--status after pass unexpected: {st}")
 
+        run_selftest(root, call, fails)
+
     for f in fails:
         print("FAIL", f)
     print("cross-audit selftest:", "FAIL" if fails else "ok")
     return 1 if fails else 0
+
+
+STUB_OK = """import json, pathlib, sys
+brief = sys.stdin.read()
+pathlib.Path(sys.argv[0]).with_suffix(".log").write_text(json.dumps(
+    {"argv": sys.argv[1:], "brief_on_stdin": "CLAIM:" in brief and "TEXT:" in brief,
+     "brief_in_argv": any("CLAIM:" in a for a in sys.argv[1:])}))
+print("Reviewed: work/t1.md")
+print()
+print("I re-derived each step of the proof from the statement and the cited facts; every")
+print("inference follows from the line before it, and the conclusion is the stated claim.")
+print()
+print("Verdict: CLEAN")
+"""
+STUB_JSON_FAIL = """import json, sys
+sys.stdin.read()
+print(json.dumps({"result": "Reviewed: work/t2.md\\n\\n1. Step 2 does not follow from step 1 as "
+                            "written: the bound is used before it is proved. major\\n\\nVerdict: NEEDS-WORK"}))
+"""
+STUB_QUOTA = """import sys
+sys.stdin.read()
+sys.stderr.write("Error: usage limit reached for this plan; try again later\\n")
+sys.exit(1)
+"""
+STUB_SLOW = """import sys, time
+sys.stdin.read()
+time.sleep(5)
+print("Verdict: CLEAN")
+"""
+STUB_NO_VERDICT = """import sys
+sys.stdin.read()
+print("I could not finish the review in the time I had.")
+"""
+
+
+def run_selftest(root: Path, call, fails: list[str]) -> None:
+    """--run against stub CLIs (absolute paths under the temp project: no real CLI is reached)."""
+    base_toml = (root / "project.toml").read_text(encoding="utf-8")
+    stubs = root / "stubs"
+    stubs.mkdir()
+    for name, src in (("ok", STUB_OK), ("json_fail", STUB_JSON_FAIL), ("quota", STUB_QUOTA),
+                      ("slow", STUB_SLOW), ("no_verdict", STUB_NO_VERDICT)):
+        (stubs / f"{name}.py").write_text(src, encoding="utf-8")
+
+    def configure(stub: str | None, model: str = "gemini-4-neon-high", enabled: bool = True,
+                  timeout: int = 60) -> None:
+        text = base_toml
+        if stub:
+            text += ("[gates.cross_audit.run]\n"
+                     f"enabled = {'true' if enabled else 'false'}\n"
+                     f"command = [{json.dumps(sys.executable)}, {json.dumps(str(stubs / (stub + '.py')))}]\n"
+                     f"model = {json.dumps(model)}\ntimeout_s = {timeout}\nenv_passthrough = []\n")
+        (root / "project.toml").write_text(text, encoding="utf-8")
+
+    def stamps() -> list[dict]:
+        return [json.loads(x) for x in (root / ".gates" / "stamps.jsonl").read_text().splitlines() if x]
+
+    log = stubs / "ok.log"
+    # 1. No [gates.cross_audit.run] table (an upgraded project): off. The command is empty, so
+    #    it says what to set; with a table that is not enabled it refuses on the data boundary.
+    configure(None)
+    rc, out = call("--run", "proof-referee", "work/t1.md")
+    if rc == 0 or log.exists():
+        fails.append(f"--run with no run table must not send anything: rc={rc} {out}")
+    configure("ok", enabled=False)
+    rc, out = call("--run", "proof-referee", "work/t1.md")
+    if rc != 1 or "another company" not in out or log.exists():
+        fails.append(f"--run must refuse when enabled = false: rc={rc} {out}")
+    rc, out = call("--run", "proof-referee", "work/t1.md", "--allow-cross-provider")
+    if rc != 1 or "interactive terminal" not in out or log.exists():
+        fails.append(f"--allow-cross-provider must be refused without a terminal: rc={rc} {out}")
+    rc, out = call("--run", "proof-referee", "work/t1.md", "--dry-run")
+    if rc != 0 or "nothing sent" not in out or "--model gemini-4-neon-high" not in out or log.exists():
+        fails.append(f"--dry-run must show the command and send nothing: rc={rc} {out}")
+    # 2. Family checks.
+    configure("ok", model="claude-opus-5-5")
+    rc, out = call("--run", "proof-referee", "work/t1.md")
+    if rc != 1 or "same-family" not in out or log.exists():
+        fails.append(f"--run must refuse a model of the reviewing family: rc={rc} {out}")
+    configure("ok", model="inherit")
+    rc, out = call("--run", "proof-referee", "work/t1.md")
+    if rc != 1 or "family is known" not in out or log.exists():
+        fails.append(f"--run must refuse a model with no known family: rc={rc} {out}")
+    # 3. Happy path: brief on stdin, audit stamp with the model, pass recorded, note cleared.
+    configure("ok")
+    n0 = len(stamps())
+    rc, out = call("--run", "proof-referee", "work/t1.md")
+    rows = stamps()[n0:]
+    if rc != 0 or len(rows) != 1 or rows[0].get("kind") != "audit" \
+            or rows[0].get("model") != "gemini-4-neon-high" or rows[0].get("verdict") != "CLEAN":
+        fails.append(f"--run happy path should stamp one audit row: rc={rc} {out} {rows}")
+    seen = json.loads(log.read_text()) if log.exists() else {}
+    if seen.get("argv") != ["--model", "gemini-4-neon-high"] or not seen.get("brief_on_stdin") \
+            or seen.get("brief_in_argv"):
+        fails.append(f"--run must pass the brief on stdin only: {seen}")
+    st = json.loads(call("--status", "--json")[1])
+    if not any(p.get("path") == "work/t1.md" and p.get("model") == "gemini-4-neon-high"
+               for p in st.get("passes", [])):
+        fails.append(f"--run pass should be recorded: {st.get('passes')}")
+    gs_out = subprocess.run([sys.executable, str(root / "bin" / "gate-stamp"), "--root", str(root),
+                             "--list", "work/t1.md"], capture_output=True, text=True).stdout
+    if "one model family" in gs_out:
+        fails.append(f"a passing cross-family --run audit should clear the one-family note: {gs_out}")
+    # 4. A JSON reply with a failing verdict is stamped as a failing audit, not a pass.
+    configure("json_fail")
+    n0 = len(stamps())
+    rc, out = call("--run", "proof-referee", "work/t2.md")
+    rows = stamps()[n0:]
+    if rc != 0 or len(rows) != 1 or rows[0].get("verdict") != "NEEDS-WORK" or rows[0].get("pass"):
+        fails.append(f"--run should stamp a failing JSON reply as a failing audit: rc={rc} {out} {rows}")
+    # 5. Abstentions: quota, timeout, no verdict. Nothing stamped, exit 3.
+    for stub, timeout, word in (("quota", 60, "quota"), ("slow", 1, "no reply within"),
+                                ("no_verdict", 60, "no verdict")):
+        configure(stub, timeout=timeout)
+        n0 = len(stamps())
+        rc, out = call("--run", "proof-referee", "work/t3.md")
+        if rc != 3 or word not in out or len(stamps()) != n0:
+            fails.append(f"--run {stub} should abstain without a stamp: rc={rc} {out}")
+    st = json.loads((root / STATE_REL).read_text())
+    if len(st.get("abstentions") or []) != 3:
+        fails.append(f"three abstentions should be logged in the state: {st.get('abstentions')}")
+    configure(None)
 
 
 def main(argv: list[str]) -> int:
@@ -648,6 +980,9 @@ def main(argv: list[str]) -> int:
     model: str | None = None
     verdict: str | None = None
     as_json = False
+    run_args: list[str] = []
+    dry_run = False
+    allow_cross = False
 
     i = 0
     while i < len(argv):
@@ -666,6 +1001,19 @@ def main(argv: list[str]) -> int:
             i += 1
         elif a == "--json":
             as_json = True
+            i += 1
+        elif a == "--run":
+            if i + 2 >= len(argv):
+                print("cross-audit: --run needs a gate and a path", file=sys.stderr)
+                return 2
+            mode = "run"
+            run_args = [argv[i + 1], argv[i + 2]]
+            i += 3
+        elif a == "--dry-run":
+            dry_run = True
+            i += 1
+        elif a == "--allow-cross-provider":
+            allow_cross = True
             i += 1
         elif a == "--record-pass":
             if i + 1 >= len(argv):
@@ -721,7 +1069,9 @@ def main(argv: list[str]) -> int:
         return cmd_record_pass(gs, root, str(record_path), gate, model, verdict)
     if mode == "export":
         return cmd_export(gs, root, str(export_path), target, gate)
-    print("cross-audit: specify one of --select, --status, --record-pass, --export, or --selftest",
+    if mode == "run":
+        return cmd_run(gs, root, run_args[0], run_args[1], model, dry_run, allow_cross)
+    print("cross-audit: specify one of --select, --status, --record-pass, --export, --run, or --selftest",
           file=sys.stderr)
     return 2
 

@@ -1,0 +1,36 @@
+[project]
+name = {{toml.project.name}}
+slug = {{toml.project.slug}}
+owner = {{toml.project.owner}}
+kind = {{toml.project.kind}}
+init_date = {{toml.project.init_date}}
+
+[stack]
+tools = [{{#each toml.stack.tools}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+run_cmd = {{toml.stack.run_cmd}}
+check_cmd = {{toml.stack.check_cmd}}
+watched_commands = [{{#each toml.stack.watched_commands}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+expected_lines = [{{#each toml.stack.expected_lines}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+{{#each stack.failure_signatures}}
+
+[[stack.failure_signatures]]
+label = "{{label}}"
+regex = '{{regex}}'
+{{/each}}
+
+[tiers]
+strong = {{toml.tiers.strong}}
+worker = {{toml.tiers.worker}}
+worker_agents = [{{#each toml.worker_agents}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
+worker_refused_commands = []
+
+[records]
+protected_dirs = [".gates", "docs/design/owner"]
+
+[review]
+limit = {{review.limit}}
+
+{{#each project_toml_sections}}
+{{.}}
+
+{{/each}}

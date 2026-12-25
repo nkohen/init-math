@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Verify a reflection fix with a two-worktree regression proof before `bin/journal --applied`.
+
+selftest: yes
+
+NOT pre-approved: the owner sees the command before it runs.
+
+What it proves:
+  1. At `sha^` with ONLY `--test` overlaid from `sha`, the regression test FAILS (non-zero).
+  2. At `sha`, the regression test PASSES (exit 0).
+  3. All hook selftests under `hooks/selftest/` PASS at `sha` (run via unittest directly,
+     avoiding recursive `bin/journal --selftest`).
+
+Writes a hashed verification artifact to `logs/replays/<sha12>.json` that
+`bin/journal --applied ... --check script` requires.
+
+Usage:
+  bin/reflect-verify --commit SHA --test hooks/selftest/test_foo.py [--root DIR]
+  bin/reflect-verify --selftest
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+def _artifact_digest(rec: dict) -> str:
+    payload = {k: v for k, v in rec.items() if k != "digest"}
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _run_test_file(wt: Path, test_rel: str) -> tuple[int, str]:
+    tp = wt / test_rel
+    if not tp.is_file():
+        return 2, f"test file missing in worktree: {test_rel}"
+    if tp.suffix == ".py":
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", str(tp.parent), "-p", tp.name]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(wt / "hooks") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    else:
+        cmd = [str(tp)]
+        env = dict(os.environ)
+    r = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, env=env, timeout=120)
+    return r.returncode, (r.stdout + "\n" + r.stderr).strip()
+
+
+def _run_hook_selftests(wt: Path) -> tuple[int, str]:
+    tdir = wt / "hooks" / "selftest"
+    if not tdir.is_dir():
+        return 0, "no hooks/selftest directory"
+    tests = sorted(tdir.glob("test_*.py"))
+    if not tests:
+        return 0, "no hook selftests"
+    r = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", str(tdir), "-p", "test_*.py"],
+        cwd=wt, capture_output=True, text=True, timeout=180,
+    )
+    return r.returncode, (r.stdout + "\n" + r.stderr).strip()
+
+
+def verify(root: Path, commit: str, test_rel: str) -> dict:
+    rv = _git(root, "rev-parse", "--verify", "--quiet", commit + "^{commit}")
+    if rv.returncode != 0:
+        raise SystemExit(f"reflect-verify: {commit!r} is not a valid commit")
+    sha_full = rv.stdout.strip()
+    sha12 = sha_full[:12]
+
+    parent_r = _git(root, "rev-parse", "--verify", "--quiet", f"{sha_full}^")
+    if parent_r.returncode != 0:
+        raise SystemExit(f"reflect-verify: {sha12} has no parent commit (cannot prove before/after)")
+    parent_full = parent_r.stdout.strip()
+
+    tree_r = _git(root, "rev-parse", sha_full + "^{tree}")
+    if tree_r.returncode != 0:
+        raise SystemExit(f"reflect-verify: cannot read tree for {sha12}")
+    tree_hash = tree_r.stdout.strip()
+
+    test_rel = test_rel.replace("\\", "/")
+    while test_rel.startswith("./"):
+        test_rel = test_rel[2:]
+    test_show = _git(root, "show", f"{sha_full}:{test_rel}")
+    if test_show.returncode != 0:
+        raise SystemExit(f"reflect-verify: {test_rel!r} does not exist in commit {sha12}")
+
+    with tempfile.TemporaryDirectory(prefix="reflect-verify-") as tmp:
+        wt_before = Path(tmp) / "before"
+        wt_after = Path(tmp) / "after"
+        try:
+            r1 = _git(root, "worktree", "add", "--detach", str(wt_before), parent_full)
+            r2 = _git(root, "worktree", "add", "--detach", str(wt_after), sha_full)
+            if r1.returncode != 0 or r2.returncode != 0:
+                raise SystemExit(f"reflect-verify: worktree add failed: {r1.stderr} {r2.stderr}")
+
+            # Overlay ONLY the test file from sha onto sha^.
+            overlay = wt_before / test_rel
+            overlay.parent.mkdir(parents=True, exist_ok=True)
+            overlay.write_text(test_show.stdout, encoding="utf-8")
+
+            before_rc, before_out = _run_test_file(wt_before, test_rel)
+            after_rc, after_out = _run_test_file(wt_after, test_rel)
+            selftest_rc, selftest_out = _run_hook_selftests(wt_after)
+        finally:
+            _git(root, "worktree", "remove", "--force", str(wt_before))
+            _git(root, "worktree", "remove", "--force", str(wt_after))
+            _git(root, "worktree", "prune")
+
+    if before_rc == 0:
+        raise SystemExit(
+            f"reflect-verify: FAIL — {test_rel} already PASSED at {sha12}^ (exit 0); "
+            "it does not reproduce the bug the fix claims to address."
+        )
+    if after_rc != 0:
+        raise SystemExit(
+            f"reflect-verify: FAIL — {test_rel} FAILED at {sha12} (exit {after_rc}):\n"
+            + after_out[-600:]
+        )
+    if selftest_rc != 0:
+        raise SystemExit(
+            f"reflect-verify: FAIL — hook selftests failed at {sha12} (exit {selftest_rc}):\n"
+            + selftest_out[-600:]
+        )
+
+    rec = {
+        "sha": sha12,
+        "sha_full": sha_full,
+        "tree": tree_hash,
+        "test": test_rel,
+        "before_rc": before_rc,
+        "after_rc": after_rc,
+        "selftest_rc": selftest_rc,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    rec["digest"] = _artifact_digest(rec)
+
+    out_dir = root / "logs" / "replays"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{sha12}.json"
+    out_path.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return rec
+
+
+def selftest() -> int:
+    with tempfile.TemporaryDirectory(prefix="reflect-verify-st-") as d:
+        root = Path(d)
+        env = dict(os.environ)
+        env.update({
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+        })
+
+        def g(*args: str) -> str:
+            r = subprocess.run(["git", "-C", d, *args], capture_output=True, text=True,
+                               env=env, check=True)
+            return r.stdout.strip()
+
+        g("init")
+        (root / "hooks" / "selftest").mkdir(parents=True)
+        (root / "hooks" / "mod.py").write_text("def add(a, b):\n    return a - b\n")
+        g("add", ".")
+        g("commit", "-m", "buggy baseline")
+
+        # Good fix: regression test fails on sha^ and passes on sha.
+        (root / "hooks" / "mod.py").write_text("def add(a, b):\n    return a + b\n")
+        (root / "hooks" / "selftest" / "test_mod.py").write_text(
+            "import sys, unittest\nfrom pathlib import Path\n"
+            "sys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n"
+            "import mod\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_add(self):\n"
+            "        self.assertEqual(mod.add(2, 3), 5)\n"
+            "if __name__ == '__main__': unittest.main()\n"
+        )
+        g("add", ".")
+        g("commit", "-m", "fix add")
+        fix_sha = g("rev-parse", "HEAD")
+
+        rec = verify(root, fix_sha, "hooks/selftest/test_mod.py")
+        assert rec["before_rc"] != 0 and rec["after_rc"] == 0 and rec["selftest_rc"] == 0
+        art = root / "logs" / "replays" / f"{fix_sha[:12]}.json"
+        assert art.is_file()
+        loaded = json.loads(art.read_text())
+        assert loaded["digest"] == _artifact_digest(loaded)
+
+        # Bad fix: test already passes at sha^ -> MUST fail closed.
+        (root / "hooks" / "selftest" / "test_noop.py").write_text(
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertTrue(True)\n"
+            "if __name__ == '__main__': unittest.main()\n"
+        )
+        g("add", ".")
+        g("commit", "-m", "noop test")
+        noop_sha = g("rev-parse", "HEAD")
+        failed = False
+        try:
+            verify(root, noop_sha, "hooks/selftest/test_noop.py")
+        except SystemExit:
+            failed = True
+        assert failed, "reflect-verify must reject a test that already passes at sha^"
+    print("reflect-verify selftest OK")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="bin/reflect-verify", description=__doc__)
+    ap.add_argument("--commit", help="commit SHA to verify")
+    ap.add_argument("--test", help="repo-relative regression test file path")
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    if not a.commit or not a.test:
+        ap.error("--commit and --test are required")
+    rec = verify(Path(a.root).resolve(), a.commit, a.test)
+    print(f"PASS reflect-verify: {rec['sha']} ({rec['test']}: "
+          f"before_rc={rec['before_rc']}, after_rc={rec['after_rc']}, "
+          f"selftest_rc={rec['selftest_rc']})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Check epistemic wiki integrity: required directories, contradictions sections on topics,
+position provenance fields (`disagrees-with`, `basis`, `target-source`, `characterized-by`,
+`superseded_by`), and dead local links (skipping immutable `wiki/raw/`).
+
+selftest: yes
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WIKI_DIRS = ("raw", "inbox", "sources", "authors", "topics", "positions")
+VALID_DISAGREES = ("source-author", "characterization", "both", "none")
+CHAR_BASIS = ("misquote", "misreading", "omission", "scope", "inference")
+ALL_BASIS = CHAR_BASIS + ("argument", "evidence", "primary-text", "counterexample")
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
+
+
+def _fm_field(txt: str, key: str) -> str | None:
+    m = re.search(rf"^{re.escape(key)}:\s*(.*)$", txt, re.M)
+    return m.group(1).strip() if m else None
+
+
+def _source_exists(root: Path, ref: str) -> bool:
+    p = (root / ref).resolve()
+    if p.is_relative_to(root.resolve()) and p.is_file():
+        return True
+    p2 = (root / "wiki" / ref).resolve()
+    return p2.is_relative_to(root.resolve()) and p2.is_file()
+
+
+def _characterizer_ok(root: Path, val: str) -> bool:
+    if val == "agent":
+        return True
+    candidates = [
+        root / "wiki" / "sources" / val,
+        root / "wiki" / "sources" / f"{val}.md",
+        root / val,
+    ]
+    return any(c.resolve().is_relative_to(root.resolve()) and c.is_file() for c in candidates)
+
+
+def _superseded_ok(pos_dir: Path, val: str) -> bool:
+    if val == "none":
+        return True
+    return (pos_dir / val).is_file() or (pos_dir / f"{val}.md").is_file()
+
+
+def check_wiki(root: Path) -> list[str]:
+    problems: list[str] = []
+    wdir = root / "wiki"
+    if not wdir.is_dir():
+        return ["wiki/ directory missing"]
+    for sub in WIKI_DIRS:
+        if not (wdir / sub).is_dir():
+            problems.append(f"wiki/{sub}/ directory missing")
+    topics_dir = wdir / "topics"
+    if topics_dir.is_dir():
+        for p in sorted(topics_dir.glob("*.md")):
+            if p.name.startswith("_"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            if "## Contradictions / Disputed Claims" not in txt:
+                problems.append(
+                    f"{p.relative_to(root)}: missing '## Contradictions / Disputed Claims' section"
+                )
+    pos_dir = wdir / "positions"
+    if pos_dir.is_dir():
+        for p in sorted(pos_dir.glob("*.md")):
+            if p.name.startswith("_"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            dw = _fm_field(txt, "disagrees-with")
+            if not dw:
+                problems.append(f"{p.relative_to(root)}: missing 'disagrees-with:' field")
+            elif dw not in VALID_DISAGREES:
+                problems.append(
+                    f"{p.relative_to(root)}: invalid disagrees-with '{dw}' "
+                    f"(expected one of {VALID_DISAGREES})"
+                )
+            basis = _fm_field(txt, "basis")
+            if not basis:
+                problems.append(f"{p.relative_to(root)}: missing non-empty 'basis:' field")
+            elif dw in ("characterization", "both") and basis not in CHAR_BASIS:
+                problems.append(
+                    f"{p.relative_to(root)}: basis '{basis}' invalid for disagrees-with={dw} "
+                    f"(expected one of {CHAR_BASIS})"
+                )
+            elif basis not in ALL_BASIS:
+                problems.append(
+                    f"{p.relative_to(root)}: invalid basis '{basis}' (expected one of {ALL_BASIS})"
+                )
+            target = _fm_field(txt, "target-source")
+            if not target:
+                problems.append(f"{p.relative_to(root)}: missing 'target-source:' field")
+            elif not _source_exists(root, target):
+                problems.append(
+                    f"{p.relative_to(root)}: target-source '{target}' does not exist"
+                )
+            if dw in ("characterization", "both"):
+                char_by = _fm_field(txt, "characterized-by")
+                if not char_by:
+                    problems.append(
+                        f"{p.relative_to(root)}: missing 'characterized-by:' field "
+                        f"(required for disagrees-with={dw}: 'agent' or source slug)"
+                    )
+                elif not _characterizer_ok(root, char_by):
+                    problems.append(
+                        f"{p.relative_to(root)}: characterized-by '{char_by}' is neither 'agent' "
+                        "nor an existing source note"
+                    )
+            sup = _fm_field(txt, "superseded_by")
+            if sup is None or not sup:
+                problems.append(f"{p.relative_to(root)}: missing 'superseded_by:' field")
+            elif not _superseded_ok(pos_dir, sup):
+                problems.append(
+                    f"{p.relative_to(root)}: superseded_by target '{sup}' does not exist in wiki/positions/"
+                )
+    for p in sorted(wdir.rglob("*.md")):
+        # Skip immutable raw/ sources (clipped pages may contain external relative links).
+        rel_parts = p.relative_to(wdir).parts
+        if rel_parts and rel_parts[0] == "raw":
+            continue
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        for target in LINK_RE.findall(txt):
+            if "://" in target or target.startswith("mailto:"):
+                continue
+            dest = (p.parent / target).resolve()
+            if not dest.exists():
+                problems.append(f"{p.relative_to(root)}: broken link '{target}'")
+    return problems
+
+
+def selftest() -> int:
+    with tempfile.TemporaryDirectory() as d:
+        r = Path(d)
+        for sub in WIKI_DIRS:
+            (r / "wiki" / sub).mkdir(parents=True)
+        # Immutable raw file with a relative link must NOT fail wiki-check.
+        (r / "wiki" / "raw" / "clipped.md").write_text("[external-rel](chapter2.html)\n")
+        (r / "wiki" / "sources" / "secondary.md").write_text("# Secondary\n")
+        (r / "wiki" / "topics" / "practice.md").write_text(
+            "# Practice\n\n## Contradictions / Disputed Claims\n\nNone yet.\n"
+        )
+        # Valid 3-party characterization disagreement.
+        (r / "wiki" / "positions" / "p1.md").write_text(
+            "---\n"
+            "disagrees-with: characterization\n"
+            "basis: misreading\n"
+            "target-source: wiki/raw/clipped.md\n"
+            "characterized-by: secondary\n"
+            "superseded_by: none\n"
+            "---\n# P1\n"
+        )
+        # Valid source-author disagreement superseding none.
+        (r / "wiki" / "positions" / "p2.md").write_text(
+            "---\n"
+            "disagrees-with: source-author\n"
+            "basis: argument\n"
+            "target-source: wiki/raw/clipped.md\n"
+            "superseded_by: p1\n"
+            "---\n# P2\n"
+        )
+        assert check_wiki(r) == [], check_wiki(r)
+
+        # Invalid characterization basis, missing target-source, missing characterized-by, broken superseded_by.
+        (r / "wiki" / "positions" / "bad.md").write_text(
+            "---\n"
+            "disagrees-with: characterization\n"
+            "basis: vibes\n"
+            "superseded_by: ghost\n"
+            "---\n"
+        )
+        probs = check_wiki(r)
+        assert any("basis 'vibes'" in x for x in probs), probs
+        assert any("target-source:" in x for x in probs), probs
+        assert any("characterized-by:" in x for x in probs), probs
+        assert any("superseded_by target 'ghost'" in x for x in probs), probs
+    print("bin/wiki-check selftest: ok")
+    return 0
+
+
+def main() -> int:
+    if "--selftest" in sys.argv[1:]:
+        return selftest()
+    probs = check_wiki(ROOT)
+    if probs:
+        for p in probs:
+            print(f"FAIL  {p}")
+        return 1
+    print("PASS  wiki-check ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

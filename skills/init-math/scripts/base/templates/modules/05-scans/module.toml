@@ -1,0 +1,9 @@
+id = "scans"
+number = 5
+title = "Structural scans"
+group = "C"
+status = "included"
+core = false
+order = 50
+summary = "Generic Markdown link, definition, orphan, stale-status, and changed-file checks."
+allow_commands = ["bin/link-check", "bin/define-check", "bin/orphan-check", "bin/stale-status-scan", "bin/check-changed"]

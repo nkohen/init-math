@@ -425,13 +425,17 @@ def call_judge_model(
     """Invoke a cross-family judge backend with network tools disabled."""
     if backend == "antigravity":
         prompt_file: Path | None = None
+        cmd = ["agy", "--output-format", "json", "--disable-slash-commands", "--sandbox"]
         if len(prompt.encode("utf-8")) >= 60_000:
             prompt_file = cwd / ".judge-prompt.md"
             prompt_file.write_text(prompt, encoding="utf-8")
-            p_arg = f"--print=Read and follow all instructions in {prompt_file.name} exactly."
+            cmd += ["--mode", "auto"]
+            p_arg = (
+                f"--print=Read the entire file {prompt_file.name} "
+                "(continuing with ByteOffset if truncated) and follow its instructions exactly."
+            )
         else:
             p_arg = f"--print={prompt}"
-        cmd = ["agy", "--output-format", "json", "--disable-slash-commands", "--sandbox"]
         if model:
             cmd += ["--model", model]
         if effort and not agy_model_has_effort(model):
@@ -445,8 +449,15 @@ def call_judge_model(
                 prompt_file.unlink(missing_ok=True)
         if r.returncode != 0:
             raise RuntimeError(f"agy judge failed ({r.returncode}): {r.stderr[-400:]}")
-        raw = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {"result": r.stdout}
-        text = _extract_ag_result(raw) or r.stdout
+        is_json = r.stdout.strip().startswith("{")
+        raw = json.loads(r.stdout) if is_json else {"result": r.stdout}
+        text = _extract_ag_result(raw)
+        if not text:
+            if is_json:
+                raise JudgeParseError(
+                    f"Empty agy judge response (status={raw.get('status')!r}, error={raw.get('error')!r})"
+                )
+            text = r.stdout
         usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
         return {"raw": raw, "text": text, "usage": usage, "cost_usd": raw.get("total_cost_usd")}
 

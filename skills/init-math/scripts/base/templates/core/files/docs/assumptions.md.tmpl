@@ -1,0 +1,13 @@
+# Assumptions Ledger — {{project.name}}
+
+Records heuristic or unmeasured plumbing and project assumptions so they stay falsifiable.
+Every entry MUST include a `Falsified when:` condition. Preserved across upgrades.
+
+{{#if has.assumptions}}
+{{#each assumptions}}
+- **Assumption:** {{assumption}}
+  **Falsified when:** {{falsifier}}
+{{/each}}
+{{else}}
+- _(No assumptions recorded yet. Add one whenever choosing heuristic structure over measured data.)_
+{{/if}}

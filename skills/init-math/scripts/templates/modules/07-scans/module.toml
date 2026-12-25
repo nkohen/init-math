@@ -10,6 +10,14 @@ depends = []
 
 allow_commands = ["bin/backlink-check", "bin/check-changed", "bin/define-check", "bin/hedge-scan", "bin/link-check", "bin/math-hygiene-scan", "bin/notation-register", "bin/orphan-check", "bin/scope-estimate-scan", "bin/stale-status-scan", "bin/term-scan"]  # pre-approved: checks and records only
 
+replace_fragments = true
+replace_depends = true
+replace_off_in_presets = true
+replace_hooks = true
+replace_per_item = true
+replace_allow_tools = true
+replace_allow_commands = true
+
 [[hooks]]
 script = "hooks/define-check-nudge.py"
 event = "PreToolUse"
@@ -30,7 +38,10 @@ script = "hooks/stale-scan-predispatch.py"
 event = "PreToolUse"
 actions = ["spawn"]
 
+heavy = true
 [[hooks]]
 script = "hooks/stale-scan-after-edit.py"
 event = "PostToolUse"
 actions = ["edit"]
+
+heavy = true

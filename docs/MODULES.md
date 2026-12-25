@@ -614,6 +614,7 @@ reports it.
 | `launch-guard` | Long runs: launch, wait, verify | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
 | `guard` | Safety guard | shell, search, web | shell: probe-confirmed; search, web: documented | shell: probe-confirmed; search, web: absent | shell: probe-confirmed; search, web: documented | not run (documented) |
 | `cd-drift-nudge` | Safety guard | shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
+| `protected-paths-guard` | Reflection loop | edit, shell | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
 | `reflect-on-failure` | Reflection loop | shell | probe-confirmed | shell: probe-confirmed; shell: absent | shell: probe-confirmed; shell: absent | not run (documented) |
 | `proactive-friction-nudge` | Reflection loop | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |
 | `proposals-nudge` | Reflection loop | Stop | probe-confirmed | probe-confirmed | probe-confirmed | not run (documented) |

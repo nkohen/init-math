@@ -11,9 +11,12 @@ writes an AI-agent research project. Read this before changing anything.
 | Path | What |
 |---|---|
 | `skills/init-math/SKILL.md` | the interview procedure (the harness loads this) |
-| `skills/init-math/scripts/renderer/` | stdlib-Python renderer: `tmpl.py` (template engine), `answers.py` (answers contract), `render.py` (module resolution + emission), `adapters/` (per-harness output) |
-| `skills/init-math/scripts/templates/core/` | always-on core of every generated project |
-| `skills/init-math/scripts/templates/modules/NN-<id>/` | one module per mechanism; format in [docs/AUTHORING-MODULES.md](docs/AUTHORING-MODULES.md) |
+| `skills/init-math/scripts/base/` | vendored `init-project` base engine + shared templates (`git subtree` from `init-project`'s `subtree/base`; **do not edit directly**) |
+| `skills/init-math/scripts/overlay.toml` | math overlay metadata (`name`, `version`, `commit_tag`, `version_trailer`, `suppress`) |
+| `skills/init-math/scripts/schema.py` | math overlay hooks for `base/renderer/` (`validate_overlay`, `warnings_overlay`, `stored_overlay`, `DEFAULT_REVIEW_LIMIT`, `DEFAULT_MODULES`, `context_overlay`, `report_overlay`) |
+| `skills/init-math/scripts/renderer/` | thin facade over `scripts/base/renderer/` binding `init-math`'s overlay by default |
+| `skills/init-math/scripts/templates/core/` | math overlay core overrides (byte-identical shared files live in `scripts/base/templates/core/`) |
+| `skills/init-math/scripts/templates/modules/NN-<id>/` | math modules and overlay overrides; format in [docs/AUTHORING-MODULES.md](docs/AUTHORING-MODULES.md) |
 | `tests/` | unit, golden, leave-one-out and payload tests; `tests/behavior/` the behaviour scenarios, `tests/bench/` the reviewer bench, `tests/probe/` the live harness probe |
 | `docs/` | human-readable documentation; [docs/README.md](docs/README.md) is the index |
 
@@ -24,6 +27,7 @@ writes an AI-agent research project. Read this before changing anything.
   independence test enforces the obvious cases; judgment covers the rest.
 - **Deterministic output.** Same answers + templates → byte-identical project. No clock
   reads, no randomness, sorted walks.
+- **One-way `git subtree` rule.** Never edit `skills/init-math/scripts/base/` directly or mix base and overlay changes in one commit. Route domain-agnostic fixes and universal `tools/harvest-lessons.py` lessons upstream to `init-project`, re-split `subtree/base`, and pull with `git subtree pull --prefix=skills/init-math/scripts/base <init-project-repo> subtree/base --squash`; see [docs/ARCHITECTURE.md#upstreaming-developments-to-init-project](docs/ARCHITECTURE.md#upstreaming-developments-to-init-project).
 - **Stdlib Python ≥ 3.11** for the renderer and for everything emitted.
 - Run `bin/test` before every commit; keep it green.
 - **Generated Claude projects run with the advisor off** (`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`

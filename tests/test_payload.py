@@ -343,7 +343,7 @@ class AntigravityRuntime(unittest.TestCase):
                 self.assertRaises(SystemExit) as cm:
             _payload.post_nudge(ev, "h-test", "fix something")
         self.assertEqual(cm.exception.code, 0)
-        drain_path = ROOT / "skills/init-math/scripts/templates/core/files/@antigravity/hooks/antigravity-drain.py"
+        drain_path = ROOT / "skills/init-math/scripts/base/templates/core/files/@antigravity/hooks/antigravity-drain.py"
         r = subprocess.run([sys.executable, str(drain_path), "--harness", "antigravity"],
                            input=json.dumps({"hookEventName": "PreInvocation", "conversationId": "cid-p1", "cwd": self.root}),
                            capture_output=True, text=True,
@@ -436,7 +436,7 @@ class AntigravityRuntime(unittest.TestCase):
 
     def test_usage_parser_and_non_collision(self):
         import importlib.util
-        upath = ROOT / "skills/init-math/scripts/templates/modules/21-usage/files/hooks/_usage.py"
+        upath = ROOT / "skills/init-math/scripts/base/templates/modules/13-usage/files/hooks/_usage.py"
         spec = importlib.util.spec_from_file_location("_usage_ag_test", upath)
         usage = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(usage)
@@ -506,8 +506,10 @@ class AntigravityRuntime(unittest.TestCase):
         self.assertEqual(ev_status.action, "other")
 
     def test_dispatch_record_swarm_is_background(self):
-        dr_path = ROOT / "skills/init-math/scripts/templates/core/files/@claude+antigravity/hooks/dispatch-record.py"
-        env = {**os.environ, "CLAUDE_PROJECT_DIR": self.root, "PYTHONPATH": str(HOOKS),
+        dr_path = ROOT / "skills/init-math/scripts/base/templates/core/files/@claude+antigravity/hooks/dispatch-record.py"
+        base_hooks = ROOT / "skills/init-math/scripts/base/templates/core/files/hooks"
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": self.root,
+               "PYTHONPATH": f"{HOOKS}{os.pathsep}{base_hooks}",
                "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("HOOKS_QUIET", None)
         pre = {

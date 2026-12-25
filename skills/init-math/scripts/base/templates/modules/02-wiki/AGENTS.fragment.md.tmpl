@@ -1,0 +1,7 @@
+{{#if view.shared}}
+## Epistemic Wiki (`wiki`)
+
+- `wiki/raw/` is **immutable** once deposited (guarded by `hooks/raw-immutability-guard.py`).
+- Synthesized entries live in `wiki/sources/`, `wiki/authors/`, `wiki/topics/` (topics include `## Contradictions / Disputed Claims`), and `wiki/positions/` (3-party `disagrees-with`, `target-source`, `characterized-by`, `basis`, `superseded_by`).
+- Use the `ingest` skill for new sources and run `bin/wiki-check` to verify structure and links.
+{{/if}}

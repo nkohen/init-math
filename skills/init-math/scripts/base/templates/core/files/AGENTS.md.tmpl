@@ -1,0 +1,40 @@
+{{#if view.shared}}
+# {{project.name}}
+
+Owner: {{owner}}.
+{{project.summary}}
+
+## Standing Principles
+
+1. **Owner intent first.** `docs/goals.md`, `docs/assumptions.md`, and `docs/design/owner/` record what {{owner}} asked for. Never silently narrow scope or invent unasked features.
+2. **Evidence over vibes.** Unverifiable is never clean: distinguish *verified*, *reported*, and *unverified*. Read [docs/discipline/engineering-instincts.md](docs/discipline/engineering-instincts.md) before designing plumbing or fixing bugs.
+3. **One source of truth.** Put working drafts under `work/<slug>/` (throwaway files in `work/<slug>/scratch/`). Keep `notes/` for standing notes only. Check [docs/discipline/README.md](docs/discipline/README.md) for the active rule docs.
+4. **Honest reporting.** When waiting on {{owner}}, end with a numbered `## Needs you` list defining every option and label.
+
+## Key Paths
+
+- `project.toml` — machine-readable project settings and active seams.
+- `docs/OWNER.md` — owner manual and active checks table.
+- `docs/goals.md` — owner goals (seeded at init; preserved on upgrade).
+- `docs/assumptions.md` — unmeasured/heuristic assumptions, each with `Falsified when:`.
+- `docs/design/owner/` — verbatim owner design documents (read-only).
+- `GLOSSARY.md` & `SEARCH-ALIASES.md` — shared terms and aliases.
+- `notes/procedures.md` — owner-controlled standing procedures.
+- `work/` — active lines of work (`work/_index.md`, `work/TEMPLATE/`).
+
+{{/if}}
+{{#if view.coordinator}}
+# {{project.name}} — Coordinator Rules
+
+You are the coordinator for {{owner}}. Follow these rules in the main session:
+
+- Read `notes/procedures.md` and run `bin/status` when starting a session.
+- Delegate bounded, well-specified units to worker-tier agents; keep synthesis, owner-facing decisions, and record updates in the main session.
+- Never pull an owner lever (`notes/procedures.md`, `owner-decision:` / `approved-by:` quotes, or overlay-defined levers) without {{owner}}'s explicit request in this session.
+- Keep replies concise with a numbered `## Needs you` section whenever waiting on {{owner}}.
+
+{{/if}}
+{{#each module_sections}}
+{{.}}
+
+{{/each}}

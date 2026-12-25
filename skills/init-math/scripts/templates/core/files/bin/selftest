@@ -101,51 +101,83 @@ def hooks_never_ran(root: Path, min_commits: int) -> str | None:
 
 
 def rule_files(root: Path) -> list[str]:
-    """The project's rule files, as paths relative to root: the ones the renderer counts."""
-    names = [n for n in ("AGENTS.md", "COORDINATOR.md") if (root / n).is_file()]
+    """The project's rule files, as paths relative to root: kept in sync with render.py's
+    `rule_words`. Explicitly excludes notes/procedures.md and notes/reflect-autonomy-heuristics.md."""
+    found: set[str] = set()
+    for n in ("AGENTS.md", "CLAUDE.md", "COORDINATOR.md"):
+        if (root / n).is_file():
+            found.add(n)
     d = root / "docs" / "discipline"
-    names += sorted(f"docs/discipline/{p.name}" for p in d.glob("*.md")) if d.is_dir() else []
-    return names
+    if d.is_dir():
+        for p in d.rglob("*.md"):
+            if p.is_file():
+                found.add(p.relative_to(root).as_posix())
+    for base in (".claude/skills", ".agents/skills"):
+        sd = root / base
+        if sd.is_dir():
+            for p in sd.glob("*/SKILL.md"):
+                if p.is_file():
+                    found.add(p.relative_to(root).as_posix())
+    for pat in (".claude/agents/*.md", ".codex/agents/*.toml", ".agents/plugins/*/agents/*.md"):
+        for p in root.glob(pat):
+            if p.is_file():
+                found.add(p.relative_to(root).as_posix())
+    return sorted(found)
 
 
 def words(path: Path) -> int:
     return len(path.read_text(encoding="utf-8", errors="replace").split())
 
 
-def rule_budget(root: Path) -> list[str] | None:
-    """One line per rule file (and the total) more than RULE_GROWTH over the word count
-    recorded at render time; [] when none is; None when no counts were recorded (a project
-    rendered before the counts existed)."""
+def rule_budget_detail(root: Path) -> tuple[list[str], list[str]] | None:
+    """Return (over_budget_lines, unbaselined_files) against docs/init-report.json's rule_words.
+
+    ALL current rule files (including new unbaselined ones) count toward `total_now` so a
+    new discipline/rule file cannot bypass the total budget. Returns None when no counts
+    were recorded."""
     try:
         recorded = json.loads((root / "docs" / "init-report.json").read_text(encoding="utf-8"))["rule_words"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not isinstance(recorded, dict) or not recorded:
         return None
-    over, total_now, total_was = [], 0, 0
+    over, unbaselined = [], []
+    total_now, baselined_was = 0, 0
     for name in rule_files(root):
         n = words(root / name)
         total_now += n
         was = recorded.get(name)
         if not isinstance(was, int):
-            continue  # a rule file added since the render counts in the total only
-        total_was += was
+            unbaselined.append(name)
+            continue
+        baselined_was += was
         if n > was * (1 + RULE_GROWTH):
             over.append(f"{name}: {n} words, {round(100 * (n - was) / max(was, 1))}% over the {was} at render")
-    was_all = sum(v for v in recorded.values() if isinstance(v, int))
-    if total_now > was_all * (1 + RULE_GROWTH):
-        over.append(f"all rule files: {total_now} words, "
-                    f"{round(100 * (total_now - was_all) / max(was_all, 1))}% over the {was_all} at render")
+    if baselined_was > 0 and total_now > baselined_was * (1 + RULE_GROWTH):
+        over.append(f"total rule files: {total_now} words, "
+                    f"{round(100 * (total_now - baselined_was) / baselined_was)}% over the {baselined_was} at render")
+    return over, unbaselined
+
+
+def rule_budget(root: Path) -> list[str] | None:
+    """Over-budget lines only (backwards-compatible shape); None when no baseline exists."""
+    res = rule_budget_detail(root)
+    return None if res is None else res[0]
+
+
+def budget_check(root: Path, *, strict: bool = False) -> list[str]:
+    res = rule_budget_detail(root)
+    if res is None:
+        return []
+    over, unbaselined = res
+    detail = ""
+    if over:
+        detail = ("; ".join(over) + ". Consolidate: the reflection loop proposes a change that "
+                  "removes at least as much as it adds (docs/discipline/reflection-loop.md)")
+    check("rule files within their word budget", not over, detail, warn=not strict)
+    if unbaselined:
+        print(f"INFO  rule files with no baseline ({len(unbaselined)}): {', '.join(unbaselined)}")
     return over
-
-
-def budget_check(root: Path) -> None:
-    over = rule_budget(root)
-    if over is None:
-        return
-    check("rule files within their word budget", not over,
-          "; ".join(over) + ". Consolidate: the reflection loop proposes a change that removes at "
-          "least as much as it adds (docs/discipline/reflection-loop.md)", warn=True)
 
 
 def procedures_check(root: Path) -> None:
@@ -227,7 +259,24 @@ def _check_dual_harness_parity(root: Path) -> None:
     import re
     import tomllib
     cl_settings = root / ".claude" / "settings.json"
+    cx_hooks = root / ".codex" / "hooks.json"
     ag_hooks = root / ".agents" / "hooks.json"
+    if cx_hooks.is_file() and ag_hooks.is_file() and not cl_settings.is_file():
+        cx_agents = ({f.stem for f in (root / ".codex" / "agents").glob("*.toml")}
+                     if (root / ".codex" / "agents").is_dir() else set())
+        ag_agents_cx: set[str] = set()
+        if (root / ".agents" / "plugins").is_dir():
+            for adir in (root / ".agents" / "plugins").glob("*-agents/agents"):
+                if adir.is_dir():
+                    ag_agents_cx.update(f.stem for f in adir.glob("*.md"))
+        diffs_cx: list[str] = []
+        if cx_agents - ag_agents_cx:
+            diffs_cx.append(f"codex-only agents: {', '.join(sorted(cx_agents - ag_agents_cx))}")
+        if ag_agents_cx - cx_agents:
+            diffs_cx.append(f"antigravity-only agents: {', '.join(sorted(ag_agents_cx - cx_agents))}")
+        check("dual-harness agent parity (.codex vs .agents)", not diffs_cx,
+              "; ".join(diffs_cx), warn=True)
+        return
     if not (cl_settings.is_file() and ag_hooks.is_file()):
         return
 
@@ -293,12 +342,13 @@ def main() -> int:
         print("bin/selftest needs Python >= 3.11", file=sys.stderr)
         return 2
     if "--budget" in sys.argv[1:]:
-        budget_check(ROOT)
+        strict = "--strict" in sys.argv[1:]
+        over = budget_check(ROOT, strict=strict)
         for status, name, detail in results:
             print(f"{status:4}  {name}" + (f"  {detail}" if status != "PASS" else ""))
         if not results:
             print("SKIP  rule files within their word budget: no counts in docs/init-report.json")
-        return 0
+        return 1 if (strict and over) else 0
 
     for p in sorted((ROOT / "hooks").glob("*.py")):
         try:

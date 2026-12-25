@@ -1,7 +1,7 @@
 ## Model tiers and workers
 
 {{#if view.coordinator}}
-- **Direction and review: strong tier ({{tiers.strong}}). Execution: workers ({{tiers.worker}}).** Dispatch a whole brick, not a one-line fix.
+- **Direction and review: strong tier ({{tiers.strong}}). Execution: workers ({{tiers.worker}}).** Dispatch a whole brick, not a one-line fix.{{#if harness.has.claude}}{{#if modules.gates}} Measured exceptions{{#if harness.is_multi}} (on Claude Code){{/if}}: the `proof-referee` and the `severity-check` run on `sonnet` at high effort and the `claim-auditor` on the strong tier at medium effort (their agent files say so).{{/if}}{{/if}}
 - **A worker ends DONE, PARTIAL or NEED-DIRECTION** and hands back at an escalation trigger (3 failed attempts at one goal, an error unchanged after 2, a route choice, a known-answer check still failing after 1 fix attempt; full list: docs/discipline/tiers.md), never judging its own stuckness.
 - **The coordinator owns every long job** (anything over about two minutes: a full build, a sweep, a probe); a worker validates on a seconds-scale case and returns the command.
 {{#if harness.has.antigravity}}- **Swarm sessions (`/swarm` only):** never call `swarm` unprompted; inside an owner-initiated `/swarm`, list models with `swarm(action="models")`, brief every worker{{#if modules.gates}}/reviewer{{/if}} to read its charter `.agents/plugins/{{project.slug}}-agents/agents/<role>.md`, use `workspace="inherit"` for read-only {{#if modules.gates}}reviewers/{{/if}}verifiers and `workspace="share"` for parallel editors{{#if modules.gates}}, and keep prior verdicts and review history off the public swarm board{{#if modules.commit_gate}} (stamp cross-model reviews with `bin/gate-stamp --model <model>`){{/if}}{{/if}}.

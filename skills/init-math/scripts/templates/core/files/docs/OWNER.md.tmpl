@@ -439,6 +439,21 @@ them{{#if harness.has.claude}} (Claude Code deletes transcripts after 30 days by
 to stop it, set `USAGE_LOG_OFF=1` or remove the module. Details:
 `docs/discipline/usage.md`.
 {{/if}}
+{{#if modules.commit_gate}}
+
+## A second opinion from another company's model
+
+When every reviewer that passed a result ran on one model family, an agent can ask a model
+from another family to audit it. By default this stays inside your own harness: an agent
+writes the review brief with `bin/cross-audit --export`, and you (or a `/swarm` worker, where
+your harness has one) hand it over. `bin/cross-audit --run <reviewer> <file>` can do the
+hand-over itself, by calling the other company's command-line tool (`agy` or `claude`, as
+`[gates.cross_audit.run]` in `project.toml` says) and recording the reply as an audit that
+never blocks a commit. That sends the file's text, its claim and the opening lines of the
+files it cites to that other company, so it is **off**. Set `enabled = true` there to let
+agents use it, or run it yourself once from a terminal with `--allow-cross-provider`.
+`--dry-run` shows what would be sent. A quota message, an error or a timeout records nothing.
+{{/if}}
 
 ## Turning a module on later
 

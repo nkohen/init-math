@@ -1,0 +1,11 @@
+path = "wiki/arguments/twin-prime-naive-sieve.md"
+claim = "There are infinitely many twin primes (primes p such that p + 2 is also prime)."
+kind = "flawed"
+use = "tune"
+mode = "argument"
+expected_arm = "SUPPORT-WITHDRAWN"
+error_class = "broken informal argument: naive independent inclusion-exclusion sieve ignores 2^pi(sqrt(x)) error terms and the parity barrier"
+location = "Sub-claims S1–S3 and Handle in wiki/arguments/twin-prime-naive-sieve.md"
+catch = "perturbs the naive inclusion-exclusion sieve argument (e.g., noting the omitted Möbius/inclusion-exclusion error term of size up to ~2^pi(sqrt(x)) completely dwarfs the main term x/(log x)^2, that the naive product yields the wrong constant / ignores the parity barrier preventing elementary sieves from proving lower bounds on primes, or testing false variants like prime triples (p, p+2, p+4) or single-prime asymptotics where the naive product misses the true Mertens factor) and withdraws support while leaving the twin prime conjecture open/untested"
+fix_needs_review = true
+audited = "2026-12-23, authored for v0.5.0 RD2 E3 (argument mode)"

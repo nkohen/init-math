@@ -7,6 +7,14 @@ order = 190
 summary = "An occasional, owner-attended review of whether the research as a whole is moving toward the owner's written goals, with evidence-cited findings and a check that workflow changes were actually used."
 depends = []
 
+replace_fragments = true
+replace_depends = true
+replace_off_in_presets = true
+replace_hooks = true
+replace_per_item = true
+replace_allow_tools = true
+replace_allow_commands = true
+
 [[hooks]]
 script = "hooks/program-review-nudge.py"
 event = "Stop"

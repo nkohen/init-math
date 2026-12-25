@@ -1,0 +1,11 @@
+# Epistemic Wiki Discipline
+
+- **Provenance first:** Always distinguish what a source actually says (`wiki/raw/`), how a secondary author or agent summarizes it (`wiki/sources/`), and what {{owner}} concludes (`wiki/positions/`).
+- **3-party disagreement tracking:** In `wiki/positions/<slug>.md`, always set:
+  - `disagrees-with: source-author | characterization | both | none`
+  - `target-source:` (the source under discussion)
+  - `characterized-by: agent | <source-slug>` (when `disagrees-with` is `characterization` or `both`)
+  - `basis:` (`misquote | misreading | omission | scope | inference` for characterization disputes; also `argument | evidence | primary-text | counterexample` for source-author disputes)
+- **Source-vs-source disputes:** Record disagreements between sources under `## Contradictions / Disputed Claims` in `wiki/topics/<topic>.md`.
+- **Immutability:** Never edit existing files under `wiki/raw/`. Add a new file if a better edition or transcript arrives. The catalogue `wiki/raw/_index.md` is append-only (new rows appended; raw files stay immutable).
+- **No silent overwrites:** When a position changes, set `superseded_by: <new-slug>` on the old note rather than rewriting history.

@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Quick session health check: confirm hooks, Python, git, and key docs are loaded.
+
+selftest: yes
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def check(root: Path) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    out.append(("PASS" if sys.version_info >= (3, 11) else "FAIL",
+                f"python {sys.version.split()[0]}"))
+    out.append(("PASS" if (root / "project.toml").is_file() else "FAIL", "project.toml present"))
+    out.append(("PASS" if (root / "AGENTS.md").is_file() else "FAIL", "AGENTS.md present"))
+    out.append(("PASS" if (root / "docs" / "goals.md").is_file() else "WARN", "docs/goals.md present"))
+    out.append(("PASS" if (root / "docs" / "assumptions.md").is_file() else "WARN", "docs/assumptions.md present"))
+    seen = root / "logs" / "state" / "harness-hooks-seen"
+    if seen.is_file():
+        try:
+            data = json.loads(seen.read_text(encoding="utf-8"))
+            out.append(("PASS", f"harness hooks seen ({data.get('harness', '?')} at {data.get('ts', '?')})"))
+        except ValueError:
+            out.append(("WARN", "harness-hooks-seen unreadable"))
+    else:
+        out.append(("INFO", "no hook invocation recorded yet in this clone"))
+    r = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+                       capture_output=True, text=True)
+    out.append(("PASS" if r.returncode == 0 else "WARN", "git repository detected"))
+    return out
+
+
+def main() -> int:
+    if "--selftest" in sys.argv[1:]:
+        rows = check(ROOT)
+        assert isinstance(rows, list) and rows
+        print("bin/doctor selftest: ok")
+        return 0
+    rows = check(ROOT)
+    for st, msg in rows:
+        print(f"{st:4}  {msg}")
+    return 1 if any(st == "FAIL" for st, _ in rows) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

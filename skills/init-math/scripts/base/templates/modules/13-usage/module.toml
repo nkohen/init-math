@@ -1,0 +1,26 @@
+id = "usage"
+number = 13
+title = "Usage logging"
+group = "E"
+status = "included"
+core = false
+order = 130
+summary = "Tracks per-session model usage and cost summaries via bin/usage-report."
+allow_commands = ["bin/usage-report"]
+
+[[hooks]]
+script = "hooks/usage-log.py"
+event = "Stop"
+heavy = true
+
+[[hooks]]
+script = "hooks/usage-log.py"
+event = "SubagentStop"
+harnesses = ["claude", "codex"]
+heavy = true
+
+[[hooks]]
+script = "hooks/usage-log.py"
+event = "SessionEnd"
+harnesses = ["claude"]
+heavy = true

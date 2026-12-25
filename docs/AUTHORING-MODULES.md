@@ -31,8 +31,12 @@ Fragments are spliced into files core owns (AGENTS.md, GLOSSARY.md, project.toml
 Anything else in the module directory (notes, say) is for authors and is never emitted.
 
 Files ending `.tmpl` are rendered and lose the suffix; every other file is copied byte for
-byte, keeping its mode (make scripts executable in the template tree). Two modules may not
-emit the same path: the render fails.
+byte, keeping its mode (make scripts executable in the template tree). Within a single layer
+(base or overlay), two modules may never emit the same path: the render fails. Across
+layers, an overlay file at the same output path overrides the base file order-independently.
+Shared files that are byte-identical to `init-project`'s base templates live in
+`skills/init-math/scripts/base/templates/` rather than being duplicated under
+`skills/init-math/scripts/templates/`.
 
 ### module.toml
 
@@ -63,6 +67,7 @@ event = "PreToolUse"          # PreToolUse | PostToolUse | PostToolUseFailure | 
 actions = ["spawn"]           # shell | edit | spawn | ask | wakeup | skill  (omit for Stop/SessionStart)
 harnesses = ["claude"]        # optional: register only on these; omitted elsewhere, not "skipped"
 args = ["--part", "1"]        # optional: appended to the command, shell-quoted
+heavy = true                  # optional: extended timeout (60s instead of 30s on Antigravity)
 
 [[per_item]]                  # render one file per seed
 template = "question.md.tmpl"
@@ -75,6 +80,13 @@ and `PreInvocation` only on Antigravity; on other harnesses the registration is 
 listed in `docs/init-report.json` (or use `harnesses = [...]` to leave it out silently). The
 same goes for `ask`, `wakeup` and `skill` actions (`skill` is Claude's Skill tool; Codex and
 Antigravity load skills without a tool call).
+
+**Overlay extension flags.** When an overlay module shares an `id` with a base module in
+`skills/init-math/scripts/base/templates/`, scalar fields override when present and list
+fields merge additively by default. Set `replace_fragments = true`, `replace_hooks = true`,
+`replace_allow_commands = true`, `replace_allow_tools = true`, `replace_depends = true`,
+`replace_off_in_presets = true`, or `replace_per_item = true` to replace the base module's
+fragments or list instead of merging them.
 
 ## The template language (`renderer/tmpl.py`)
 

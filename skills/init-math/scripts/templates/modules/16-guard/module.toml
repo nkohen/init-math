@@ -7,6 +7,14 @@ order = 160
 summary = "Refuses recursive deletes, force pushes to main, download-into-shell, agent-side gate bypasses, git pathspec traps, scripted writes to tracked Markdown and the owner's email in a network request; hands sudo and world-writable chmod to the owner; nudges on broad git add, in-place doc edits, searches of the owner's home folder and cd drift; an opt-in post-commit backup push."
 depends = []
 
+replace_fragments = true
+replace_depends = true
+replace_off_in_presets = true
+replace_hooks = true
+replace_per_item = true
+replace_allow_tools = true
+replace_allow_commands = true
+
 [[hooks]]
 script = "hooks/guard.py"
 event = "PreToolUse"

@@ -1,0 +1,8 @@
+id = "retro"
+number = 11
+title = "Retrospectives"
+group = "E"
+status = "included"
+core = false
+order = 110
+summary = "Structured retrospective skill after completing a significant milestone or line of work."

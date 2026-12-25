@@ -14,7 +14,7 @@ In order:
   1. Waiting for you: the queued items (bin/needs-you), stuck points in work folders, and
      the reflection proposals not yet decided (bin/journal --pending).
   2. Documents at the review limit whose last verdict from some reviewer fails (.gates/;
-     the limit is project.toml [review] limit, default 3).
+     the limit is project.toml [review] limit, default 4 failing full reviews).
   3. Lines of attack the attempts module's gate check flags (when that module is on).
   4. Run bundles not analysed yet (bin/exp-pending).
   5. Active questions, each with its "Surface if found" lines (results to report at once).
@@ -38,7 +38,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_LIMIT = 3
+DEFAULT_LIMIT = 4
 PLACEHOLDER = re.compile(r"^\(|^<")
 
 
@@ -145,8 +145,9 @@ def at_limit(root: Path) -> list[str]:
     out = []
     for (path, gate), rs in sorted(reviews.items()):
         rs.sort(key=lambda r: str(r.get("ts", "")))
-        if len(rs) >= limit and not rs[-1].get("pass"):
-            out.append(f"  {path}: {gate} {len(rs)} reviews this cycle, last {rs[-1].get('verdict', '?')}")
+        n_fail = sum(1 for r in rs if not r.get("pass"))
+        if n_fail >= limit and not rs[-1].get("pass"):
+            out.append(f"  {path}: {gate} {n_fail} failing reviews this cycle, last {rs[-1].get('verdict', '?')}")
     return out
 
 
@@ -244,7 +245,7 @@ def selftest() -> int:
             "---\nstatus: active\n---\n# C\n\nRESUME HERE: next brick is B3.\n", encoding="utf-8")
         (root / ".gates").mkdir()
         st = [{"id": str(i), "ts": f"2026-01-0{i}T00:00:00", "gate": "proof-referee", "path": "work/a/p.md",
-               "verdict": "NEEDS-WORK", "pass": False, "kind": "review"} for i in (1, 2, 3)]
+               "verdict": "NEEDS-WORK", "pass": False, "kind": "review"} for i in (1, 2, 3, 4)]
         (root / ".gates/stamps.jsonl").write_text("\n".join(json.dumps(r) for r in st) + "\n")
         lines: list[str] = []
         status(root, out=lines.append)
@@ -253,7 +254,7 @@ def selftest() -> int:
                      "surface if found: any closed form for n = 2",
                      "a: **Next step:** prove lemma 2",
                      "c: next brick is B3.",
-                     "work/a/p.md: proof-referee 3 reviews this cycle, last NEEDS-WORK"):
+                     "work/a/p.md: proof-referee 4 failing reviews this cycle, last NEEDS-WORK"):
             if want not in text:
                 fails.append(f"missing {want!r} in:\n{text}")
         if "Q002" in text or "b:" in text or "Results the owner" in text or "one line each" in text:
@@ -262,14 +263,14 @@ def selftest() -> int:
                                                               "path": "work/a/p.md"}) + "\n")
         lines = []
         status(root, out=lines.append)
-        if "3 reviews" in "\n".join(lines):
+        if "4 failing reviews" in "\n".join(lines):
             fails.append("a new cycle restarts the count")
         with open(root / ".gates/cycles.jsonl", "a") as f:
             f.write(json.dumps({"id": "w", "ts": "2026-01-02T13:00:00", "path": "work/a/p.md",
                                 "withdraws": "c"}) + "\n")
         lines = []
         status(root, out=lines.append)
-        if "3 reviews" not in "\n".join(lines):
+        if "4 failing reviews" not in "\n".join(lines):
             fails.append("a withdrawn cycle marker does not restart the count")
     for f in fails:
         print("FAIL " + f)

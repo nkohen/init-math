@@ -1,0 +1,6 @@
+# Firsthand Checks & Quote Binding
+
+1. **Check primary sources first.** Do not build conclusions on an unchecked secondary summary.
+2. **Source-bound excerpts.** Cite exact quotes with `[source: wiki/raw/<file>, p. 12]` (optional locator: `p.`, `pp.`, `§`, `ch.`, `sec.`) and run `bin/quote-check`.
+3. **PDF sidecars.** When depositing a PDF at `wiki/raw/<name>.pdf`, save an extracted text sidecar at `wiki/raw/<name>.txt` starting with an `extraction-method: <tool>` header so `bin/quote-check` can verify quotes against it.
+4. **Unverifiable is never clean.** Missing files, missing PDF sidecars, malformed `[source:` tags, unverified paths, and quarantined web summaries under `proposed/` are flagged as `UNVERIFIABLE` (exit 2, or exit 1 with `--strict`), never clean. Path escapes and self-citations fail outright.

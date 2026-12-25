@@ -1,0 +1,12 @@
+---
+name: ingest
+description: Ingest a source from wiki/inbox/ or wiki/raw/ into wiki/sources/, authors/, topics/, and log.md with full provenance.
+---
+
+# Ingest Source into Epistemic Wiki
+
+1. Confirm the raw artifact is saved (never modified) under `wiki/raw/` (for PDFs, add a `<stem>.txt` sidecar with `extraction-method:` header) and log edition/pages in `wiki/raw/_index.md`.
+2. Create or update `wiki/sources/<slug>.md` with citation/edition, pages read, direct quoted anchors (`[source: wiki/raw/<file>, p. N]`), and summary clearly labeled as agent characterization.
+3. Update `wiki/authors/<author>.md` and relevant `wiki/topics/<topic>.md` pages, recording source-vs-source disputes under `## Contradictions / Disputed Claims`.
+4. When recording {{owner}}'s reaction in `wiki/positions/<slug>.md`, fill `disagrees-with`, `target-source`, `characterized-by` (if `characterization`/`both`: `agent` or source slug), `basis`, and `superseded_by: none`.
+5. Append an entry to `wiki/log.md` and run `bin/wiki-check` (and `bin/quote-check` if quotes were added).

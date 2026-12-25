@@ -1,0 +1,48 @@
+{
+  "project": {
+    "name": "Dual Codex Antigravity Project",
+    "owner": "A. Researcher",
+    "field": "number theory",
+    "research_kinds": ["theory", "experiment"],
+    "init_date": "2026-12-23"
+  },
+  "harness": "codex",
+  "harnesses": ["codex", "antigravity"],
+  "tiers_by_harness": {
+    "codex": {"strong": "o3", "worker": "gpt-5-mini"},
+    "antigravity": {"strong": "inherit", "worker": "flash"}
+  },
+  "stack": {
+    "tools": ["PARI/GP", "Python"],
+    "run_cmd": "gp -q {driver}",
+    "computer_algebra": true,
+    "research_commands": ["gp", "python3"],
+    "proof_assistant": "none",
+    "version_cmds": ["python3 --version"]
+  },
+  "cache": {
+    "key_columns": ["discriminant", "narrow"]
+  },
+  "modules": {"disable": [], "enable": [], "preset": ""},
+  "seeds": {
+    "questions": [
+      {
+        "id": "Q001",
+        "sentence": "Do higher-power congruences vanish for a positive density of primes l?",
+        "answer_shapes": ["yes: positive density", "no: only finitely many primes"]
+      }
+    ],
+    "active_question": "Q001",
+    "conjectures": [],
+    "sources": [],
+    "known_results": [
+      {
+        "id": "K001",
+        "object": "Higher-power congruences",
+        "statement": "Baseline density bound holds for squarefree moduli.",
+        "source": "Example (2024), Theorem 1.2",
+        "scope": "squarefree moduli"
+      }
+    ]
+  }
+}

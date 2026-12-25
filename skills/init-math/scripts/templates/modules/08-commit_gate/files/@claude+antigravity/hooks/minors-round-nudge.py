@@ -57,6 +57,22 @@ def main(ev):
         return
     log = _load(log_py, "_gate_dispatch_log")
     for rel in log.brief_targets(ev.prompt or "", root):
+        if "fix-check" in text.lower():
+            since = gs.cycle_start(root, rel)
+            v = gs.verdicts(root)
+            _, latest = gs._latest_matching(
+                gs.read_rows(root / ".gates" / "stamps.jsonl"),
+                lambda r: (r.get("gate") == gate and r.get("path") == rel
+                           and r.get("ts", "") >= since
+                           and r.get("kind", "review") not in ("last-look", "interrupted", "audit")),
+            )
+            if latest is not None and latest.get("kind") == "fix-check" and gs.row_passed(latest, v):
+                _payload.nudge_once(ev, HOOK, f"chain|{gate}|{rel}|{latest.get('id')}", (
+                    f"{gate}'s latest stamp on {rel} this cycle is already a passing fix-check "
+                    f"({latest.get('verdict')}, {str(latest.get('ts', ''))[:10]}). Do not chain "
+                    f"another fix-check for newly listed minors: commit as reviewed, run a full "
+                    f"review for substantive changes, or pass --allow-chain to bin/gate-stamp if "
+                    f"the owner asked for another fix-check."))
         for row, items in gs.held_minors(root, rel, gate):
             key = gs.statement_key(root, gate, rel) if row.get("pkey") else None
             if gs.same_content(row, gs.blob_of(root, rel), key):

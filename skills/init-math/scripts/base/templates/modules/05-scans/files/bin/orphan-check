@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Report work/ or wiki/notes Markdown files not linked from any index or sibling note.
+
+selftest: yes
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def find_orphans(root: Path) -> list[str]:
+    corpus = ""
+    candidates: list[Path] = []
+    for p in sorted(root.rglob("*.md")):
+        if ".git" in p.parts or "scratch" in p.parts or "node_modules" in p.parts:
+            continue
+        corpus += "\n" + p.read_text(encoding="utf-8", errors="replace")
+        if p.name.startswith("_") or p.name in ("README.md", "log.md"):
+            continue
+        if len(p.parts) >= 2 and p.relative_to(root).parts[0] in ("wiki", "work"):
+            candidates.append(p)
+    orphans: list[str] = []
+    for p in candidates:
+        if p.name not in corpus and p.stem not in corpus:
+            orphans.append(str(p.relative_to(root)))
+    return orphans
+
+
+def main() -> int:
+    if "--selftest" in sys.argv[1:]:
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            (r / "wiki" / "topics").mkdir(parents=True)
+            (r / "wiki" / "topics" / "_index.md").write_text("See alpha.md\n")
+            (r / "wiki" / "topics" / "alpha.md").write_text("# Alpha\n")
+            (r / "wiki" / "topics" / "lonely.md").write_text("# Lonely\n")
+            assert find_orphans(r) == ["wiki/topics/lonely.md"]
+        print("bin/orphan-check selftest: ok")
+        return 0
+    orphans = find_orphans(ROOT)
+    for o in orphans:
+        print(f"INFO  orphan: {o}")
+    if not orphans:
+        print("PASS  orphan-check ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

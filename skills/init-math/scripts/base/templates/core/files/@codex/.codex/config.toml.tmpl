@@ -1,0 +1,12 @@
+model = {{toml.tiers.strong}}
+model_reasoning_effort = "medium"
+{{#if codex.git_commits}}
+
+[sandbox_workspace_write]
+writable_roots = [".git"]
+{{/if}}
+{{#if codex.network}}
+
+[network]
+enabled = true
+{{/if}}

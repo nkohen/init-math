@@ -1,0 +1,18 @@
+---
+name: brainstorm
+description: Collaboratively build or refine a living design spec (Superpowers-inspired) before implementing non-trivial changes.
+---
+
+# Brainstorm — Living Design Spec
+
+Use this skill when exploring a non-trivial feature, architecture, or project structure.
+
+1. Read `docs/goals.md`, `docs/assumptions.md`, and any relevant files in `docs/design/owner/`.
+2. Ask focused clarifying questions one batch at a time — never invent unstated owner preferences.
+3. Present 2–3 concrete approaches with trade-offs (cost, complexity, reversibility, failure modes).
+4. Write or update the living spec under `docs/design/<slug>.md` with:
+   - Problem & owner intent (linking verbatim owner docs, never silently truncating).
+   - Chosen approach & rejected alternatives.
+   - Explicit assumptions (`Falsified when:`).
+   - Acceptance checks / stopping criteria.
+5. Save any background ecosystem or prior-art surveys in `docs/research/<slug>.md`, **never** in `wiki/inbox/`.

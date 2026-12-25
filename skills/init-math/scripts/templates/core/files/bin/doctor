@@ -405,6 +405,9 @@ def check_branch(root: Path, now: float) -> Result:
 
 
 def work_root(root: Path) -> str:
+    """The work folder: `work/`, which every project has. A project that moved it can say so in
+    project.toml with `[work] dir = "<folder>"`; init-math does not write that key, so its
+    absence (or an empty value) means `work/`."""
     w = _toml(root / "project.toml").get("work")
     return str(w.get("dir") if isinstance(w, dict) and w.get("dir") else "work").strip("/")
 
@@ -648,6 +651,14 @@ def selftest_work_size(tmp: Path) -> list[str]:
         (proj / "work" / "other" / "deep" / "er" / f"d{i}.md").write_text("x")
     if "work/other (151 files)" not in check_work_size(proj)[2]:
         bad.append("nested files count toward their top work folder")
+    for toml, want in (('[project]\nharness = "claude"\n', "work"), ("[work]\n", "work"),
+                       ('[work]\ndir = ""\n', "work"), ('[work]\ndir = "lines/"\n', "lines")):
+        (proj / "project.toml").write_text(toml)
+        if work_root(proj) != want:
+            bad.append(f"work_root with {toml!r} should be {want!r}, got {work_root(proj)!r}")
+    (proj / "project.toml").unlink()
+    if work_root(proj) != "work":
+        bad.append("with no project.toml the work root is work/")
     (proj / "project.toml").write_text('[work]\ndir = "lines"\n')
     if check_work_size(proj)[0] != "PASS":
         bad.append("the work root comes from project.toml [work] dir")

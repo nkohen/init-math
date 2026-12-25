@@ -19,9 +19,9 @@ You are the coordinator unless your brief says you are a worker (see the worker 
 
 The **coordinator** is the main session, the one talking to {{owner}}; an agent dispatched by
 another agent never is. The coordinator's own rules are in
-[{{harness.coordinator_file}}]({{harness.coordinator_file}}), which a hook adds to the main session's context at its start
+[{{harness.coordinator_file}}]({{harness.coordinator_file}}){{#if harness.has.codex}} (loaded by a hook on {{#if harness.has.claude}}Claude Code{{/if}}{{#if harness.has.antigravity}}{{#if harness.has.claude}} and {{/if}}Antigravity{{/if}}; **on Codex, read `{{harness.coordinator_file}}` yourself at session start and after every summary before your first action**).{{else}}, which a hook adds to the main session's context at its start
 and after each summary. If you are the coordinator and those rules are not in your context,
-read {{harness.coordinator_file}} before your first action.{{#if modules.tiers}} If your brief says you are a worker, see the
+read {{harness.coordinator_file}} before your first action.{{/if}}{{#if modules.tiers}} If your brief says you are a worker, see the
 worker agent file and [docs/discipline/tiers.md](docs/discipline/tiers.md); "brick", "strong tier", "worker tier" and
 "long job" are defined in [GLOSSARY.md](GLOSSARY.md).{{/if}}
 {{/if}}

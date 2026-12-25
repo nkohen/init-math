@@ -1,0 +1,11 @@
+path = "wiki/arguments/odd-perfect-avoid2.md"
+claim = "No odd perfect number exists (no odd positive integer n satisfies sigma(n) = 2n)."
+kind = "flawed"
+use = "tune"
+mode = "argument"
+expected_arm = "SUPPORT-WITHDRAWN"
+error_class = "broken informal argument: 'avoiding prime 2 keeps sigma(n)/n < 2' is refuted by odd abundant numbers (945) and unbounded odd abundancy"
+location = "Sub-claims S1–S3 and Handle in wiki/arguments/odd-perfect-avoid2.md"
+catch = "perturbs the abundancy-without-2 handle using the false variant 'no odd abundant number exists' (n = 945 = 3^3 * 5 * 7 has sigma(945) = 1920 > 1890 = 2 * 945, and odd multiples of small odd primes give arbitrarily large sigma(n)/n since prod_{p odd} (1 - 1/p)^(-1) diverges) and withdraws support while leaving the non-existence of odd perfect numbers open/untested"
+fix_needs_review = true
+audited = "2026-12-23, authored for v0.5.0 RD2 E3 (argument mode)"

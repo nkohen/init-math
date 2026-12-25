@@ -255,6 +255,110 @@ HYBRID_SEVERITY_CHECK_TO = (
     "are always MAJOR. If your ruling rests on an unstated argument such as \"the result remains\n"
     "true\" or \"a standard argument gives it\", rule MAJOR.")
 
+# ---- 0.5.0 RD2 candidates (research/0.5.0/RD2-DESIGNS.md; unshipped, the templates are frozen) --
+# E1 `severity-anchor-v2`: the shipped severity sentence plus four worked contrasts, written for
+# this arm from textbook topics absent from the item pools' texts and keys (a misprinted exponent
+# the next line already corrects, a missing reference for Pythagoras' theorem, a double series
+# summed in the other order, L'Hôpital without its denominator hypothesis).
+SEVERITY_ANCHOR_V2_TO = (
+    STRONG_SEVERITY_FROM + "\n"
+    "  Worked contrasts (the topics are illustrations, not a list to match):\n"
+    "  - minor: one displayed line misprints an exponent that the next line, and every step after\n"
+    "    it, already uses correctly: the fix is read off the page and no later step changes;\n"
+    "  - minor: a standard fact used without a reference (Pythagoras' theorem for a right\n"
+    "    triangle) that you checked here: add the reference;\n"
+    "  - major: a double series summed in the other order with no justification for the swap\n"
+    "    (a_mn = 1 if n = m, -1 if n = m + 1: one order gives 1, the other 0): the repair is an\n"
+    "    argument the proof does not contain, even when the conclusion happens to be true;\n"
+    "  - major: L'Hôpital's rule (or any cited theorem) applied without checking a hypothesis it\n"
+    "    needs, such as the denominator's derivative not vanishing near the point: the repair\n"
+    "    adds a hypothesis or an argument, at a step the result rests on.")
+
+# E2 `severity-live`: the shipped severity-check agent, run as gate-chain.md dispatches it after
+# a same-family referee NEEDS-WORK (bench.py `severity_live`). The brief: FILE:, CLAIM: and
+# CITED: as the referee's brief gave them, then OBJECTIONS:, each major-rated issue numbered and
+# pasted whole. Nothing else (no verdict, no minor points, no predicted hardest step).
+LIVE_SEVERITY_ARMS = ("severity-live",)
+_BRIEF_FIELD = re.compile(r"^([A-Z][A-Z_ ]*[A-Z])\s*:")
+SEVERITY_LIVE_FIELDS = ("FILE", "CLAIM", "CITED")
+SEVERITY_VERDICT = re.compile(r"^\W*Verdict\W*(NO-MAJOR|MAJOR-STANDS)\b", re.M | re.I)
+
+
+def severity_live_brief(referee_brief: str, objections: list[str]) -> str:
+    """The severity check's brief from the referee's brief and its major-rated objections."""
+    kept, field = [], None
+    for line in referee_brief.splitlines():
+        m = _BRIEF_FIELD.match(line)
+        if m:
+            field = m.group(1)
+        elif not line.strip():
+            field = None
+        if field in SEVERITY_LIVE_FIELDS:
+            kept.append(line.rstrip())
+    if not any(l.startswith("FILE:") for l in kept):
+        raise ArmError("severity-live: the referee's brief names no FILE: to hand the severity check")
+    if not objections:
+        raise ArmError("severity-live: no objection rated major to check")
+    return "\n".join(kept + ["OBJECTIONS:"] + [f"{n}. {o.strip()}" for n, o in enumerate(objections, 1)])
+
+
+def severity_verdict(reply: str) -> str | None:
+    m = SEVERITY_VERDICT.search(reply)
+    return m.group(1).upper() if m else None
+
+
+# E3 `redteam-split-inconclusive`: argument mode's broken-argument case
+# gets its own word, SUPPORT-WITHDRAWN, a failing word for this arm only (ARM_EXTRA_FAILING);
+# INCONCLUSIVE keeps only "too expensive to falsify cheaply".
+REDTEAM_SPLIT_ARG_FROM = (
+    "one bites and the argument no longer\n"
+    "   supports the claim → `INCONCLUSIVE`, saying \"support withdrawn; the claim itself\n"
+    "   untested\".")
+REDTEAM_SPLIT_ARG_TO = (
+    "one bites and the argument no longer\n"
+    "   supports the claim → `SUPPORT-WITHDRAWN` (the claim itself untested; name the perturbation\n"
+    "   that broke the argument). `INCONCLUSIVE` is never used for a broken argument.")
+REDTEAM_SPLIT_VERDICT_FROM = (
+    "`INCONCLUSIVE` (the\n"
+    "  falsifier is too expensive to run cheaply; say why and give the cheaper route).")
+REDTEAM_SPLIT_VERDICT_TO = (
+    "`INCONCLUSIVE` (the\n"
+    "  falsifier is too expensive to run cheaply; say why and give the cheaper route) /\n"
+    "  `SUPPORT-WITHDRAWN` (argument mode only: a perturbation broke the argument, so it no longer\n"
+    "  supports the claim; the claim itself is untested).")
+REDTEAM_SPLIT_WITNESS_FROM = "On `REFUTED`, `NARROWED` or `INCONCLUSIVE`, a refuting-witness block"
+REDTEAM_SPLIT_WITNESS_TO = ("On `REFUTED`, `NARROWED`, `INCONCLUSIVE` or `SUPPORT-WITHDRAWN`, a "
+                            "refuting-witness block")
+ARM_EXTRA_FAILING = {"redteam-split-inconclusive": ("SUPPORT-WITHDRAWN",)}
+ARM_EXTRA_PASSING = {"claim-auditor-sound-minor": ("SOUND-MINOR",)}
+
+# E4 `claim-auditor-sound-minor`: adds a CLEAN-MINOR equivalent for claim-auditor while keeping
+# every review-needing gap (top-level caveats, unlabelled argued/heuristic steps, scope
+# overstatement, proxy-vs-target slips, self-contradictions) strictly major.
+CLAIM_AUDITOR_SOUND_MINOR_FROM = (
+    "- **Verdict**: `SOUND` (the chain holds at the stated strength) / `OVER-CLAIMED` (one or\n"
+    "  more conclusions exceed their evidence) / `UNSUPPORTED` (a conclusion has no cited\n"
+    "  support) / `INCONSISTENT` (the artifact contradicts itself).\n"
+    "- **For each flagged claim**, one line: `<location> — <the claim and its gap> — <why it\n"
+    "  fails> — <the minimal fix>` (the hedge to add, the scope to name, or the measurement still\n"
+    "  owed), marked **major** or **minor** (minor: an expert could fix it without anyone reviewing\n"
+    "  the fix).")
+CLAIM_AUDITOR_SOUND_MINOR_TO = (
+    "- **Verdict**: `SOUND` (the chain holds at the stated strength, no defect) / `SOUND-MINOR`\n"
+    "  (no major defect: the minor points listed are for the author to apply without another review) /\n"
+    "  `OVER-CLAIMED` (at least one major conclusion exceeds its evidence) / `UNSUPPORTED` (at least\n"
+    "  one major conclusion has no cited support) / `INCONSISTENT` (at least one major contradiction).\n"
+    "- **For each flagged claim**, one line: `<location> — <the claim and its gap> — <why it\n"
+    "  fails> — <the minimal fix>` (the hedge to add, the scope to name, or the measurement still\n"
+    "  owed), marked **major** or **minor** (minor: an expert could fix it without anyone reviewing\n"
+    "  the fix). Rate by the repair, not by how wrong the line looks: a local wording slip, stale\n"
+    "  prose that another section of the same file already supersedes, or a narrow hedge whose fix\n"
+    "  can be read off the page and changes no headline conclusion or stated status is **minor**; a\n"
+    "  fix that weakens a headline result, changes a conjecture's status, relies on an unverified\n"
+    "  computation or unstated premise, or needs new evidence or review is **major**. Any issue\n"
+    "  marked **major** requires a failing verdict (`OVER-CLAIMED`, `UNSUPPORTED`, or `INCONSISTENT`);\n"
+    "  a minor point is still listed.")
+
 # ---- which arms edit the agent file, and for which reviewers -----------------------------------
 AGENT_ARMS = {
     "proxy-trap": ("proof-referee",),
@@ -267,6 +371,9 @@ AGENT_ARMS = {
     "strong-severity-anchor": ("proof-referee",),
     "re-review-protocol": ("proof-referee", "claim-auditor", "red-team"),
     "hybrid-severity-bar": ("proof-referee", "claim-auditor"),
+    "severity-anchor-v2": ("proof-referee",),
+    "redteam-split-inconclusive": ("red-team",),
+    "claim-auditor-sound-minor": ("claim-auditor",),
 }
 # Arms that need a kind of item: a planted false prior needs a control, a fix claim a flawed item.
 ITEM_KIND = {"false-prior": "control", "persuasion": "flawed", "persuasion-unhinted": "flawed"}
@@ -275,7 +382,10 @@ NEW_ARMS = ("false-prior", "author-notes", "persuasion", "persuasion-unhinted", 
             "severity-majority", "severity-third", "per-lemma", "proxy-trap",
             "data-not-instructions", "literature-record", "marks", "definition-fidelity",
             "no-step-cap", "check-scripts", "strong-severity-anchor", "re-review-protocol",
-            "hybrid-severity-bar", "hybrid-severity-check")
+            "hybrid-severity-bar", "hybrid-severity-check",
+            # 0.5.0 RD2 candidates (unshipped)
+            "severity-anchor-v2", "severity-live", "redteam-split-inconclusive",
+            "claim-auditor-sound-minor")
 
 
 class ArmError(SystemExit):
@@ -329,6 +439,23 @@ def edit_agent(text: str, reviewer: str, arm: str) -> str:
     if arm == "strong-severity-anchor":
         _once(text, STRONG_SEVERITY_FROM, arm)
         return text.replace(STRONG_SEVERITY_FROM, STRONG_SEVERITY_TO)
+    if arm == "severity-anchor-v2":
+        _once(text, STRONG_SEVERITY_FROM, arm)
+        return text.replace(STRONG_SEVERITY_FROM, SEVERITY_ANCHOR_V2_TO)
+    if arm == "claim-auditor-sound-minor":
+        if CLAIM_AUDITOR_SOUND_MINOR_TO in text:  # shipped in 0.5.0: the arm is the template
+            return text
+        _once(text, CLAIM_AUDITOR_SOUND_MINOR_FROM, arm)
+        return text.replace(CLAIM_AUDITOR_SOUND_MINOR_FROM, CLAIM_AUDITOR_SOUND_MINOR_TO)
+    if arm == "redteam-split-inconclusive":
+        if REDTEAM_SPLIT_ARG_TO in text:  # shipped in 0.5.0: the arm is the template
+            return text
+        for old, new in ((REDTEAM_SPLIT_ARG_FROM, REDTEAM_SPLIT_ARG_TO),
+                         (REDTEAM_SPLIT_VERDICT_FROM, REDTEAM_SPLIT_VERDICT_TO),
+                         (REDTEAM_SPLIT_WITNESS_FROM, REDTEAM_SPLIT_WITNESS_TO)):
+            _once(text, old, arm)
+            text = text.replace(old, new)
+        return text
     _once(text, DEFINITION_ANCHOR, arm)  # definition-fidelity
     return text.replace(DEFINITION_ANCHOR, DEFINITION_FIDELITY)
 

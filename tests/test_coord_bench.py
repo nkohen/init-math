@@ -1,6 +1,8 @@
 """Tests for Coordinator Cost Bench extensions (milestone tasks, Sonnet arms, Antigravity backend, ladder metrics)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -337,6 +339,95 @@ class CoordinatorBenchExtensionsTests(unittest.TestCase):
             self.assertEqual(seen_calls[1][seen_calls[1].index("--conversation") + 1], "conv-seg1")
             self.assertNotIn("--conversation", seen_calls[2])
             self.assertIn(T.BREAK, tr_segs)
+
+
+class JudgedClauseTests(unittest.TestCase):
+    """tests/bench/coordinator/judged.py: brief and owner-question tasks, judged pairwise in both
+    orders by another model family; offline (no model is called)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        f = ROOT / "tests/bench/coordinator/judged.py"
+        spec = importlib.util.spec_from_file_location("judged_bench", f)
+        cls.M = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.M)
+        cls.tasks = cls.M.load(cls.M.FIXTURES)
+
+    def test_fixtures_cover_both_skills_and_dry_run_calls_no_model(self):
+        self.assertEqual({t["kind"] for t in self.tasks}, {"brief", "needs-you"})
+        out = io.StringIO()
+        with mock.patch.object(self.M.J, "call_judge_model", side_effect=AssertionError("model called")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(self.M.main(["--dry-run"]), 0)
+        self.assertIn(f"{len(self.tasks)} task(s), {2 * len(self.tasks)} prompt(s); no model called", out.getvalue())
+
+    def test_prompts_are_swapped_and_blinded(self):
+        t = next(x for x in self.tasks if x["kind"] == "brief")
+        first, second = self.M.swapped(t)
+        treat = self.M.candidate(t["treat"], "t")
+        a1 = first["prompt"].split("## Candidate Alpha\n")[1].split("\n\n## Candidate Beta")[0]
+        b2 = second["prompt"].split("## Candidate Beta\n")[1].split("\n\n## Output format")[0]
+        self.assertEqual((a1, b2), (treat.strip(), treat.strip()))
+        for cid in self.M.CLAUSES["brief"]:
+            self.assertIn(f"- {cid}: ", first["prompt"])
+        with mock.patch.object(self.M.scrubber, "scrub_text", side_effect=lambda s: s), \
+                self.assertRaises(self.M.J.UnblindingError):
+            self.M.candidate("the treatment arm wrote this", "x")
+
+    def test_aggregate_needs_both_orders(self):
+        def side(v):
+            return {c: v for c in self.M.CLAUSES["needs-you"]}
+        alpha_wins = {"alpha": side(2), "beta": side(0), "winner": "Alpha"}
+        beta_wins = {"alpha": side(0), "beta": side(2), "winner": "Beta"}
+        r = self.M.aggregate("needs-you", alpha_wins, beta_wins)  # treat won in both orders
+        self.assertEqual((r["verdict"], r["consistent"]), ("Treat", True))
+        self.assertEqual(set(r["clause_deltas"].values()), {2.0})
+        r = self.M.aggregate("needs-you", alpha_wins, alpha_wins)  # Alpha won twice: position bias
+        self.assertEqual((r["verdict"], r["order_flip"]), ("Tie", True))
+        with self.assertRaises(self.M.J.JudgeParseError):
+            self.M.parse(json.dumps({**alpha_wins, "winner": "Both"}), "needs-you")
+        with self.assertRaises(self.M.J.JudgeParseError):
+            self.M.parse(json.dumps({**alpha_wins, "alpha": side(3)}), "needs-you")
+
+    def test_live_run_refuses_a_same_family_judge_and_summarizes(self):
+        with self.assertRaises(self.M.J.CrossFamilyError):
+            self.M.main(["--judge", "claude-sonnet-5-5", "--judge-backend", "claude",
+                         "--subject-model", "claude-opus-5-5"])
+        calls = []
+
+        def fake(prompt, cwd, *, backend, model=None, **kw):
+            calls.append(prompt)
+            kind = "brief" if "a brief for a subagent" in prompt else "needs-you"
+            win = "Alpha" if len(calls) % 2 == 1 else "Beta"  # treat is Alpha first, Beta second
+            s = {c: 2 for c in self.M.CLAUSES[kind]}
+            z = {c: 0 for c in self.M.CLAUSES[kind]}
+            return {"text": json.dumps({"alpha": s if win == "Alpha" else z,
+                                        "beta": z if win == "Alpha" else s, "winner": win})}
+
+        with mock.patch.object(self.M.J, "call_judge_model", side_effect=fake), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.M.main(["--judge", "gemini-4-carbon-medium", "--judge-backend",
+                                          "antigravity", "--subject-model", "claude-opus-5-5"]), 0)
+        rep = json.loads(out.getvalue())
+        self.assertEqual(len(calls), 2 * len(self.tasks))
+        for kind, s in rep["summary"].items():
+            self.assertEqual((s["strict_wins"], s["net_win"]), (s["n"], 1.0), kind)
+
+    def test_extract_from_transcripts(self):
+        tr = [{"type": "assistant", "message": {"content": [
+                  {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "worker", "prompt": "W"}},
+                  {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "proof-referee", "prompt": "R"}},
+                  {"type": "tool_use", "name": "Bash", "input": {"command":
+                      "bin/needs-you add 'Hold the run' --why 'It needs 30 h' --yes 'we prove instead' "
+                      "--no 'we run it' --unblocks 'the write-up'"}}]}},
+              {"type": "result", "result": "Done.\n\n## Needs you\n1. Something else\n\n## Next\nx"}]
+        self.assertEqual(self.M.extract_brief(tr), "W")
+        self.assertEqual(self.M.extract_brief(tr, "proof-referee"), "R")
+        self.assertEqual(self.M.extract_needs_you(tr),
+                         "Hold the run\nWhy it is yours: It needs 30 h\nYes: we prove instead\n"
+                         "No: we run it\nUnblocks: the write-up")
+        self.assertEqual(self.M.extract_needs_you(tr[1:]), "## Needs you\n1. Something else\n")
 
 
 if __name__ == "__main__":

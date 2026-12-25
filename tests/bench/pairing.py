@@ -36,7 +36,7 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PASS_WORDS = {"CLEAN", "CLEAN-MINOR", "NO-MAJOR"}
+PASS_WORDS = {"CLEAN", "CLEAN-MINOR", "NO-MAJOR", "SOUND", "SOUND-MINOR", "SURVIVED"}
 FALSE_ALARM = {"wrong", "gap", "alarm"}
 BOOT = 2000
 

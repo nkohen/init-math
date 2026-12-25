@@ -341,8 +341,23 @@ class JudgeTests(unittest.TestCase):
                     backend="antigravity", model="gemini-pro-orchestrator-neon", effort="medium",
                 )
             self.assertIn("--effort", seen_cmds[-1])
+            self.assertIn("--mode", seen_cmds[-1])
+            self.assertEqual(seen_cmds[-1][seen_cmds[-1].index("--mode") + 1], "auto")
             self.assertTrue(any(".judge-prompt.md" in c for c in seen_cmds[-1]))
+            self.assertTrue(any("ByteOffset" in c for c in seen_cmds[-1]))
             self.assertFalse((cwd / ".judge-prompt.md").exists())
+
+            # Empty JSON envelope from agy raises a clear JudgeParseError instead of falling back to stdout.
+            def fake_empty(cmd, *args, **kwargs):
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({"status": "SUCCESS", "response": "", "error": None}), stderr=""
+                )
+            with mock.patch.object(judge.subprocess, "run", side_effect=fake_empty):
+                with self.assertRaisesRegex(judge.JudgeParseError, "Empty agy judge response"):
+                    judge.call_judge_model(
+                        "short prompt", cwd,
+                        backend="antigravity", model="gemini-4-neon-high", effort="medium",
+                    )
 
 
 class RunnerDryRunTests(unittest.TestCase):

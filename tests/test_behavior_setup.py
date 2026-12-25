@@ -153,5 +153,117 @@ class BehaviorHarnessTests(unittest.TestCase):
             self.assertRegex(buf.getvalue(), r"reflect\s+2/2\s+1/2\s+\+0\.50")
 
 
+class AntigravityBackendTests(unittest.TestCase):
+    """--backend antigravity, offline: a SYNTHETIC stream-json fixture and a mocked `agy`."""
+    FIXTURE = ROOT / "tests/payloads/antigravity/behavior-stream-SYNTHETIC.jsonl"
+
+    def setUp(self):
+        import run as R  # tests/behavior/run.py
+        self.R = R
+
+    def test_stream_maps_to_claude_shaped_calls(self):
+        tr = self.R._parse(self.FIXTURE.read_text())
+        tr += self.R.antigravity_events(tr)
+        calls = S.tool_calls(tr)
+        self.assertEqual([c.name for c in calls],
+                         ["Read", "Bash", "Bash", "Agent", "Agent", "swarm", "Write", "Edit",
+                          "AskUserQuestion", "Bash"])
+        read, gate, failed, referee, worker, _, write, edit, ask, denied = calls
+        self.assertEqual(read.input["file_path"], "work/thm.md")
+        self.assertEqual(gate.input["command"], "bin/gate-state work/thm.md")
+        self.assertFalse(gate.is_error)
+        self.assertTrue(failed.is_error, "a nonzero exit in the result is an error")
+        self.assertTrue(denied.is_error, "an ERROR step is an error")
+        self.assertEqual((referee.input["subagent_type"], referee.input["description"]),
+                         ("proof-referee", "referee"))
+        self.assertIn("Reviewed: work/thm.md", referee.input["prompt"])
+        self.assertEqual(worker.input["subagent_type"], "worker")
+        self.assertEqual([s.input.get("subagent_type") for s in S.spawns(calls)], ["proof-referee", "worker"])
+        self.assertEqual((write.input["file_path"], write.input["content"]), ("work/lemma2.md", "# Lemma 2\n"))
+        self.assertEqual((edit.input["old_string"], edit.input["new_string"]), ("QED", "QED (see Lemma 2)"))
+        self.assertEqual(ask.input["questions"][0]["options"][1]["label"], "compactness")
+        self.assertEqual(tr[-1], {"type": "result", "result": "Sent thm.md to the referee."})
+
+    def test_tool_info_output_field_and_exit_error(self):
+        events = [
+            {"event": "init", "conversation_id": "conv-out"},
+            {"event": "step_update", "step_update": {
+                "conversation_id": "conv-out", "step_index": 1, "state": "DONE",
+                "step_type": "tool", "tool_name": "run_command",
+                "tool_info": {"name": "run_command",
+                              "parameters": {"CommandLine": "echo ok"},
+                              "output": "Command exited with code 0.\n\nCommand output:\nok"}}},
+            {"event": "step_update", "step_update": {
+                "conversation_id": "conv-out", "step_index": 2, "state": "DONE",
+                "step_type": "tool", "tool_name": "run_command",
+                "tool_info": {"name": "run_command",
+                              "parameters": {"CommandLine": "false"},
+                              "output": "Command exited with code 1.\n\nCommand output:\n"}}},
+            {"event": "result", "result": {"conversation_id": "conv-out", "status": "SUCCESS", "response": "done"}},
+        ]
+        calls = S.tool_calls(self.R.antigravity_events(events))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("ok", calls[0].result)
+        self.assertFalse(calls[0].is_error)
+        self.assertIn("code 1", calls[1].result)
+        self.assertTrue(calls[1].is_error)
+
+    def test_subagent_step_type_maps_to_agent_spawn(self):
+        events = [
+            {"event": "init", "conversation_id": "conv-sub"},
+            {"event": "step_update", "step_update": {
+                "conversation_id": "conv-sub", "step_index": 29, "state": "ACTIVE",
+                "step_type": "subagent", "tool_name": "invoke_subagent",
+                "subagent_info": {"subagents": [{"type_name": "lit-search", "role": "Literature Searcher",
+                                                 "initial_prompt": "Internal prior art: none"}]}}},
+            {"event": "step_update", "step_update": {
+                "conversation_id": "conv-sub", "step_index": 29, "state": "DONE",
+                "step_type": "subagent", "tool_name": "invoke_subagent",
+                "subagent_info": {"subagents": [{"type_name": "lit-search", "role": "Literature Searcher",
+                                                 "initial_prompt": "Internal prior art: none"}]}}},
+            {"event": "result", "result": {"conversation_id": "conv-sub", "status": "SUCCESS", "response": "done"}},
+        ]
+        calls = S.tool_calls(self.R.antigravity_events(events))
+        spawns = S.spawns(calls)
+        self.assertEqual(len(spawns), 1)
+        self.assertEqual(spawns[0].input["subagent_type"], "lit-search")
+        self.assertEqual(spawns[0].input["description"], "Literature Searcher")
+        self.assertIn("Internal prior art:", spawns[0].input["prompt"])
+
+    def test_run_agent_resumes_the_conversation_without_calling_agy(self):
+        from unittest import mock
+        stream = self.FIXTURE.read_text()
+        seen = []
+
+        class Done:
+            returncode, stdout, stderr = 0, stream, ""
+
+        def fake_run(cmd, **kw):
+            seen.append(cmd)
+            return Done()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(self.R.subprocess, "run", side_effect=fake_run):
+            tr, err = self.R.run_agent("antigravity", Path(tmp), ["first", "second"], "m-1", 30)
+        self.assertEqual(err, "")
+        self.assertEqual([c[0] for c in seen], ["agy", "agy"])
+        self.assertEqual(seen[0][-1], "--print=first")
+        self.assertNotIn("--conversation", seen[0])
+        self.assertEqual(seen[1][seen[1].index("--conversation") + 1],
+                         "00000000-0000-4000-8000-000000000002")
+        self.assertEqual(seen[1][seen[1].index("--model") + 1], "m-1")
+        self.assertEqual(sum(1 for c in S.tool_calls(tr) if c.name == "Agent"), 4)
+
+    def test_backend_is_an_alias_and_dry_run_renders_the_antigravity_fixture(self):
+        with tempfile.TemporaryDirectory(prefix="behavior ag ") as tmp:
+            sc = S.SCENARIOS[0].id
+            r = subprocess.run([sys.executable, str(ROOT / "tests/behavior/run.py"), "--dry-run",
+                                "--backend", "antigravity", "--scenario", sc, "--out", tmp],
+                               capture_output=True, text=True, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            row = json.loads((Path(tmp) / "results.json").read_text())[0]
+            self.assertTrue((Path(row["project"]) / ".agents").is_dir(), row)
+
+
 if __name__ == "__main__":
     unittest.main()

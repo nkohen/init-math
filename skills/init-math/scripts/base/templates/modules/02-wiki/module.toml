@@ -1,0 +1,14 @@
+id = "wiki"
+number = 2
+title = "Epistemic wiki"
+group = "B"
+status = "included"
+core = false
+order = 20
+summary = "3-layer epistemic wiki: immutable raw/, inbox/, sources/, authors/, topics/ with contradictions, positions/ with disagrees-with and basis, log.md, and bin/wiki-check."
+allow_commands = ["bin/wiki-check"]
+
+[[hooks]]
+script = "hooks/raw-immutability-guard.py"
+event = "PreToolUse"
+actions = ["edit", "shell"]

@@ -1,0 +1,23 @@
+# Owner Manual — {{project.name}}
+
+Owner: {{owner}}
+Kind: {{project.kind}}
+
+{{project.summary}}
+
+## What Only You Do
+
+- Edit `notes/procedures.md` (standing procedures) and `notes/reflect-autonomy-heuristics.md`.
+- Approve Hard-ASK protected-path edits (`AGENTS.md`, `CLAUDE.md`, `COORDINATOR.md`, `hooks/*`, `bin/*`, `.githooks/*`, `project.toml`, agent definitions).
+- Make scope, priority, and taste decisions queued in `logs/proposals.jsonl` (`bin/journal --pending`).
+
+## Active Automatic Checks
+
+{{harness_checks_table}}
+
+## Useful Commands
+
+- `bin/doctor` — verify Python, git, and hook wiring.
+- `bin/status` — branch, dirty files, pending proposals, work folders.
+- `bin/selftest` — run all project health checks (`bin/selftest --budget --strict` checks rule-file budgets).
+- `bin/needs-you --report` — print pending owner decisions.

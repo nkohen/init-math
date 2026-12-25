@@ -36,6 +36,15 @@ Run in a fresh non-swarm `agy` CLI session generating and exercising `/tmp/ag-li
 1. **`tools:` read-only enforcement & interactive CLI behaviors:** Whether runtime enforces `tools: [read_file]` on `invoke_subagent` subagents, `/compact` / `-c` compaction behavior (`initialNumSteps` drop), CLI hook-trust prompts under `-p`, and `agy plugin install` upgrade behavior remain unprobed.
 2. **Remaining adapter checks:** `background_callback`, `resume_subagent`, and `tool_allowlist` stay `VERIFIED[...] = False` in `AntigravityAdapter`; `tests/behavior/run.py` Antigravity wiring is deferred (while `tests/bench/bench.py` and `tests/bench/coordinator/coord.py` now support `--backend antigravity`).
 
+## AG4 headless live probes (2026-12-23, `agy` 1.6.0, `gemini-4-hydrogen-high`)
+
+Run in a freshly rendered throwaway Antigravity project (`answers-antigravity-lean.json`, `--output-format stream-json --mode auto --sandbox`):
+
+- **`tool_allowlist` (VERIFIED):** Invoking `proof-referee` (emitted with `tools: [read_file]`) reported its declared tools as only `read_file`, `send_message`, `manage_task`. `write_file` and `run_command` were withheld (unavailable) and the target file `should-not-exist.txt` was not created. Child transcript written cleanly (4 lines).
+- **`background_callback` (VERIFIED):** Running `sleep 4 && echo BG_PROBE_OK` with `WaitMsBeforeAsync=500` yielded `root agent idle; waiting for 1 background task(s) to finish`, reactively woke the session on completion, and delivered `BG_PROBE_OK` (exit 0, 4s).
+- **`resume_subagent` (VERIFIED):** Calling `send_message` to a finished `worker` subagent's `conversationId` resumed the exact same conversation and recalled the stored codeword from the first turn.
+- **Compaction:** `agy conversations compact --dry-run <id>` works on the CLI (skips conversations modified in the last 10m); interactive `/compact` remains unprobed headlessly.
+
 ## Recording
 
-Anonymized swarm-worker payloads are in `tests/payloads/antigravity/`. `AntigravityAdapter.VERIFIED` and `support.PROBED["antigravity"]` reflect both the initial P0 probe and the live `humanist-chess-openings` verification above.
+Anonymized swarm-worker payloads are in `tests/payloads/antigravity/`. `AntigravityAdapter.VERIFIED` and `support.PROBED["antigravity"]` reflect the initial P0 probe, the live `humanist-chess-openings` verification, and the 2026-12-23 AG4 headless probes above.

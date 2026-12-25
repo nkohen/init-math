@@ -9,6 +9,14 @@ summary = "Fresh-context reviewers (claim-auditor, proof-referee, red-team) chec
 depends = []
 allow_commands = ["bin/brief-scaffold", "bin/sync-claim"]  # pre-approved: read-only brief & claim checks
 
+replace_fragments = true
+replace_depends = true
+replace_off_in_presets = true
+replace_hooks = true
+replace_per_item = true
+replace_allow_tools = true
+replace_allow_commands = true
+
 [[hooks]]
 script = "hooks/large-doc-gate-nudge.py"
 event = "PreToolUse"

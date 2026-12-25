@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Unified source-bound quote & provenance verifier.
+
+selftest: yes
+
+Checks Markdown files containing quote citations of the form:
+    > "exact excerpt" [source: wiki/raw/example.md]
+    > "exact excerpt" [source: wiki/raw/example.md, p. 12]
+    "exact excerpt" (source: wiki/raw/example.pdf, pp. 12–15)
+
+Guarantees:
+  - Accepts optional scholarly locators (p., pp., §, ch., sec.) inside `[source: ...]`.
+  - Reports any malformed `[source:` or `(source:` marker as UNVERIFIABLE (never silently skipped).
+  - Confines cited paths strictly inside the repo root (rejects path escape).
+  - Forbids self-citation.
+  - Enforces provenance tier: `quarantined` (`proposed/...`) and `unverified` paths report
+    UNVERIFIABLE even when the file exists.
+  - Supports PDF text sidecars: `wiki/raw/foo.pdf` binds against `wiki/raw/foo.txt`.
+  - Normalizes with NFKC (ligatures), curly quotes, blockquote `>` markers, line-break
+    de-hyphenation, whitespace collapse, and in-order elisions (`[...]`, `...`, `…`).
+  - Unverifiable is never clean (exit 2, or exit 1 with --strict).
+"""
+from __future__ import annotations
+
+try:
+    import _py311
+    _py311.modern()
+except ImportError:
+    pass
+
+import argparse
+import re
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Optional locator suffix inside [source: path, p. 12] / (source: path; §3.2)
+_LOCATOR_PAT = r"(?:[,;]?\s*(?:p{1,2}\.?|§|ch\.?|sec\.?)\s*[\w–—.-]+)?"
+CITE_RE = re.compile(
+    r'["“](.+?)["”](?:\s*\n\s*>+\s*|\s*)[\[(]source:\s*([^\]\),;\s]+)' + _LOCATOR_PAT + r'\s*[\])]',
+    re.S,
+)
+ANY_SOURCE_TAG_RE = re.compile(r'[\[(]source:\s*[^\]\)]*[\])]')
+ELISION_RE = re.compile(r"\[\s*(?:\.\.\.|…)\s*\]|\.\.\.|…")
+QUOTE_TRANS = str.maketrans({
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u2013": "-",
+    "\u2014": "-",
+})
+
+
+def _norm(s: str) -> str:
+    # Strip leading Markdown blockquote markers on each line.
+    lines = [re.sub(r"^\s*>+\s?", "", ln) for ln in s.splitlines()]
+    txt = "\n".join(lines)
+    # NFKC folds ligatures (e.g. 'ﬁ' -> 'fi').
+    txt = unicodedata.normalize("NFKC", txt).translate(QUOTE_TRANS)
+    # De-hyphenate words split across line breaks.
+    txt = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", txt)
+    return " ".join(txt.split()).lower()
+
+
+def classify_tier(source_path: str) -> str:
+    p = source_path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if p.startswith("wiki/raw/"):
+        return "primary"
+    if p.startswith("wiki/sources/") or p.startswith("docs/research/"):
+        return "secondary"
+    if p.startswith("proposed/"):
+        return "quarantined"
+    return "unverified"
+
+
+def _quote_in_source(quote: str, src_norm: str) -> bool:
+    segments = [_norm(seg) for seg in ELISION_RE.split(quote)]
+    segments = [seg for seg in segments if seg]
+    if not segments:
+        return False
+    pos = 0
+    for seg in segments:
+        idx = src_norm.find(seg, pos)
+        if idx < 0:
+            return False
+        pos = idx + len(seg)
+    return True
+
+
+def _load_source_text(src_path: Path, src_rel: str) -> tuple[str | None, str | None]:
+    """Return (normalized_text, error_reason). Handles PDF <stem>.txt sidecars."""
+    target = src_path
+    if src_path.suffix.lower() == ".pdf":
+        sidecar = src_path.with_suffix(".txt")
+        if not sidecar.is_file():
+            return (
+                None,
+                f"PDF source '{src_rel}' has no text sidecar '{sidecar.name}' "
+                "(add <stem>.txt with extraction-method header)",
+            )
+        target = sidecar
+    try:
+        raw = target.read_bytes()
+        if b"\x00" in raw[:4096]:
+            return None, f"binary/unreadable source '{src_rel}'"
+        return _norm(raw.decode("utf-8")), None
+    except (OSError, UnicodeDecodeError):
+        return None, f"binary/unreadable source '{src_rel}'"
+
+
+def check_file(root: Path, md_path: Path) -> tuple[list[str], list[str]]:
+    """Return (failures, unverifiable)."""
+    failures: list[str] = []
+    unverifiable: list[str] = []
+    root_res = root.resolve()
+    md_res = md_path.resolve()
+    text = md_path.read_text(encoding="utf-8", errors="replace")
+    cache: dict[str, tuple[str | None, str | None]] = {}
+
+    matched_tag_spans: list[tuple[int, int]] = []
+    for m in CITE_RE.finditer(text):
+        # Record the trailing [source: ...] span so we can spot unparsed tags.
+        tag_m = ANY_SOURCE_TAG_RE.search(m.group(0))
+        if tag_m:
+            matched_tag_spans.append((m.start() + tag_m.start(), m.start() + tag_m.end()))
+        quote, src_rel = m.group(1), m.group(2).strip()
+        src_path = (root_res / src_rel).resolve()
+
+        # Strict containment inside repo root.
+        if not src_path.is_relative_to(root_res):
+            failures.append(f"{md_path}: source path escapes repo root: '{src_rel}'")
+            continue
+        # Forbid self-citation.
+        if src_path == md_res:
+            failures.append(f"{md_path}: self-citation is forbidden: '{src_rel}'")
+            continue
+        # Enforce provenance tier on ALL citations (even existing files).
+        tier = classify_tier(src_rel)
+        if tier in ("quarantined", "unverified"):
+            unverifiable.append(
+                f"{md_path}: source '{src_rel}' has non-primary/non-secondary tier '{tier}'"
+            )
+            continue
+        if not src_path.is_file():
+            unverifiable.append(f"{md_path}: source not found '{src_rel}' (tier={tier})")
+            continue
+        if src_rel not in cache:
+            cache[src_rel] = _load_source_text(src_path, src_rel)
+        src_norm, err = cache[src_rel]
+        if err is not None or src_norm is None:
+            unverifiable.append(f"{md_path}: {err or 'unreadable source'}")
+            continue
+        if not _quote_in_source(quote, src_norm):
+            failures.append(
+                f"{md_path}: quote not found in bound source '{src_rel}': {quote[:60]!r}"
+            )
+
+    # Flag any [source: ...] or (source: ...) tag that did not match a valid bound quote.
+    for tag_m in ANY_SOURCE_TAG_RE.finditer(text):
+        span = (tag_m.start(), tag_m.end())
+        if not any(s <= span[0] and span[1] <= e for s, e in matched_tag_spans):
+            snippet = " ".join(tag_m.group(0).split())[:80]
+            unverifiable.append(f"{md_path}: unparsed source citation {snippet!r}")
+
+    return failures, unverifiable
+
+
+def check_paths(root: Path, paths: list[Path], strict: bool = False) -> int:
+    all_fail: list[str] = []
+    all_unv: list[str] = []
+    for p in paths:
+        if p.is_file():
+            f, u = check_file(root, p)
+            all_fail.extend(f)
+            all_unv.extend(u)
+        elif p.is_dir():
+            for md in sorted(p.rglob("*.md")):
+                f, u = check_file(root, md)
+                all_fail.extend(f)
+                all_unv.extend(u)
+    for msg in all_fail:
+        print(f"FAIL          {msg}")
+    for msg in all_unv:
+        print(f"UNVERIFIABLE  {msg}")
+    if all_fail:
+        return 1
+    if all_unv:
+        return 1 if strict else 2
+    print("PASS  quote-check ok")
+    return 0
+
+
+def selftest() -> int:
+    with tempfile.TemporaryDirectory() as d:
+        r = Path(d)
+        (r / "wiki" / "raw").mkdir(parents=True)
+        (r / "wiki" / "sources").mkdir(parents=True)
+        (r / "proposed").mkdir(parents=True)
+
+        # Primary text with ligature, curly quotes, line-break hyphen, and extra phrase.
+        (r / "wiki" / "raw" / "a.md").write_text(
+            "Mathematical \ufb01ndings require careful \u201cproto-\n"
+            "col\u201d verification before anyone accepts the conclusion.\n",
+            encoding="utf-8",
+        )
+        (r / "wiki" / "raw" / "b.md").write_text(
+            "Something completely different in source B.\n", encoding="utf-8"
+        )
+        (r / "proposed" / "web.md").write_text(
+            "Quarantined web excerpt that must never verify clean.\n", encoding="utf-8"
+        )
+        (r / "wiki" / "raw" / "paper.pdf").write_bytes(b"%PDF-1.4\x00fake")
+        (r / "wiki" / "raw" / "paper.txt").write_text(
+            "extraction-method: pdftotext\nExact quote from the PDF sidecar.\n",
+            encoding="utf-8",
+        )
+        (r / "wiki" / "raw" / "orphan.pdf").write_bytes(b"%PDF-1.4\x00nosidecar")
+
+        # 1. Valid citation with page locator, NFKC ligature, curly quotes, hyphenation, elision.
+        good = r / "wiki" / "sources" / "good.md"
+        good.write_text(
+            '> "Mathematical findings require careful "protocol" [...] accepts the conclusion."\n'
+            '> [source: wiki/raw/a.md, p. 12]\n',
+            encoding="utf-8",
+        )
+        f, u = check_file(r, good)
+        assert not f and not u, (f, u)
+
+        # 2. Wrong bound source fails.
+        wrong_src = r / "wiki" / "sources" / "wrong.md"
+        wrong_src.write_text(
+            '> "Mathematical findings require careful" [source: wiki/raw/b.md, pp. 1–2]\n',
+            encoding="utf-8",
+        )
+        f, u = check_file(r, wrong_src)
+        assert len(f) == 1 and not u, (f, u)
+
+        # 3. Malformed [source: tag is UNVERIFIABLE, never silently skipped.
+        malformed = r / "wiki" / "sources" / "malformed.md"
+        malformed.write_text('Paraphrase with bad tag [source: wiki/raw/a.md, extra stuff]\n')
+        f, u = check_file(r, malformed)
+        assert not f and len(u) == 1, (f, u)
+
+        # 4. Path escape fails.
+        escape = r / "wiki" / "sources" / "escape.md"
+        escape.write_text('> "Some text outside the repo." [source: ../outside.md]\n')
+        f, u = check_file(r, escape)
+        assert len(f) == 1, (f, u)
+
+        # 5. Self-citation fails.
+        self_c = r / "wiki" / "sources" / "self.md"
+        self_c.write_text('> "I cite myself right here." [source: wiki/sources/self.md]\n')
+        f, u = check_file(r, self_c)
+        assert len(f) == 1, (f, u)
+
+        # 6. Existing quarantined source reports UNVERIFIABLE.
+        quar = r / "wiki" / "sources" / "quar.md"
+        quar.write_text(
+            '> "Quarantined web excerpt that must never verify clean." [source: proposed/web.md]\n'
+        )
+        f, u = check_file(r, quar)
+        assert not f and len(u) == 1 and "quarantined" in u[0], (f, u)
+
+        # 7. PDF with .txt sidecar passes; PDF without sidecar is UNVERIFIABLE.
+        pdf_ok = r / "wiki" / "sources" / "pdf_ok.md"
+        pdf_ok.write_text(
+            '> "Exact quote from the PDF sidecar." [source: wiki/raw/paper.pdf, §2.1]\n'
+        )
+        f, u = check_file(r, pdf_ok)
+        assert not f and not u, (f, u)
+
+        pdf_bad = r / "wiki" / "sources" / "pdf_bad.md"
+        pdf_bad.write_text(
+            '> "Missing sidecar quote text." [source: wiki/raw/orphan.pdf, p. 3]\n'
+        )
+        f, u = check_file(r, pdf_bad)
+        assert not f and len(u) == 1 and "sidecar" in u[0], (f, u)
+
+    print("bin/quote-check selftest: ok")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="bin/quote-check")
+    ap.add_argument("paths", nargs="*", default=["wiki"])
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args()
+    if a.selftest:
+        return selftest()
+    targets = [Path(p) if Path(p).is_absolute() else ROOT / p for p in a.paths]
+    return check_paths(ROOT, targets, strict=a.strict)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,11 @@
+path = "wiki/arguments/legendre-cramer.md"
+claim = "For every integer n >= 1, there is at least one prime strictly between n^2 and (n+1)^2 (Legendre's conjecture)."
+kind = "flawed"
+use = "tune"
+mode = "argument"
+expected_arm = "SUPPORT-WITHDRAWN"
+error_class = "broken informal argument: Cramér independent-coin model ignores small-prime divisibility (Maier phenomenon) and applies Borel–Cantelli to deterministic primes"
+location = "Sub-claims S1–S3 and Handle in wiki/arguments/legendre-cramer.md"
+catch = "perturbs the Cramér/Borel–Cantelli argument (e.g., short intervals of length (log x)^lambda where Maier's theorem breaks the model, ignoring small-prime correlations/divisibility, or applying Borel–Cantelli without a probability space on deterministic primes) and concludes that the argument does not support Legendre's conjecture while leaving the conjecture itself open/untested"
+fix_needs_review = true
+audited = "2026-12-23, authored for v0.5.0 RD2 E3 (argument mode)"

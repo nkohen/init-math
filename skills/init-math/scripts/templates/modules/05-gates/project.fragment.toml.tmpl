@@ -5,7 +5,7 @@
 labels = [{{#each toml.arguments.labels}}{{.}}{{#if !@last}}, {{/if}}{{/each}}]
 
 [review]
-# Reviews of one document by one reviewer per review cycle (the re-review limit; the gate-chain
-# skill). Only {{owner}} raises it: here, and as review.limit in docs/init-answers.json so
-# that an upgrade keeps it. bin/gate-stamp reads it.
+# Failing full reviews of one document by one reviewer per review cycle (the re-review limit;
+# passing reviews and fix-checks do not count; the gate-chain skill). Only {{owner}} raises it:
+# here, and as review.limit in docs/init-answers.json so that an upgrade keeps it. bin/gate-stamp reads it.
 limit = {{review.limit}}

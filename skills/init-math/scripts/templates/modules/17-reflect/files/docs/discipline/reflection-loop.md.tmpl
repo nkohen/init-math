@@ -221,6 +221,17 @@ record `--retest … needed|not-needed`. A rule a newer model no longer needs is
 removal (ASK), and retired from the record once removed. *Why:* rules written for one model
 outlive the failures they answered.
 
+**Sharing what worked.** `bin/journal --export-lessons` writes the judged fixes (by default
+those that `helped` or `hurt`) with their targets, check kind, before/after counts and the
+model they were tested under. By default (`--private`) it produces a scrubbed bundle: paths,
+addresses, URLs, record ids and the project's and the owner's names are removed, plus any term
+listed in `--redact-file`, and it refuses to write anything if something private survives —
+safe for sharing broadly (for example with the harness's maintainer). For sharing with
+collaborators or friends you trust, `--no-redact` (or `--unredacted`) writes a non-private
+bundle that keeps the original rule text, paths, ids and names as written (it cannot be
+combined with `--redact-file`). Neither sends anything by itself; the owner decides whether
+to share the file.
+
 `git log --oneline --grep='reflect auto'` lists every auto-applied fix. At each pass, note
 which of them the owner reverted, narrowed or objected to. The agent running the pass records
 each pass in the heuristics file's tables. If an auto-applied fix draws an objection of the "one incident made into a

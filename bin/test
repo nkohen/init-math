@@ -9,7 +9,9 @@ fi
 if [ "$#" -ne 0 ]; then
     exec python3 -B -m unittest discover -s tests "$@"
 fi
-python3 -B -m unittest discover -s tests || exit $?
+# The full run: every discovered test, in a few worker processes (tests/parallel.py checks
+# that the workers ran exactly the discovered set). INIT_MATH_SERIAL_TESTS=1 runs it serially.
+python3 -B tests/parallel.py || exit $?
 if git_dir=$(git rev-parse --git-dir 2>/dev/null); then
     python3 - "$git_dir" <<'PY'
 import hashlib, json, subprocess, sys
