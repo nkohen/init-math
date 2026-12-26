@@ -7,6 +7,9 @@ What a generated project contains is in [MODULES.md](MODULES.md).
 
 ## 0.5.0 (2026-12-24)
 
+Released as <https://github.com/nkohen/init-math/releases/tag/v0.5.0>
+(archived as <https://doi.org/10.5281/zenodo.25645002>).
+
 ### Reviewer verdicts and calibration
 
 - **`claim-auditor` adds `SOUND-MINOR`.** A repair-based passing verdict for local wording slips,
